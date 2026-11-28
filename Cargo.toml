@@ -32,7 +32,6 @@ include = [
     "/test_vectors",
     "/tools/*.py",
     "/tools/*.rs",
-    "/tools/mutants/*",
     "/SPEC.md",
     "/DESIGN.md",
     "/BENCHMARKS.md",
@@ -59,12 +58,6 @@ incremental = false
 debug = false
 debug-assertions = true
 overflow-checks = true
-
-# Mutation testing builds what users run: a mutant caught only by a debug
-# assertion or overflow check would escape a release build.
-[profile.mutants]
-inherits = "release"
-incremental = true
 
 [lints]
 workspace = true

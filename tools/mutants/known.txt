@@ -1,7 +1,0 @@
-# Known surviving mutants for Signet (cargo-mutants, --profile mutants).
-# Format: <file>	<mutation>	<reason>
-# Classified by property: [functional-equiv], [dispatch/resource], or [durability].
-# Every entry must name a real surviving mutant; stale entries fail tools/mutants/check.py.
-
-src/content.rs	replace <= with > in content_from_slice	[dispatch/resource] Selects TreeHasher::on_this_core() vs default SME2 dispatch for small slices; both compute identical BLAKE3 digests.
-src/randomness.rs	replace read_monotonic_clock::<impl Hasher for Collect>::finish -> u64 with 1	[functional-equiv] Hasher::finish is never called; Instant::now().hash only invokes Hasher::write.

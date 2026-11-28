@@ -16,7 +16,7 @@ Runs every check required before pushing a commit:
   - cargo package --locked (verifies unpacked .crate archive compiles cleanly)
   - freestanding wasm32-unknown-unknown build + Node 24 execution (signet-verify)
   - 20 planted-fault controls in a disposable copy (tools/controls.py)
-  - optional: release-mode mutation testing (--mutants)
+  - 7 Causal Testing self-tests (tools/test_causal_check.py)
 """
 
 import hashlib
@@ -183,7 +183,7 @@ def main():
         fail("tools/land.py must not be run with python -O")
 
     args = set(sys.argv[1:])
-    unknown = args - {"--mutants", "--skip-clean-check", "--skip-rust"}
+    unknown = args - {"--skip-clean-check", "--skip-rust"}
     if unknown:
         print(f"unknown option(s): {sorted(unknown)}\n{__doc__}", file=sys.stderr)
         return 2
@@ -221,13 +221,9 @@ def main():
         )
         run("freestanding wasm32-unknown-unknown execution (Node 24)", ["node", "wasm-test/run_wasm.mjs"])
         run("planted-fault controls", [sys.executable, "tools/controls.py"])
+        run("causal_check self-tests", [sys.executable, "tools/test_causal_check.py"])
     else:
         skipped.append("rust-gates")
-
-    if "--mutants" in args:
-        run("mutation tests", [sys.executable, "tools/mutants/check.py"])
-    else:
-        skipped.append("mutants (pass --mutants)")
 
     if skipped:
         print(f"\nGATES PASSED (skipped: {', '.join(skipped)}).")

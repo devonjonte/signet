@@ -257,7 +257,7 @@ Full cycle counts, IPC, QEMU Cortex-M33 instruction/stack measurements, and the 
 - [`SPEC.md`](SPEC.md): normative byte-level specification for `BLINCS-48-X` and security estimates.
 - [`DESIGN.md`](DESIGN.md): rationale, all-orbits rational-interval `U-PORS` bounds, `WOTS+C` + chained `U-PORS` design, and alternatives evaluated.
 - [`BENCHMARKS.md`](BENCHMARKS.md): methodology, cycle counts, QEMU Cortex-M33 results, and 1-core OpenSSL / SLH-DSA-B comparison.
-- [`QUALITY.md`](QUALITY.md): verification layers, mutation testing, and known gaps.
+- [`QUALITY.md`](QUALITY.md): verification layers, causal testing, and known gaps.
 - [`SECURITY.md`](SECURITY.md): threat model, caller obligations, and private vulnerability reporting.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): repository layout, the `cargo nextest` suite, and the reference cross-check gates.
 - Standards: [FIPS 205 (SLH-DSA)](https://csrc.nist.gov/pubs/fips/205/final) and [FIPS 204 (ML-DSA)](https://csrc.nist.gov/pubs/fips/204/final).
