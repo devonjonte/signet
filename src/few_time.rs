@@ -1,18 +1,23 @@
 use crate::coding::hex_unrank;
 use crate::engine::{Block, HashEngine, STACK_PACKED_CAP};
 use crate::params::{
-    HYPER_BITS, LeafAddr, N, TweakKind, UPORS_C, UPORS_CTR_LEN, UPORS_HEIGHT, UPORS_K, UPORS_LAYER_U8, UPORS_LEN, UPORS_M_MAX, UPORS_N, UPORS_SELECT_MAX_DRAWS,
+    LeafAddr, N, TweakKind, UPORS_C, UPORS_CODE_LIMIT, UPORS_CODE_MOD, UPORS_CTR_LEN, UPORS_HEIGHT, UPORS_K, UPORS_LAYER_U8, UPORS_LEN, UPORS_M_MAX, UPORS_N,
     UPORS_STEPS, pack_pair, pack_tagged, read_bits, tweak,
 };
 use constant_time_eq::constant_time_eq;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ParsedSelect {
+    pub(crate) leaf_addr: LeafAddr,
+    pub(crate) leaves: [u16; UPORS_K],
+    pub(crate) sibs: usize,
+    pub(crate) codewords: [[u8; UPORS_N]; UPORS_K],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct UporsSelection {
     ctr: u32,
-    h_sel: [u8; 32],
-    leaf_addr: LeafAddr,
-    leaves: [u16; UPORS_K],
-    sibs: usize,
+    parsed: ParsedSelect,
 }
 
 impl UporsSelection {
@@ -22,23 +27,23 @@ impl UporsSelection {
     }
 
     #[inline]
-    pub(crate) const fn h_sel(&self) -> &[u8; 32] {
-        &self.h_sel
-    }
-
-    #[inline]
     pub(crate) const fn leaf_addr(&self) -> LeafAddr {
-        self.leaf_addr
+        self.parsed.leaf_addr
     }
 
     #[inline]
     pub(crate) const fn leaves(&self) -> &[u16; UPORS_K] {
-        &self.leaves
+        &self.parsed.leaves
     }
 
     #[inline]
     pub(crate) const fn sibs(&self) -> usize {
-        self.sibs
+        self.parsed.sibs
+    }
+
+    #[inline]
+    pub(crate) const fn codewords(&self) -> &[[u8; UPORS_N]; UPORS_K] {
+        &self.parsed.codewords
     }
 }
 
@@ -69,43 +74,55 @@ pub(crate) fn count_octopus_sibs(sorted_leaves: &[u16; UPORS_K]) -> usize {
     sibs
 }
 
-/// Spec-exact `FewSelect` parser (`SPEC.md §8.1`): up to `18` consecutive `11`-bit draws for `9`
-/// distinct leaves in `0..2048` with Octopus sibling count `<= 45`, plus 48-bit `leaf_addr`.
+/// Spec-exact single-digest `FewSelect` parser (`SPEC.md §8`):
+/// - Bits `0..99` (`d[0..13]`, top 5 bits unused): `9` consecutive `11`-bit leaf draws in `0..2048`;
+///   reject if any duplicate occurs or if Octopus sibling count exceeds `45`.
+/// - Bytes `13..19` (`48` bits LE): hypertree `leaf_addr`.
+/// - Bytes `19..32` (`104` bits LE): uniform integer `X`; reject if `X >= floor(2^104 / 376^9) * 376^9`,
+///   otherwise expand `X % 376^9` in base `376` into `9` unbiased `U-PORS` codewords in `L_42(3, 24)`.
 #[inline]
-pub(crate) fn parse_select_digest(d: &[u8; 32]) -> Option<(LeafAddr, [u16; UPORS_K], usize)> {
+pub(crate) fn parse_select_digest(d: &[u8; 32]) -> Option<ParsedSelect> {
     let mut leaves = [0u16; UPORS_K];
-    let mut found = 0usize;
-
-    for i in 0..UPORS_SELECT_MAX_DRAWS {
-        let x = u16::try_from(read_bits(d, i * UPORS_HEIGHT, UPORS_HEIGHT)).unwrap();
-        if !leaves[..found].contains(&x) {
-            leaves[found] = x;
-            found += 1;
-            if found == UPORS_K {
-                break;
-            }
-        }
-    }
-    if found != UPORS_K {
-        return None;
+    for (i, slot) in leaves.iter_mut().enumerate() {
+        *slot = u16::try_from(read_bits(d, i * UPORS_HEIGHT, UPORS_HEIGHT)).unwrap();
     }
     leaves.sort_unstable();
+    for w in leaves.windows(2) {
+        if w[0] == w[1] {
+            return None;
+        }
+    }
     let sibs = count_octopus_sibs(&leaves);
     if sibs > UPORS_M_MAX {
         return None;
     }
-    let leaf_addr = LeafAddr::from_word(read_bits(d, UPORS_SELECT_MAX_DRAWS * UPORS_HEIGHT, HYPER_BITS));
-    Some((leaf_addr, leaves, sibs))
+    let mut x_bytes = [0u8; 16];
+    x_bytes[..13].copy_from_slice(&d[19..32]);
+    let x = u128::from_le_bytes(x_bytes);
+    if x >= UPORS_CODE_LIMIT {
+        return None;
+    }
+    let mut r = x % UPORS_CODE_MOD;
+    let c_u128 = u128::try_from(UPORS_C).unwrap();
+    let mut codewords = [[0u8; UPORS_N]; UPORS_K];
+    for slot in &mut codewords {
+        let idx = u16::try_from(r % c_u128).unwrap();
+        r /= c_u128;
+        *slot = hex_unrank(idx);
+    }
+    let mut addr_bytes = [0u8; 8];
+    addr_bytes[..6].copy_from_slice(&d[13..19]);
+    let leaf_addr = LeafAddr::from_word(u64::from_le_bytes(addr_bytes));
+    Some(ParsedSelect { leaf_addr, leaves, sibs, codewords })
 }
 
 /// Compute the sound pure-`u64` bit-fold ancestor lower bound `5 * n_5 + n_6 + n_7 + n_8 + n_9 + n_10`
-/// over the first `UPORS_K = 9` 11-bit draws in `d`.
+/// over the `9` 11-bit draws in bits `0..99` of `d`.
 ///
 /// Exact Octopus identity for `A = 11, k = 9, m_max = 45`:
 /// `sibs(S) = (sum_{j=1..=10} n_j(S)) + 2 - 9 <= 45 <=> sum_{j=1..=10} n_j(S) <= 52`.
-/// Because adding later draws can only increase every ancestor count `n_j(S) >= n_j(S_0)` even if
-/// the first 9 draws contain duplicates, and `n_1..n_4 >= n_5`, this lower bound is 100% sound
-/// (zero false negatives) and rejects `99.30%` of candidates before sorting or tree traversal.
+/// Because `n_1..n_4 >= n_5`, this lower bound has zero false negatives and rejects `99.30%` of
+/// candidates before sorting, tree traversal, or `u128` base-376 extraction.
 #[inline]
 pub(crate) fn select_ancestor_lower_bound(d: &[u8; 32]) -> u32 {
     let w0 = u64::from_le_bytes(d[0..8].try_into().unwrap());
@@ -132,9 +149,9 @@ pub(crate) fn select_ancestor_lower_bound(d: &[u8; 32]) -> u32 {
         + (m10 & 0x0000_0001_0000_0001).count_ones()
 }
 
-/// Fast `FEW_SELECT` parser with sound pure-`u64` bit-fold early-out (`99.30%` rejection).
+/// Fast single-digest `FEW_SELECT` parser with sound pure-`u64` bit-fold early-out (`99.30%` rejection).
 #[inline]
-pub(crate) fn parse_select_fast(d: &[u8; 32]) -> Option<(LeafAddr, [u16; UPORS_K], usize)> {
+pub(crate) fn parse_select_fast(d: &[u8; 32]) -> Option<ParsedSelect> {
     if select_ancestor_lower_bound(d) > 52 {
         return None;
     }
@@ -147,11 +164,11 @@ pub(crate) fn grind_upors_selection(engine: &HashEngine, d_seed: &[u8; 32], scra
     let mut tmpl = [0u8; 52];
     tmpl[..16].copy_from_slice(&tweak(TweakKind::FewSelect, UPORS_LAYER_U8, 0, 0, 0, 0));
     tmpl[16..48].copy_from_slice(d_seed);
-    let (ctr, h_sel, (leaf_addr, leaves, sibs)) = engine.grind_counter(&tmpl, 12, 1u64 << 32, scratch, parse_select_fast).expect("u32 ctr_ft exhausted");
-    UporsSelection { ctr, h_sel, leaf_addr, leaves, sibs }
+    let (ctr, _h_sel, parsed) = engine.grind_counter(&tmpl, 12, 1u64 << 32, scratch, parse_select_fast).expect("u32 ctr_ft exhausted");
+    UporsSelection { ctr, parsed }
 }
 
-/// Verify a single `ctr_ft` during verification (`1` compression).
+/// Verify a single `ctr_ft` during verification (`1` compression, zero `FEW_CODE` calls).
 #[inline]
 pub(crate) fn verify_upors_selection(engine: &HashEngine, d_seed: &[u8; 32], ctr: u32) -> Option<UporsSelection> {
     let mut msg = [0u8; 52];
@@ -159,41 +176,18 @@ pub(crate) fn verify_upors_selection(engine: &HashEngine, d_seed: &[u8; 32], ctr
     msg[16..48].copy_from_slice(d_seed);
     msg[48..52].copy_from_slice(&ctr.to_le_bytes());
     let h = engine.hash_short(&msg);
-    let (leaf_addr, leaves, sibs) = parse_select_fast(&h)?;
-    Some(UporsSelection { ctr, h_sel: h, leaf_addr, leaves, sibs })
-}
-
-/// Derive the 9 unbiased `U-PORS` codewords in `L_42(3, 24)` (`C = 376`) via indexed 32-byte
-/// `Keyed` hashes chained from `H_sel` (`TweakKind::FewCode`, `48 B` input, 28 9-bit draws/block, zero XOF).
-pub(crate) fn extract_upors_codewords(engine: &HashEngine, h_sel: &[u8; 32]) -> Option<[[u8; UPORS_N]; UPORS_K]> {
-    let mut msg = [0u8; 48];
-    msg[16..48].copy_from_slice(h_sel);
-
-    let mut out = [[0u8; UPORS_N]; UPORS_K];
-    let mut got = 0usize;
-    for block_idx in 0..=u16::MAX {
-        msg[..16].copy_from_slice(&tweak(TweakKind::FewCode, UPORS_LAYER_U8, 0, 0, block_idx, 0));
-        let blk = engine.hash_short(&msg);
-        for j in 0..28usize {
-            let v = u16::try_from(read_bits(&blk, j * 9, 9)).unwrap();
-            if usize::from(v) < UPORS_C {
-                out[got] = hex_unrank(v);
-                got += 1;
-                if got == UPORS_K {
-                    return Some(out);
-                }
-            }
-        }
-    }
-    None
+    let parsed = parse_select_fast(&h)?;
+    Some(UporsSelection { ctr, parsed })
 }
 
 /// Zero-allocation stack-batched `U-PORS` Octopus verifier (`243` chain + `9` leaf + `<= 53` node hashes).
 /// Advances all 27 variable-length chains via [`HashEngine::advance_chains_varlen`], hashes the 9
 /// 64-byte leaf blocks in one stack batch, climbs the Octopus via [`HashEngine::hash_packed_48_stack`],
 /// and strictly enforces canonical all-zero trailing Octopus padding in constant time.
-pub(crate) fn upors_verify(engine: &HashEngine, sel: &UporsSelection, codewords: &[[u8; UPORS_N]; UPORS_K], sig: &[u8; UPORS_LEN]) -> Option<[u8; N]> {
-    let tree = sel.leaf_addr.as_u64();
+pub(crate) fn upors_verify(engine: &HashEngine, sel: &UporsSelection, sig: &[u8; UPORS_LEN]) -> Option<[u8; N]> {
+    let tree = sel.leaf_addr().as_u64();
+    let leaves = sel.leaves();
+    let codewords = sel.codewords();
     let chains_off = UPORS_CTR_LEN;
     let octo_off = UPORS_CTR_LEN + UPORS_K * UPORS_N * N;
 
@@ -209,7 +203,7 @@ pub(crate) fn upors_verify(engine: &HashEngine, sel: &UporsSelection, codewords:
             steps[idx] = UPORS_STEPS - d;
             pack_tagged(
                 &mut init32[idx],
-                tweak(TweakKind::Chain, UPORS_LAYER_U8, tree, sel.leaves[t], u16::try_from(c).unwrap(), u32::from(d)),
+                tweak(TweakKind::Chain, UPORS_LAYER_U8, tree, leaves[t], u16::try_from(c).unwrap(), u32::from(d)),
                 &sig[off..off + N],
             );
         }
@@ -219,7 +213,7 @@ pub(crate) fn upors_verify(engine: &HashEngine, sel: &UporsSelection, codewords:
     // 2. Hash all 9 64-byte leaf hashes in ONE stack batch.
     let mut b64 = [Block::ZERO; UPORS_K];
     for t in 0..UPORS_K {
-        b64[t].0[..16].copy_from_slice(&tweak(TweakKind::OneTimeKey, UPORS_LAYER_U8, tree, sel.leaves[t], 0, 0));
+        b64[t].0[..16].copy_from_slice(&tweak(TweakKind::OneTimeKey, UPORS_LAYER_U8, tree, leaves[t], 0, 0));
         for c in 0..UPORS_N {
             b64[t].0[16 + c * N..16 + (c + 1) * N].copy_from_slice(&endpoints[t * UPORS_N + c]);
         }
@@ -229,7 +223,7 @@ pub(crate) fn upors_verify(engine: &HashEngine, sel: &UporsSelection, codewords:
     engine.hash_blocks_64_n(&b64, &mut leaf_scratch, &mut cur_val);
 
     // 3. Climb the Octopus bottom-up across levels 1..=11, batching each level on stack.
-    let mut cur_idx = sel.leaves;
+    let mut cur_idx = *leaves;
     let mut cur_len = UPORS_K;
     let mut sib_cursor = 0usize;
     let mut b48 = [[0u8; 48]; STACK_PACKED_CAP];
@@ -264,7 +258,7 @@ pub(crate) fn upors_verify(engine: &HashEngine, sel: &UporsSelection, codewords:
         engine.hash_packed_48_stack(&b48, next_len, &mut cur_val);
         cur_len = next_len;
     }
-    assert_eq!(sib_cursor, sel.sibs);
+    assert_eq!(sib_cursor, sel.sibs());
 
     // 4. Strictly enforce canonical all-zero trailing padding on unused Octopus slots.
     let pad = &sig[octo_off + sib_cursor * N..octo_off + UPORS_M_MAX * N];

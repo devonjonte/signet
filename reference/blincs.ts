@@ -79,16 +79,18 @@ export const derive = (ctx: string, m: Uint8Array): Uint8Array =>
   b3(toWords(b3(IV, DK_CTX, enc.encode(ctx)), 0, 32, 8), DK_MAT, m);
 
 // ---------------- BLINCS-48-X ----------------
-const N = 16, LAYERS = 6, LOW_HEIGHT = 7, TOP_HEIGHT = 13, HYPER_BITS = 48, SIG_LEN = 3990, MAX_CTX = 255;
-const WOTS_N = 21, WOTS_W = 60, WOTS_STEPS = 59, WOTS_SUM = 679, WOTS_Z = 2, WOTS_CTR_LEN = 3;
+const N = 16, LAYERS = 6, LOW_HEIGHT = 7, TOP_HEIGHT = 13, SIG_LEN = 3990, MAX_CTX = 255;
+const WOTS_N = 21, WOTS_STEPS = 63, WOTS_SUM = 823, WOTS_Z = 2, WOTS_CTR_LEN = 3;
 const UPORS_HEIGHT = 11, UPORS_N = 3, UPORS_STEPS = 23, UPORS_SUM = 42, UPORS_C = 376;
-const UPORS_K = 9, UPORS_M_MAX = 45, UPORS_CTR_LEN = 4, UPORS_LAYER = 0x80, UPORS_SELECT_MAX_DRAWS = 18;
-const BP = "BLINCS-48-X 2026-11-26 ";
-const SP = "Signet 2026-11-26 randomness: ";
+const UPORS_K = 9, UPORS_M_MAX = 45, UPORS_CTR_LEN = 4, UPORS_LAYER = 0x80;
+const UPORS_CODE_MOD = 376n ** 9n;
+const UPORS_CODE_LIMIT = ((1n << 104n) / UPORS_CODE_MOD) * UPORS_CODE_MOD;
+const BP = "BLINCS-48-X 2026-11-28 ";
+const SP = "Signet 2026-11-28 randomness: ";
 const CTX_PUBLIC_HASH = BP + "public hash", CTX_CONTENT = BP + "content",
   CTX_MIX = SP + "mix", CTX_NEXT_SEED = SP + "next seed",
   CTX_RUN_KEY = SP + "key of this run", CTX_KEYGEN_KEY = SP + "keygen key";
-const CHAIN = 2, ONE_TIME_KEY = 3, NODE = 4, ONE_TIME_MSG = 5, MESSAGE = 6, FEW_SELECT = 7, FEW_CODE = 8;
+const CHAIN = 2, ONE_TIME_KEY = 3, NODE = 4, ONE_TIME_MSG = 5, MESSAGE = 6, FEW_SELECT = 7;
 
 function decodeWotsC(hMsg: Uint8Array): number[] | null {
   let lo = 0n;
@@ -98,7 +100,6 @@ function decodeWotsC(hMsg: Uint8Array): number[] | null {
   let sum = 0;
   for (let i = 0; i < WOTS_N; i++) {
     const d = Number((lo >> BigInt(WOTS_Z + 6 * i)) & 63n);
-    if (d >= WOTS_W) return null;
     out.push(d);
     sum += d;
   }
@@ -160,31 +161,25 @@ function countOctopusSibs(sortedLeaves: number[]): number {
   }
   return sibs;
 }
-function parseSelectDigest(d: Uint8Array): { leafAddr: number; leaves: number[]; sibs: number } | null {
-  const seen = new Set<number>();
+function parseSelectDigest(d: Uint8Array): { leafAddr: number; leaves: number[]; sibs: number; codewords: [number, number, number][] } | null {
   const leaves: number[] = [];
-  for (let i = 0; i < UPORS_SELECT_MAX_DRAWS; i++) {
-    const x = readBits(d, i * UPORS_HEIGHT, UPORS_HEIGHT);
-    if (!seen.has(x)) { seen.add(x); leaves.push(x); if (leaves.length === UPORS_K) break; }
-  }
-  if (leaves.length < UPORS_K) return null;
+  for (let i = 0; i < UPORS_K; i++) leaves.push(readBits(d, i * UPORS_HEIGHT, UPORS_HEIGHT));
   leaves.sort((a, b) => a - b);
+  for (let i = 1; i < UPORS_K; i++) if (leaves[i - 1] === leaves[i]) return null;
   const sibs = countOctopusSibs(leaves);
   if (sibs > UPORS_M_MAX) return null;
-  const leafAddr = readBits(d, UPORS_SELECT_MAX_DRAWS * UPORS_HEIGHT, HYPER_BITS);
-  return { leafAddr, leaves, sibs };
-}
-function extractUporsCodewords(kPub: Uint8Array, hSel: Uint8Array): [number, number, number][] {
-  const out: [number, number, number][] = [];
-  for (let blockIdx = 0; out.length < UPORS_K; blockIdx++) {
-    if (blockIdx > 0xffff) throw new Error("FEW_CODE block_idx overflow");
-    const blk = keyed(kPub, cat(tweak(FEW_CODE, UPORS_LAYER, 0, 0, blockIdx, 0), hSel));
-    for (let j = 0; j < 28 && out.length < UPORS_K; j++) {
-      const v = readBits(blk, j * 9, 9);
-      if (v < UPORS_C) out.push(hexUnrank(v));
-    }
+  let x = 0n;
+  for (let i = 31; i >= 19; i--) x = (x << 8n) | BigInt(d[i]);
+  if (x >= UPORS_CODE_LIMIT) return null;
+  let r = x % UPORS_CODE_MOD;
+  const codewords: [number, number, number][] = [];
+  for (let i = 0; i < UPORS_K; i++) {
+    codewords.push(hexUnrank(Number(r % 376n)));
+    r /= 376n;
   }
-  return out;
+  let leafAddr = 0;
+  for (let i = 0; i < 6; i++) leafAddr += d[13 + i] * 2 ** (8 * i);
+  return { leafAddr, leaves, sibs, codewords };
 }
 
 export function verify(vk: Uint8Array, ctx: Uint8Array, message: Uint8Array, sig: Uint8Array): boolean {
@@ -205,7 +200,7 @@ export function verify(vk: Uint8Array, ctx: Uint8Array, message: Uint8Array, sig
   const dSel = keyed(kPub, cat(tweak(FEW_SELECT, UPORS_LAYER, 0, 0, 0, 0), dSeed, u32le(ctrFt)));
   const sel = parseSelectDigest(dSel);
   if (!sel) return false;
-  const codewords = extractUporsCodewords(kPub, dSel);
+  const codewords = sel.codewords;
 
   let curVal: Uint8Array[] = [];
   for (let t = 0; t < UPORS_K; t++) {

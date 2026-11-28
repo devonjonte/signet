@@ -34,12 +34,12 @@ import blincs  # noqa: E402
 
 REF_IMP = os.path.join(ROOT, "test_vectors", "reference-imprint-1.bin")
 REF_CTX = b"BLINCS-48-X reference vector v1"
-REF_SHA256 = "5ddc2156d48938300f73abfa21fe514b69ed56ffbb44c61b2dc2d2bb6a4f9386"
-REF_BLAKE3 = "cefb8846c95ff890a8e7cb1a51a2d2c2032c3f0de9e57fef8fc3d7943723ac22"
+REF_SHA256 = "6a0739ab7abfd27d554ee6db4809a5fd8716127a532cdf010b92e4e802d7818c"
+REF_BLAKE3 = "2f5f1fa960fda04e711f4e4043a1a9043ab925e63132c6f302cac4fe8fbc8937"
 EDGE_VEC = os.path.join(ROOT, "test_vectors", "edge-vectors.json")
-EDGE_SHA256 = "89437ccbd170293b5ec20e621a7d528e12696837e681097bff2d24434f3e6a9e"
-EDGE_BLAKE3 = "524d43dea3d631e2baabc04e98f70c7362c6a1ac630d5331f9bd2eee44a88704"
-REF_SIGNET_ID = "7ee7fe20dac820b17625cad3a38a8af696a69a74992f01a7c9ed3680699d2c5c"
+EDGE_SHA256 = "e8bef13c62ecc8d0dd938032e534e19a8df59ae2dc7373ef492d331df7c06a39"
+EDGE_BLAKE3 = "ef09f2be2128c878747cf7826b5f325736beb419672dc2936c370f6fd9cca9b6"
+REF_SIGNET_ID = "270129151a4f2b2a23b1b6c5a1d13d8377c531d0472f7dc6ad66d26579d80cc9"
 
 EDGE_MSGS = {
     "empty": b"",
@@ -115,7 +115,7 @@ def check_vectors_and_references():
                 f"ba = bytearray(bytes.fromhex('{REF_SIGNET_ID}'))\n"
                 "sid = blincs.SignetId(ba)\n"
                 "ba[0] ^= 0xff\n"
-                "if sid.bytes[0] != 0x7e: raise SystemExit(1)\n"
+                "if sid.bytes[0] != 0x27: raise SystemExit(1)\n"
             ),
         ],
     )
@@ -157,10 +157,10 @@ for (const e of edges) {{
 const [ns, rk, kk] = expandPool(mixPool(hex("01".repeat(32)), hex("02".repeat(32)), 4242, enc.encode("clock-reading")));
 const got = [ns, rk, kk, draw(rk, 0n)].map(toHex);
 const want = [
-  "97b8baab73eac1d7054392950f031281019b65b801470471fe558ab838bb18d8",
-  "0c098f138cdb2414e1d302cc2239c6083666a0a0df0a09b5e016f3425ebcb663",
-  "6c6e05e84a6afff9374640a0f0db963b696a501e88f175967efd5b8c8a74b8e7",
-  "7a6fcaeaa30742062cee1f2be0ac3aafb1ec114b1f14c44a87899e34cfd43d26",
+  "773fb8a24a04c9493d079d7a0b66c7c4a939a293c5121727266d4dab22b98047",
+  "f52bcba17888d99e13c13003720e57f254851b3b2231b28b2f90b487ff8fbaae",
+  "714e99e336731b6df45c1ffe85e1b2c8e72829b66691f0d84e8e70319287b97d",
+  "6371148f39d4c4b1db3157415242e067b62b55f2f91a7b7fb79f957f658e3e46",
 ];
 if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error("mixPool/draw mismatch: " + got.join(" "));
 """

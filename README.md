@@ -2,7 +2,7 @@
 
 **Signet** (`signet` crate) is a Rust implementation of **BLINCS** (specifically the **`BLINCS-48-X`** suite), a post-quantum digital signature algorithm based on BLAKE3 and SPHINCS. BLINCS is hash-based: it relies only on BLAKE3 and this SPHINCS-family construction, with no elliptic curves or lattices.
 
-Each signet (signing key) is sized for a lifetime budget of **2⁴⁸ signatures** (281.5 trillion — one million signatures per second nonstop for 8.9 years), combining a `13+7×5` hypertree (`d = 6, h = 48`), zero-coding-table bit-packed constant-sum **`WOTS+C`** (`n = 21, w = 60, z = 2, S = 679`, `u24` LE counter), and a single height-11 chained **`U-PORS`** Octopus tree (`n = 3, w = 24, S = 42, C = 376, k = 9, m_max = 45`, `FEW_CODE` chained directly from `H_sel`) to produce **3,990-byte imprints** (**5,320 bytes** Base64 — **49.2% smaller** than `SLH-DSA-128s`), **32-byte signet IDs** (verifying keys), pure 32-byte keyed BLAKE3 everywhere (zero XOF mode), bounded length-framed application **contexts** (`0..=255 B`), and fail-closed verification (`Result<(), InvalidImprint>` / `Result<(), VerifyError>`). Running strictly on a single core (`blake3-servil-core = "=0.11.0"`, zero background worker threads), warm signing takes **~8.48 ms** (`from_seed` builds the `256 KiB` top tree in **~82.75 ms**) and verifying takes **~52.7 µs** (`7.76 IPC`, zero heap allocations) on an Apple M6. The standalone algorithm specification, exact-`BigInt` all-orbits certifier, Lean 4 formalization, and paper live in [`jasonhadler25/blincs`](https://github.com/jasonhadler25/blincs).
+Each signet (signing key) is sized for a lifetime budget of **2⁴⁸ signatures** (281.5 trillion — one million signatures per second nonstop for 8.9 years), combining a `13+7×5` hypertree (`d = 6, h = 48`), zero-coding-table power-of-two bit-packed constant-sum **`WOTS+C`** (`n = 21, w = 64, z = 2, S = 823`, `u24` LE counter, zero digit-range check, `500` verify steps/layer), and a single height-11 **`U-PORS`** Octopus tree (`n = 3, w = 24, S = 42, C = 376, k = 9, m_max = 45`, single-digest disjoint-field `FEW_SELECT` with zero `FEW_CODE` calls) to produce **3,990-byte imprints** (**5,320 bytes** Base64 — **49.2% smaller** than `SLH-DSA-128s`), **32-byte signet IDs** (verifying keys), pure 32-byte keyed BLAKE3 everywhere (zero XOF mode), bounded length-framed application **contexts** (`0..=255 B`), and fail-closed verification (`Result<(), InvalidImprint>` / `Result<(), VerifyError>`). Running strictly on a single core (`blake3-servil-core = "=0.11.0"`, zero background worker threads), warm signing takes **~8.96 ms** (`p99/mean = 1.065×`, `from_seed` builds the `256 KiB` top tree in **~88.23 ms**) and verifying takes **~50.2 µs** (`7.52 IPC`, `3,400` compressions, zero heap allocations) on an Apple M6. The standalone algorithm specification, exact-`BigInt` all-orbits certifier, Lean 4 formalization, and paper live in [`jasonhadler25/blincs`](https://github.com/jasonhadler25/blincs).
 
 > **Pre-1.0: Experimental & Unsupported.**
 >
@@ -37,7 +37,7 @@ A `BLINCS-48-X` imprint is **5,320 bytes** in Base64.
 **Signet may fit when:**
 
 - you want stateless hash-based post-quantum signatures without curve or lattice assumptions;
-- you want sub-4 KiB **3,990-byte** signatures (`49.2%` smaller than `SLH-DSA-128s`, `4.28×` smaller than `SLH-DSA-128f`), **~8.48 ms** single-core warm signing, **~52.7 µs** zero-allocation verification (`27.1 KiB` freestanding zero-import WASM), built-in application context separation, and a `2^{48}` per-key lifetime budget;
+- you want sub-4 KiB **3,990-byte** signatures (`49.2%` smaller than `SLH-DSA-128s`, `4.28×` smaller than `SLH-DSA-128f`), **~8.96 ms** single-core warm signing (`p99/mean = 1.065×`), **~50.2 µs** zero-allocation verification (`28.6 KiB` freestanding zero-import WASM), built-in application context separation, and a `2^{48}` per-key lifetime budget;
 - your volume fits 2⁴⁸ signatures per signet;
 - you control both signer and verifier;
 - you are prototyping or experimenting while Signet / BLINCS is pre-1.0.
@@ -147,7 +147,7 @@ expected_publisher.verify_with(RELEASE_CTX, &file_imprint, |sink| {
 })?;
 ```
 
-**Standalone `#![no_std]` verification (`crates/signet-verify`):** verifiers that want zero `std`, zero heap allocator, zero coding lookup tables (packed 6-bit `WOTS+C` unpacking and 24-row arithmetic `U-PORS` unranking), and zero-copy signature views (`ImprintRef<'_>`) can depend on `signet-verify`, which provides both one-shot `SignetId::verify` and incremental `SignetId::verifier` (`update` / `finalize`) on pure-Rust BLAKE3 and is tested on host and freestanding `wasm32-unknown-unknown` (**27.1 KiB `.wasm`**, zero imports).
+**Standalone `#![no_std]` verification (`crates/signet-verify`):** verifiers that want zero `std`, zero heap allocator, zero coding lookup tables (direct 6-bit `WOTS+C` unpacking and 24-row arithmetic `U-PORS` unranking), and zero-copy signature views (`ImprintRef<'_>`) can depend on `signet-verify`, which provides both one-shot `SignetId::verify` and incremental `SignetId::verifier` (`update` / `finalize`) on pure-Rust BLAKE3 and is tested on host and freestanding `wasm32-unknown-unknown` (**28.6 KiB `.wasm`**, zero imports).
 
 **Return types:**
 
@@ -224,7 +224,7 @@ If your platform is not on this list, this software is not expected to work for 
 
 **Other implementations of `BLINCS-48-X`:**
 
-- standalone `#![no_std]` verifier crate `crates/signet-verify` (tested natively and on freestanding `wasm32-unknown-unknown`, `27.1 KiB`, 0 imports);
+- standalone `#![no_std]` verifier crate `crates/signet-verify` (tested natively and on freestanding `wasm32-unknown-unknown`, `28.6 KiB`, 0 imports);
 - an independent pure-Python reference, `reference/blincs.py`, which matches `signet` byte for byte (both signing and verification checked live in `tools/land.py`);
 - an educational TypeScript reference verifier (`reference/blincs.ts`), verified live (positive and negative cases) under Node 24 in `tools/land.py` and CI.
 

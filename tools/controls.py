@@ -148,6 +148,20 @@ CONTROLS = [
         "initialize_alone_initializes_blake3_in_fresh_process",
     ),
     (
+        "U-PORS single-digest X >= UPORS_CODE_LIMIT unbiased rejection check in parse_select_digest()",
+        "src/few_time.rs",
+        "    if x >= UPORS_CODE_LIMIT {\n        return None;\n    }",
+        "    let _ = x >= UPORS_CODE_LIMIT;",
+        "hex_and_sperner_unranking_and_fast_select_parser_are_exact",
+    ),
+    (
+        "U-PORS duplicate-leaf rejection in parse_select_digest()",
+        "src/few_time.rs",
+        "        if w[0] == w[1] {\n            return None;\n        }",
+        "        let _ = w[0] == w[1];",
+        "hex_and_sperner_unranking_and_fast_select_parser_are_exact",
+    ),
+    (
         "signet-verify top-root constant-time equality check",
         "crates/signet-verify/src/lib.rs",
         "        if constant_time_eq::constant_time_eq_16(&node, &root) { Ok(()) } else { Err(InvalidImprint) }",

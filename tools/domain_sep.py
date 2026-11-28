@@ -9,7 +9,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_DIR = os.path.join(ROOT, "src")
 
 SECRET_KINDS = {"ChainSecret"}
-PUBLIC_KINDS = {"Chain", "OneTimeKey", "Node", "OneTimeMsg", "Message", "FewSelect", "FewCode"}
+PUBLIC_KINDS = {"Chain", "OneTimeKey", "Node", "OneTimeMsg", "Message", "FewSelect"}
 ALL_KINDS = SECRET_KINDS | PUBLIC_KINDS
 
 # Mapping between Rust TweakKind CamelCase variant names and SPEC.md SCREAMING_SNAKE names.
@@ -21,7 +21,6 @@ KIND_TO_SPEC = {
     "OneTimeMsg": "ONE_TIME_MSG",
     "Message": "MESSAGE",
     "FewSelect": "FEW_SELECT",
-    "FewCode": "FEW_CODE",
 }
 
 
@@ -167,16 +166,16 @@ def check_static(params_src, spec_text, shipped_sources, verify_src=None):
 
 
 def self_test(params_src, spec_text, shipped_sources, verify_src):
-    bad_ctx = params_src.replace('"BLINCS-48-X 2026-11-26 content"', '"BLINCS-48-X 2026-11-26 public hash"', 1)
+    bad_ctx = params_src.replace('"BLINCS-48-X 2026-11-28 content"', '"BLINCS-48-X 2026-11-28 public hash"', 1)
     ctx_errs = check_static(bad_ctx, spec_text, shipped_sources, verify_src)
     if not any("duplicate context string" in e for e in ctx_errs):
         raise RuntimeError(f"self-test failed: duplicate CTX diagnostic not triggered: {ctx_errs}")
 
-    bad_spec = spec_text.replace('| `CONTENT` | `"BLINCS-48-X 2026-11-26 content"` |', '| `CONTENT` | `"BLINCS-48-X 2026-11-26 wrong"` |', 1)
+    bad_spec = spec_text.replace('| `CONTENT` | `"BLINCS-48-X 2026-11-28 content"` |', '| `CONTENT` | `"BLINCS-48-X 2026-11-28 wrong"` |', 1)
     if not check_static(params_src, bad_spec, shipped_sources, verify_src):
         raise RuntimeError("self-test failed: SPEC.md name-to-value mismatch escaped")
 
-    bad_tag = params_src.replace("FewCode = 8,", "FewCode = 7,", 1)
+    bad_tag = params_src.replace("FewSelect = 7,", "FewSelect = 6,", 1)
     tag_errs = check_static(bad_tag, spec_text, shipped_sources, verify_src)
     if not any("duplicate TweakKind tag" in e for e in tag_errs):
         raise RuntimeError(f"self-test failed: duplicate TweakKind tag escaped: {tag_errs}")
@@ -186,7 +185,7 @@ def self_test(params_src, spec_text, shipped_sources, verify_src):
     if not check_static(params_src, spec_text, bad_role, verify_src):
         raise RuntimeError("self-test failed: secret tweak outside SecretKey escaped")
 
-    bad_verify = verify_src.replace("FewCode = 8,", "FewCode = 7,", 1)
+    bad_verify = verify_src.replace("FewSelect = 7,", "FewSelect = 6,", 1)
     if not check_static(params_src, spec_text, shipped_sources, bad_verify):
         raise RuntimeError("self-test failed: signet-verify TweakKind mismatch escaped")
 
@@ -211,7 +210,7 @@ def check_dynamic_reference():
     k_sec_expected = orig_derive(blincs.CTX_SECRET_VALUES, seed)
     pk_seed = orig_derive(blincs.CTX_PUBLIC_SEED, seed)[:16]
     k_pub_expected = orig_derive(blincs.CTX_PUBLIC_HASH, pk_seed)
-    id_bytes = bytes.fromhex("7ee7fe20dac820b17625cad3a38a8af696a69a74992f01a7c9ed3680699d2c5c")
+    id_bytes = bytes.fromhex("270129151a4f2b2a23b1b6c5a1d13d8377c531d0472f7dc6ad66d26579d80cc9")
     imp_bytes = open(os.path.join(ROOT, "test_vectors", "reference-imprint-1.bin"), "rb").read()
     ref_ctx = b"BLINCS-48-X reference vector v1"
 
@@ -283,7 +282,7 @@ def main():
 
     n_ver, n_upors, n_wots, n_ctx = check_dynamic_reference()
     print(
-        f"domain_sep.py PASSED (self-test 5/5 caught; 11 CTX + 8 TweakKind SPEC-table exact match, SecretKey boundary & signet-verify parity; "
+        f"domain_sep.py PASSED (self-test 5/5 caught; 11 CTX + {len(ALL_KINDS)} TweakKind SPEC-table exact match, SecretKey boundary & signet-verify parity; "
         f"dynamic trace: {n_ver} unique verify K_pub / 0 K_sec, {n_upors} U-PORS + {n_wots} WOTS+C/Merkle disjoint tweaks, {n_ctx} contexts)."
     )
     return 0

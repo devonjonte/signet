@@ -37,9 +37,9 @@ const TOP_HEIGHT: usize = 13;
 const HYPER_BITS: usize = 5 * LOW_HEIGHT + TOP_HEIGHT;
 
 const WOTS_N: usize = 21;
-const WOTS_W: usize = 60;
-const WOTS_STEPS: u8 = 59;
-const WOTS_SUM: usize = 679;
+const WOTS_W: usize = 64;
+const WOTS_STEPS: u8 = 63;
+const WOTS_SUM: usize = 823;
 const WOTS_CTR_LEN: usize = 3;
 const WOTS_PK_IN_LEN: usize = 16 + WOTS_N * N;
 
@@ -52,7 +52,8 @@ const UPORS_K: usize = 9;
 const UPORS_M_MAX: usize = 45;
 const UPORS_CTR_LEN: usize = 4;
 const UPORS_LAYER_U8: u8 = 0x80;
-const UPORS_SELECT_MAX_DRAWS: usize = 18;
+const UPORS_CODE_MOD: u128 = 150_207_149_435_418_497_253_376;
+const UPORS_CODE_LIMIT: u128 = 20_282_409_502_918_992_291_702_492_889_088;
 
 const SHORT_LEN: usize = N + 32;
 const UPORS_LEN: usize = UPORS_CTR_LEN + (UPORS_K * UPORS_N + UPORS_M_MAX) * N;
@@ -61,15 +62,18 @@ const TOP_LAYER_LEN: usize = WOTS_CTR_LEN + (WOTS_N + TOP_HEIGHT) * N;
 const MSG_DIGEST_INPUT_MAX_LEN: usize = 16 + N + N + SHORT_LEN + 1 + MAX_CONTEXT_LEN;
 
 const _: () = {
-    assert!(HYPER_BITS == 48 && WOTS_PK_IN_LEN == 352);
+    assert!(HYPER_BITS == 48 && WOTS_W == 64 && WOTS_PK_IN_LEN == 352);
+    assert!(WOTS_N * (WOTS_STEPS as usize) - WOTS_SUM == 500);
+    assert!(UPORS_CODE_MOD == 376u128.pow(9));
+    assert!(UPORS_CODE_LIMIT == ((1u128 << 104) / UPORS_CODE_MOD) * UPORS_CODE_MOD);
     assert!(UPORS_LEN == 1156 && LOW_LAYER_LEN == 451 && TOP_LAYER_LEN == 547);
     assert!(2 * N + UPORS_LEN + 5 * LOW_LAYER_LEN + TOP_LAYER_LEN == IMPRINT_LEN);
     assert!(MSG_DIGEST_INPUT_MAX_LEN == 352);
 };
 
 // Public verifier key-derivation contexts (SPEC.md, "Key-derivation contexts").
-const CTX_PUBLIC_HASH: &str = "BLINCS-48-X 2026-11-26 public hash";
-const CTX_CONTENT: &str = "BLINCS-48-X 2026-11-26 content";
+const CTX_PUBLIC_HASH: &str = "BLINCS-48-X 2026-11-28 public hash";
+const CTX_CONTENT: &str = "BLINCS-48-X 2026-11-28 content";
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -80,7 +84,6 @@ enum TweakKind {
     OneTimeMsg = 5,
     Message = 6,
     FewSelect = 7,
-    FewCode = 8,
 }
 
 #[inline]
@@ -145,8 +148,8 @@ fn hex_unrank(mut idx: u16) -> [u8; UPORS_N] {
     unreachable!()
 }
 
-/// Direct 6-bit `WOTS+C(n = 21, w = 60, z = 2, S = 679)` decoder (`2 + 21 * 6 = 128` bits exact,
-/// zero static tables, zero `u128` DP, zero heap, `< 64 B` stack!).
+/// Direct 6-bit `WOTS+C(n = 21, w = 64, z = 2, S = 823)` decoder (`2 + 21 * 6 = 128` bits exact,
+/// zero digit-range check, zero static tables, zero `u128` DP, zero heap, `< 64 B` stack!).
 fn decode_wots_c(digest: &[u8; 32]) -> Option<[u8; WOTS_N]> {
     let lo = u128::from_le_bytes(digest[..16].try_into().unwrap());
     if (lo & 3) != 0 {
@@ -156,9 +159,6 @@ fn decode_wots_c(digest: &[u8; 32]) -> Option<[u8; WOTS_N]> {
     let mut sum = 0usize;
     for (i, slot) in digits.iter_mut().enumerate() {
         let d = u8::try_from((lo >> (2 + 6 * i)) & 63).unwrap();
-        if usize::from(d) >= WOTS_W {
-            return None;
-        }
         *slot = d;
         sum += usize::from(d);
     }
@@ -190,21 +190,17 @@ fn count_octopus_sibs(sorted_leaves: &[u16; UPORS_K]) -> usize {
     sibs
 }
 
-fn parse_select_digest(d: &[u8; 32]) -> Option<(u64, [u16; UPORS_K], usize)> {
+struct ParsedSelect {
+    leaf_addr: u64,
+    leaves: [u16; UPORS_K],
+    sibs: usize,
+    codewords: [[u8; UPORS_N]; UPORS_K],
+}
+
+fn parse_select_digest(d: &[u8; 32]) -> Option<ParsedSelect> {
     let mut leaves = [0u16; UPORS_K];
-    let mut found = 0usize;
-    for i in 0..UPORS_SELECT_MAX_DRAWS {
-        let x = u16::try_from(read_bits(d, i * UPORS_HEIGHT, UPORS_HEIGHT)).unwrap();
-        if !leaves[..found].contains(&x) {
-            leaves[found] = x;
-            found += 1;
-            if found == UPORS_K {
-                break;
-            }
-        }
-    }
-    if found < UPORS_K {
-        return None;
+    for (i, slot) in leaves.iter_mut().enumerate() {
+        *slot = u16::try_from(read_bits(d, i * UPORS_HEIGHT, UPORS_HEIGHT)).unwrap();
     }
     for i in 1..UPORS_K {
         let key = leaves[i];
@@ -215,35 +211,33 @@ fn parse_select_digest(d: &[u8; 32]) -> Option<(u64, [u16; UPORS_K], usize)> {
         }
         leaves[j] = key;
     }
+    for i in 1..UPORS_K {
+        if leaves[i - 1] == leaves[i] {
+            return None;
+        }
+    }
     let sibs = count_octopus_sibs(&leaves);
     if sibs > UPORS_M_MAX {
         return None;
     }
-    let leaf_addr = read_bits(d, UPORS_SELECT_MAX_DRAWS * UPORS_HEIGHT, HYPER_BITS);
-    Some((leaf_addr, leaves, sibs))
-}
-
-fn extract_upors_codewords(k_pub: &[u8; 32], h_sel: &[u8; 32]) -> Option<[[u8; UPORS_N]; UPORS_K]> {
-    let mut msg = [0u8; 48];
-    msg[16..48].copy_from_slice(h_sel);
-
-    let mut out = [[0u8; UPORS_N]; UPORS_K];
-    let mut got = 0usize;
-    for block_idx in 0..=u16::MAX {
-        msg[..16].copy_from_slice(&tweak(TweakKind::FewCode, UPORS_LAYER_U8, 0, 0, block_idx, 0));
-        let blk = keyed(k_pub, &msg);
-        for j in 0..28usize {
-            let v = u16::try_from(read_bits(&blk, j * 9, 9)).unwrap();
-            if usize::from(v) < UPORS_C {
-                out[got] = hex_unrank(v);
-                got += 1;
-                if got == UPORS_K {
-                    return Some(out);
-                }
-            }
-        }
+    let mut x_bytes = [0u8; 16];
+    x_bytes[..13].copy_from_slice(&d[19..32]);
+    let x = u128::from_le_bytes(x_bytes);
+    if x >= UPORS_CODE_LIMIT {
+        return None;
     }
-    None
+    let mut r = x % UPORS_CODE_MOD;
+    let c_u128 = u128::try_from(UPORS_C).unwrap();
+    let mut codewords = [[0u8; UPORS_N]; UPORS_K];
+    for slot in &mut codewords {
+        let idx = u16::try_from(r % c_u128).unwrap();
+        r /= c_u128;
+        *slot = hex_unrank(idx);
+    }
+    let mut addr_bytes = [0u8; 8];
+    addr_bytes[..6].copy_from_slice(&d[13..19]);
+    let leaf_addr = u64::from_le_bytes(addr_bytes);
+    Some(ParsedSelect { leaf_addr, leaves, sibs, codewords })
 }
 
 /// Returned by [`Context::try_new`] when a context slice exceeds [`MAX_CONTEXT_LEN`] (`255`) bytes.
@@ -449,11 +443,10 @@ impl SignetId {
         sel_msg[16..48].copy_from_slice(&d_seed);
         sel_msg[48..52].copy_from_slice(&ctr_ft.to_le_bytes());
         let d_sel = keyed(&k_pub, &sel_msg);
-        let (leaf_addr, leaves, sibs) = parse_select_digest(&d_sel).ok_or(InvalidImprint)?;
-        let codewords = extract_upors_codewords(&k_pub, &d_sel).ok_or(InvalidImprint)?;
-        let mut node = upors_verify(&k_pub, leaf_addr, &leaves, sibs, &codewords, upors_slice).ok_or(InvalidImprint)?;
+        let sel = parse_select_digest(&d_sel).ok_or(InvalidImprint)?;
+        let mut node = upors_verify(&k_pub, sel.leaf_addr, &sel.leaves, sel.sibs, &sel.codewords, upors_slice).ok_or(InvalidImprint)?;
 
-        let mut addr = leaf_addr;
+        let mut addr = sel.leaf_addr;
         for layer in 0..LAYERS {
             let h_l = if layer == LAYERS - 1 { TOP_HEIGHT } else { LOW_HEIGHT };
             let leaf = u16::try_from(addr & ((1u64 << h_l) - 1)).unwrap();

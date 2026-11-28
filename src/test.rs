@@ -3,14 +3,12 @@ include!("../tools/require_nextest.rs");
 use crate::coding::{decode_wots_c, hex_unrank};
 use crate::content::{content_from_slice, content_with, derive_msg_key};
 use crate::engine::{CORE_PACKED_WIDTH, Dispatch, Packed, STACK_PACKED_CAP, core_pad_width, sort_chain_queue};
-use crate::few_time::{
-    count_octopus_sibs, extract_upors_codewords, parse_select_digest, parse_select_fast, select_ancestor_lower_bound, verify_upors_selection,
-};
+use crate::few_time::{ParsedSelect, count_octopus_sibs, parse_select_digest, parse_select_fast, select_ancestor_lower_bound, verify_upors_selection};
 use crate::one_time::verify_wots_msg;
 use crate::params::{
-    CTX_CONTENT, HYPER_BITS, IMPRINT_LEN, Layer, LeafAddr, MAX_CONTEXT_LEN, N, PublicKey, SUITE_NAME, TOP_LAYER_LEN, TweakKind, UPORS_C, UPORS_CTR_LEN,
-    UPORS_HEIGHT, UPORS_K, UPORS_LEN, UPORS_M_MAX, UPORS_N, UPORS_SELECT_MAX_DRAWS, UPORS_STEPS, UPORS_SUM, WOTS_N, WOTS_STEPS, WOTS_SUM, derive_key,
-    ensure_init, read_bits, tweak,
+    CTX_CONTENT, HYPER_BITS, IMPRINT_LEN, Layer, LeafAddr, MAX_CONTEXT_LEN, N, PublicKey, SUITE_NAME, TOP_LAYER_LEN, TweakKind, UPORS_C, UPORS_CODE_LIMIT,
+    UPORS_CODE_MOD, UPORS_CTR_LEN, UPORS_HEIGHT, UPORS_K, UPORS_LEN, UPORS_M_MAX, UPORS_N, UPORS_STEPS, UPORS_SUM, WOTS_N, WOTS_SUM, derive_key, ensure_init,
+    read_bits, tweak,
 };
 use crate::randomness::{SEED_FILE_LEN, expand_pool, mix_pool, read_exact_seed, read_monotonic_clock, read_os_randomness};
 use crate::{
@@ -25,7 +23,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 
-const REF_VK_HEX: &str = "7ee7fe20dac820b17625cad3a38a8af696a69a74992f01a7c9ed3680699d2c5c";
+const REF_VK_HEX: &str = "270129151a4f2b2a23b1b6c5a1d13d8377c531d0472f7dc6ad66d26579d80cc9";
 const REF_CTX: Context<'static> = Context::new(b"BLINCS-48-X reference vector v1");
 const TEST_CTX: Context<'static> = Context::new(b"signet unit test v1");
 
@@ -132,26 +130,25 @@ fn reference_vector_and_intermediate_kats_match_python_byte_for_byte() {
     // Intermediate Known Answer Tests (KATs) matching blincs/SPEC.md & reference/blincs.py.
     let e: [u8; N] = ref_sig.as_bytes()[..N].try_into().unwrap();
     let r: [u8; N] = ref_sig.as_bytes()[N..2 * N].try_into().unwrap();
-    assert_eq!(to_hex(&e), "9a70dfb49286d13de2a56ed4374946eb");
-    assert_eq!(to_hex(&r), "32b08c4c9d15504265fa2984b9b7cf25");
+    assert_eq!(to_hex(&e), "9de44ef17130c668c47a72269183ff79");
+    assert_eq!(to_hex(&r), "ea43a892062eb5b258cf1f2dc197725b");
     let ck = derive_key(CTX_CONTENT, sk.id().as_bytes());
     let k_msg = derive_msg_key(&ck, &e, REF_CTX);
-    assert_eq!(to_hex(&k_msg), "28b5bf0bad61349ba7f2cc3ba730cd3b1fd1a8a58fff9acc8115f154fe044847");
+    assert_eq!(to_hex(&k_msg), "d993ead16e96d929caf697759646837db095728e468acd8f26a962aaaf57a925");
     let short = content_from_slice(&ck, &e, REF_CTX, msg);
-    assert_eq!(to_hex(&short[N..]), "7d978bc5d7a7df9bd2ff34dd4288dbf51963eb8da05365a9cc53ea2d05e2e09a");
+    assert_eq!(to_hex(&short[N..]), "77ec95b502a80d26a80ac9a8e8eb9ff69f0224c34ea7a9a82ad38ae62dc5f998");
     let pk = PublicKey::from_seed(sk.id().as_bytes()[..N].try_into().unwrap());
     let root: [u8; N] = sk.id().as_bytes()[N..].try_into().unwrap();
     let d_seed = compute_message_digest(&pk, &r, &root, &short, REF_CTX);
-    assert_eq!(to_hex(&d_seed), "2151d28e0fd8b76f3d514feb22bc966bb26fab87dee126eb3917d320072f30f9");
+    assert_eq!(to_hex(&d_seed), "a5abe9840adce5906c418f4e72a35aaf8b97cc1619362462e722ded0c13adc11");
 
     let ctr_ft = u32::from_le_bytes(ref_sig.as_bytes()[2 * N..2 * N + UPORS_CTR_LEN].try_into().unwrap());
-    assert_eq!(ctr_ft, 5530);
+    assert_eq!(ctr_ft, 10311);
     let eng = pk.engine(Dispatch::OnCore);
     let sel = verify_upors_selection(&eng, &d_seed, ctr_ft).unwrap();
-    assert_eq!(sel.leaf_addr().as_u64(), 0xbbce_641c_7560);
+    assert_eq!(sel.leaf_addr().as_u64(), 0x2a7e_b0c2_4eba);
     assert_eq!(sel.sibs(), 45);
-    let cws = extract_upors_codewords(&eng, sel.h_sel()).unwrap();
-    for cw in &cws {
+    for cw in sel.codewords() {
         assert_eq!(cw.iter().map(|&x| usize::from(x)).sum::<usize>(), UPORS_SUM);
     }
 
@@ -276,8 +273,10 @@ fn hex_and_sperner_unranking_and_fast_select_parser_are_exact() {
     assert_eq!(seen.len(), UPORS_C);
     assert!(catch_unwind(|| hex_unrank(u16::try_from(UPORS_C).unwrap())).is_err());
 
-    // 2. WOTS+C direct 6-bit decoding: exact bounds (d_i < 60), z = 2 zero bits, constant sum 679,
-    //    every single one of the 21 6-bit lanes tested at boundary 59 vs 60, plus 100,000-digest differential parity vs naive spec!
+    // 2. WOTS+C direct 6-bit decoding (`n = 21, w = 64, z = 2, S = 823`):
+    //    every 6-bit digit 0..=63 is valid (zero digit-range check!), z = 2 zero bits, constant sum 823,
+    //    every single one of the 21 6-bit lanes tested at boundaries 0 and 63 + single-bit patterns,
+    //    plus 100,000-digest differential parity vs naive spec!
     let pack_wots_c = |z: u128, ds: &[u8; WOTS_N]| -> [u8; 32] {
         let mut lo = z & 3;
         for (i, &d) in ds.iter().enumerate() {
@@ -296,19 +295,15 @@ fn hex_and_sperner_unranking_and_fast_select_parser_are_exact() {
         let mut sum = 0usize;
         for (i, slot) in digits.iter_mut().enumerate() {
             let d = u8::try_from((lo >> (2 + 6 * i)) & 63).unwrap();
-            if d > WOTS_STEPS {
-                return None;
-            }
             *slot = d;
             sum += usize::from(d);
         }
         if sum == WOTS_SUM { Some(digits) } else { None }
     };
-    let mut base_vec = [32u8; WOTS_N];
-    for x in &mut base_vec[11..20] {
-        *x = 33;
+    let mut base_vec = [39u8; WOTS_N];
+    for x in &mut base_vec[..4] {
+        *x = 40;
     }
-    base_vec[20] = 30;
     assert_eq!(base_vec.iter().map(|&x| usize::from(x)).sum::<usize>(), WOTS_SUM);
     assert_eq!(decode_wots_c(&pack_wots_c(0, &base_vec)), Some(base_vec));
     for z in 1u128..=3 {
@@ -319,27 +314,11 @@ fn hex_and_sperner_unranking_and_fast_select_parser_are_exact() {
     assert_eq!(decode_wots_c(&pack_wots_c(0, &wrong_sum)), None);
     wrong_sum[0] -= 2;
     assert_eq!(decode_wots_c(&pack_wots_c(0, &wrong_sum)), None);
-    // Test EVERY SINGLE 6-bit lane i in 0..21 at exact boundary 59 (valid) and 60, 61, 62, 63 (invalid),
-    // AND every bit 0..=5 of every lane (killing every SWAR shift/mask mutation!).
+    // Test EVERY SINGLE 6-bit lane i in 0..21 at exact boundaries 0 and 63 (valid) + single-bit values!
     for lane in 0..WOTS_N {
         let o1 = (lane + 1) % WOTS_N;
         let o2 = (lane + 2) % WOTS_N;
-        let mut v59 = base_vec;
-        let diff = 59 - v59[lane];
-        v59[lane] = 59;
-        v59[o1] -= diff / 2;
-        v59[o2] -= diff - diff / 2;
-        assert_eq!(v59.iter().map(|&x| usize::from(x)).sum::<usize>(), WOTS_SUM);
-        assert_eq!(decode_wots_c(&pack_wots_c(0, &v59)), Some(v59));
-        for bad_d in 60u8..=63 {
-            let mut vbad = v59;
-            vbad[lane] = bad_d;
-            vbad[o1] -= bad_d - 59;
-            assert_eq!(vbad.iter().map(|&x| usize::from(x)).sum::<usize>(), WOTS_SUM);
-            assert_eq!(decode_wots_c(&pack_wots_c(0, &vbad)), None, "accepted bad digit {bad_d} in lane {lane}");
-        }
-        // Also test values 56, 52, 44, 28 (each missing exactly 1 of bits 2, 3, 4, 5) to kill every SWAR shift mutation!
-        for ok_d in [56u8, 52, 44, 28] {
+        for ok_d in [0u8, 1, 2, 4, 8, 16, 32, 60, 61, 62, 63] {
             let mut vok = base_vec;
             let delta = i32::from(ok_d) - i32::from(vok[lane]);
             vok[lane] = ok_d;
@@ -400,29 +379,35 @@ fn hex_and_sperner_unranking_and_fast_select_parser_are_exact() {
         };
         5 * count_distinct(5) + count_distinct(6) + count_distinct(7) + count_distinct(8) + count_distinct(9) + count_distinct(10)
     };
-    let naive_parse = |d: &[u8; 32]| -> Option<(LeafAddr, [u16; UPORS_K], usize)> {
+    let naive_parse = |d: &[u8; 32]| -> Option<ParsedSelect> {
         let mut leaves = [0u16; UPORS_K];
-        let mut found = 0usize;
-        for i in 0..UPORS_SELECT_MAX_DRAWS {
-            let x = u16::try_from(read_bits(d, i * UPORS_HEIGHT, UPORS_HEIGHT)).unwrap();
-            if !leaves[..found].contains(&x) {
-                leaves[found] = x;
-                found += 1;
-                if found == UPORS_K {
-                    break;
-                }
-            }
-        }
-        if found < UPORS_K {
-            return None;
+        for (i, slot) in leaves.iter_mut().enumerate() {
+            *slot = u16::try_from(read_bits(d, i * UPORS_HEIGHT, UPORS_HEIGHT)).unwrap();
         }
         leaves.sort_unstable();
+        if leaves.windows(2).any(|w| w[0] == w[1]) {
+            return None;
+        }
         let sibs = count_octopus_sibs(&leaves);
         if sibs > UPORS_M_MAX {
             return None;
         }
-        let leaf_addr = LeafAddr::from_word(read_bits(d, UPORS_SELECT_MAX_DRAWS * UPORS_HEIGHT, HYPER_BITS));
-        Some((leaf_addr, leaves, sibs))
+        let mut x_bytes = [0u8; 16];
+        x_bytes[..13].copy_from_slice(&d[19..32]);
+        let x = u128::from_le_bytes(x_bytes);
+        if x >= UPORS_CODE_LIMIT {
+            return None;
+        }
+        let mut r = x % UPORS_CODE_MOD;
+        let c_u128 = u128::try_from(UPORS_C).unwrap();
+        let mut codewords = [[0u8; UPORS_N]; UPORS_K];
+        for slot in &mut codewords {
+            *slot = hex_unrank(u16::try_from(r % c_u128).unwrap());
+            r /= c_u128;
+        }
+        let mut addr_bytes = [0u8; 8];
+        addr_bytes[..6].copy_from_slice(&d[13..19]);
+        Some(ParsedSelect { leaf_addr: LeafAddr::from_word(u64::from_le_bytes(addr_bytes)), leaves, sibs, codewords })
     };
     let mut state = 0x1234_5678_9abc_def0_u64;
     let mut accepted = 0usize;
@@ -474,9 +459,13 @@ fn hex_and_sperner_unranking_and_fast_select_parser_are_exact() {
     }
 
     // Exact boundary tests for `parse_select_digest` & `parse_select_fast`:
-    //   - all-zero digest (< 9 distinct leaves) -> None
+    //   - all-zero digest (duplicate leaves) -> None
     assert_eq!(parse_select_fast(&[0u8; 32]), None);
     assert_eq!(parse_select_digest(&[0u8; 32]), None);
+    //   - 8 distinct + 1 duplicate leaf with small sibling footprint -> None
+    let leaves_dup: [u16; UPORS_K] = [0, 1, 2, 3, 4, 5, 6, 7, 7];
+    assert_eq!(parse_select_fast(&pack_leaves(&leaves_dup)), None);
+    assert_eq!(parse_select_digest(&pack_leaves(&leaves_dup)), None);
     //   - crafted exact sibs == 45 (accepted) vs sibs == 46 (rejected)
     let leaves_45: [u16; UPORS_K] = [395, 402, 414, 927, 1217, 1218, 1510, 1518, 1529];
     let leaves_46: [u16; UPORS_K] = [201, 222, 429, 431, 442, 446, 514, 1938, 1961];
@@ -487,38 +476,19 @@ fn hex_and_sperner_unranking_and_fast_select_parser_are_exact() {
     assert!(parse_select_digest(&pack_leaves(&leaves_45)).is_some());
     assert!(parse_select_digest(&pack_leaves(&leaves_46)).is_none());
 
-    // Exact `v == 376` (`UPORS_C`) rejection boundary in `extract_upors_codewords`:
-    // Find a deterministic `h_sel` whose first 9 valid 9-bit draws encounter `v == 376` and verify it is skipped.
-    ensure_init();
-    let pk = PublicKey::from_seed(&[0x5au8; N]);
-    let mut h_sel = [0xa5u8; 32];
-    let mut hit_376 = false;
-    for ctr in 0u32..2000 {
-        h_sel[..4].copy_from_slice(&ctr.to_le_bytes());
-        let mut msg = [0u8; 48];
-        msg[..16].copy_from_slice(&tweak(TweakKind::FewCode, crate::params::UPORS_LAYER_U8, 0, 0, 0, 0));
-        msg[16..48].copy_from_slice(&h_sel);
-        let blk = pk.keyed(&msg);
-        let mut valid_before_376 = 0usize;
-        let mut saw_376 = false;
-        for j in 0..28usize {
-            let v = u16::try_from(read_bits(&blk, j * 9, 9)).unwrap();
-            if usize::from(v) == UPORS_C {
-                saw_376 = true;
-                break;
-            }
-            if usize::from(v) < UPORS_C {
-                valid_before_376 += 1;
-            }
-        }
-        if saw_376 && valid_before_376 < UPORS_K {
-            let cws = extract_upors_codewords(&pk.engine(Dispatch::OnCore), &h_sel).unwrap();
-            assert!(cws.iter().all(|cw| cw.iter().map(|&x| usize::from(x)).sum::<usize>() == UPORS_SUM));
-            hit_376 = true;
-            break;
-        }
-    }
-    assert!(hit_376, "expected to find a deterministic FewCode block containing exact v == 376");
+    //   - Exact `X == UPORS_CODE_LIMIT - 1` (accepted, all codewords = hex_unrank(375)) vs
+    //     `X == UPORS_CODE_LIMIT` (rejected) unbiased base-376 rejection boundary!
+    let mut d_ok_x = pack_leaves(&leaves_45);
+    d_ok_x[19..32].copy_from_slice(&(UPORS_CODE_LIMIT - 1).to_le_bytes()[..13]);
+    let parsed_max = parse_select_fast(&d_ok_x).expect("X == UPORS_CODE_LIMIT - 1 must accept");
+    assert_eq!(parsed_max.codewords, [hex_unrank(u16::try_from(UPORS_C - 1).unwrap()); UPORS_K]);
+    let mut d_bad_x = pack_leaves(&leaves_45);
+    d_bad_x[19..32].copy_from_slice(&UPORS_CODE_LIMIT.to_le_bytes()[..13]);
+    assert_eq!(parse_select_fast(&d_bad_x), None, "X == UPORS_CODE_LIMIT must reject");
+    assert_eq!(parse_select_digest(&d_bad_x), None, "X == UPORS_CODE_LIMIT must reject");
+    let mut d_ff_x = pack_leaves(&leaves_45);
+    d_ff_x[19..32].fill(0xff);
+    assert_eq!(parse_select_fast(&d_ff_x), None, "X == 2^104 - 1 must reject");
 }
 
 #[test]
@@ -543,7 +513,7 @@ fn every_signature_region_and_canonical_padding_are_checked() {
     }
     assert_eq!(Layer::TOP.sig_offset() + TOP_LAYER_LEN, IMPRINT_LEN);
 
-    // Explicit canonical trailing zero-padding test using edge vector `empty` (sibs = 43/45 -> 32 B trailing zeros).
+    // Explicit canonical trailing zero-padding test using edge vector `empty` (sibs = 42/45 -> 48 B trailing zeros).
     let edge_json = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/test_vectors/edge-vectors.json")).unwrap();
     let block = edge_json.split("\"name\": \"empty\"").nth(1).unwrap();
     let pat = "\"imprint_hex\": \"";
@@ -556,8 +526,8 @@ fn every_signature_region_and_canonical_padding_are_checked() {
     let pad_ctx_bytes = from_hex(&block[cs..cs + ce]);
     let pad_ctx = Context::try_new(&pad_ctx_bytes).unwrap();
     vk.verify(pad_ctx, b"", &Imprint::try_from(pad_sig.as_slice()).unwrap()).unwrap();
-    // Flip a byte inside the trailing 2 zero-padded sibling slots (offsets 2*N + UPORS_LEN - 32 .. 2*N + UPORS_LEN): MUST REJECT!
-    for tail_off in [2 * N + UPORS_LEN - 32, 2 * N + UPORS_LEN - 16, 2 * N + UPORS_LEN - 1] {
+    // Flip a byte inside the trailing 3 zero-padded sibling slots (offsets 2*N + UPORS_LEN - 48 .. 2*N + UPORS_LEN): MUST REJECT!
+    for tail_off in [2 * N + UPORS_LEN - 48, 2 * N + UPORS_LEN - 32, 2 * N + UPORS_LEN - 16, 2 * N + UPORS_LEN - 1] {
         assert_eq!(pad_sig[tail_off], 0);
         let mut mutated = pad_sig.clone();
         mutated[tail_off] = 1;
@@ -751,9 +721,9 @@ fn randomness_mix_matches_python_reference() {
     let pool = mix_pool(Some(&prior), &system, pid, clock);
     let (next_seed, run_key, keygen_key) = expand_pool(&pool);
 
-    assert_eq!(to_hex(&next_seed), "97b8baab73eac1d7054392950f031281019b65b801470471fe558ab838bb18d8");
-    assert_eq!(to_hex(&run_key), "0c098f138cdb2414e1d302cc2239c6083666a0a0df0a09b5e016f3425ebcb663");
-    assert_eq!(to_hex(&keygen_key), "6c6e05e84a6afff9374640a0f0db963b696a501e88f175967efd5b8c8a74b8e7");
+    assert_eq!(to_hex(&next_seed), "773fb8a24a04c9493d079d7a0b66c7c4a939a293c5121727266d4dab22b98047");
+    assert_eq!(to_hex(&run_key), "f52bcba17888d99e13c13003720e57f254851b3b2231b28b2f90b487ff8fbaae");
+    assert_eq!(to_hex(&keygen_key), "714e99e336731b6df45c1ffe85e1b2c8e72829b66691f0d84e8e70319287b97d");
 
     assert_ne!(mix_pool(None, &system, pid, clock), pool);
     assert_ne!(mix_pool(Some(&prior), &system, pid + 1, clock), pool);
@@ -761,10 +731,10 @@ fn randomness_mix_matches_python_reference() {
     assert_ne!(mix_pool(Some(&prior), &system, pid, b"other-clock"), pool);
 
     let r = Randomness::from_keys_at(run_key, keygen_key, 0);
-    assert_eq!(to_hex(&r.draw()), "7a6fcaeaa30742062cee1f2be0ac3aafb1ec114b1f14c44a87899e34cfd43d26");
+    assert_eq!(to_hex(&r.draw()), "6371148f39d4c4b1db3157415242e067b62b55f2f91a7b7fb79f957f658e3e46");
     assert_ne!(r.draw(), r.draw());
     let rk = Randomness::from_keys_at(run_key, keygen_key, 0);
-    assert_eq!(to_hex(&rk.draw_for_keygen()), "70b5ece1669e05c593c9e0a7a7cb56efbd4f5f0135f12a758f21ec5354a0589b");
+    assert_eq!(to_hex(&rk.draw_for_keygen()), "f23c0dcdc1454dabea35bc0dd65c494d14a810cd4208ee8fbe5829f0775fa14c");
 
     let mut frag32 = FragmentedReader::new(&[0x55u8; SEED_FILE_LEN], 5, 2);
     assert_eq!(read_exact_seed(&mut frag32).unwrap(), [0x55u8; SEED_FILE_LEN]);

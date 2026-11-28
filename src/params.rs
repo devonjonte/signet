@@ -21,16 +21,16 @@ pub(crate) const TOP_HEIGHT: usize = 13;
 pub(crate) const TOP_LEAVES: usize = 1 << TOP_HEIGHT;
 pub(crate) const HYPER_BITS: usize = LOW_LAYERS * LOW_HEIGHT + TOP_HEIGHT;
 
-// WOTS+C(n = 21, w = 60, z = 2, S = 679, deterministic u24 LE counter).
+// WOTS+C(n = 21, w = 64, z = 2, S = 823, deterministic u24 LE counter; 500 verify steps/layer).
 pub(crate) const WOTS_N: usize = 21;
-pub(crate) const WOTS_W: usize = 60;
-pub(crate) const WOTS_STEPS: u8 = 59;
-pub(crate) const WOTS_SUM: usize = 679;
+pub(crate) const WOTS_W: usize = 64;
+pub(crate) const WOTS_STEPS: u8 = 63;
+pub(crate) const WOTS_SUM: usize = 823;
 pub(crate) const WOTS_CTR_LEN: usize = 3;
 pub(crate) const WOTS_CTR_LIMIT: u32 = 1 << 24;
 pub(crate) const WOTS_PK_IN_LEN: usize = 16 + WOTS_N * N;
 
-// U-PORS(n = 3, w = 24, S = 42, C = 376, A = 11, k = 9, m_max = 45, u32 counter).
+// U-PORS(n = 3, w = 24, S = 42, C = 376, A = 11, k = 9, m_max = 45, u32 counter, single-digest FEW_SELECT).
 pub(crate) const UPORS_HEIGHT: usize = 11;
 pub(crate) const UPORS_LEAVES: usize = 1 << UPORS_HEIGHT;
 pub(crate) const UPORS_N: usize = 3;
@@ -42,7 +42,10 @@ pub(crate) const UPORS_K: usize = 9;
 pub(crate) const UPORS_M_MAX: usize = 45;
 pub(crate) const UPORS_CTR_LEN: usize = 4;
 pub(crate) const UPORS_LAYER_U8: u8 = 0x80;
-pub(crate) const UPORS_SELECT_MAX_DRAWS: usize = 18;
+/// `376^9`: exact modulus for unbiased extraction of 9 `U-PORS` codewords from `H_sel[19..32]` (`104`-bit `X`).
+pub(crate) const UPORS_CODE_MOD: u128 = 150_207_149_435_418_497_253_376;
+/// `floor(2^104 / 376^9) * 376^9`: exact rejection threshold for unbiased base-376 extraction (`P(X >= limit) < 2^-27.5`).
+pub(crate) const UPORS_CODE_LIMIT: u128 = 20_282_409_502_918_992_291_702_492_889_088;
 
 pub(crate) const SHORT_LEN: usize = N + 32;
 pub(crate) const UPORS_LEN: usize = UPORS_CTR_LEN + (UPORS_K * UPORS_N + UPORS_M_MAX) * N;
@@ -54,10 +57,11 @@ pub const IMPRINT_LEN: usize = 2 * N + UPORS_LEN + LOW_LAYERS * LOW_LAYER_LEN + 
 const _: () = {
     assert!(HYPER_BITS == 48);
     assert!(LOW_LEAVES == 128 && TOP_LEAVES == 8192 && UPORS_LEAVES == 2048);
-    assert!(WOTS_W == (WOTS_STEPS as usize) + 1 && WOTS_PK_IN_LEN == 352);
-    assert!(WOTS_N * (WOTS_STEPS as usize) - WOTS_SUM == 560);
+    assert!(WOTS_W == (WOTS_STEPS as usize) + 1 && WOTS_W == 64 && WOTS_PK_IN_LEN == 352);
+    assert!(WOTS_N * (WOTS_STEPS as usize) - WOTS_SUM == 500);
     assert!(UPORS_W == (UPORS_STEPS as usize) + 1 && 16 + UPORS_N * N == 64);
-    assert!(UPORS_SELECT_MAX_DRAWS * UPORS_HEIGHT + HYPER_BITS == 246);
+    assert!(UPORS_CODE_MOD == 376u128.pow(9));
+    assert!(UPORS_CODE_LIMIT == ((1u128 << 104) / UPORS_CODE_MOD) * UPORS_CODE_MOD);
     assert!(LAYERS <= (UPORS_LAYER_U8 as usize));
     assert!(UPORS_LEN == 1156 && LOW_LAYER_LEN == 451 && TOP_LAYER_LEN == 547);
     assert!(IMPRINT_LEN == 3990);
@@ -65,17 +69,17 @@ const _: () = {
 
 // Key-derivation contexts (SPEC.md, "Key-derivation contexts").
 // Algorithm contexts bind SUITE_NAME ("BLINCS-48-X") so suites never share derived keys.
-pub(crate) const CTX_SECRET_VALUES: &str = "BLINCS-48-X 2026-11-26 secret values";
-pub(crate) const CTX_CONTENT_SALT: &str = "BLINCS-48-X 2026-11-26 content salt";
-pub(crate) const CTX_RANDOMIZER: &str = "BLINCS-48-X 2026-11-26 randomizer";
-pub(crate) const CTX_PUBLIC_SEED: &str = "BLINCS-48-X 2026-11-26 public seed";
-pub(crate) const CTX_PUBLIC_HASH: &str = "BLINCS-48-X 2026-11-26 public hash";
-pub(crate) const CTX_CONTENT: &str = "BLINCS-48-X 2026-11-26 content";
-pub(crate) const CTX_GENERATE_SIGNET: &str = "Signet BLINCS-48-X 2026-11-26 generate signet";
-pub(crate) const CTX_MIX: &str = "Signet 2026-11-26 randomness: mix";
-pub(crate) const CTX_NEXT_SEED: &str = "Signet 2026-11-26 randomness: next seed";
-pub(crate) const CTX_RUN_KEY: &str = "Signet 2026-11-26 randomness: key of this run";
-pub(crate) const CTX_KEYGEN_KEY: &str = "Signet 2026-11-26 randomness: keygen key";
+pub(crate) const CTX_SECRET_VALUES: &str = "BLINCS-48-X 2026-11-28 secret values";
+pub(crate) const CTX_CONTENT_SALT: &str = "BLINCS-48-X 2026-11-28 content salt";
+pub(crate) const CTX_RANDOMIZER: &str = "BLINCS-48-X 2026-11-28 randomizer";
+pub(crate) const CTX_PUBLIC_SEED: &str = "BLINCS-48-X 2026-11-28 public seed";
+pub(crate) const CTX_PUBLIC_HASH: &str = "BLINCS-48-X 2026-11-28 public hash";
+pub(crate) const CTX_CONTENT: &str = "BLINCS-48-X 2026-11-28 content";
+pub(crate) const CTX_GENERATE_SIGNET: &str = "Signet BLINCS-48-X 2026-11-28 generate signet";
+pub(crate) const CTX_MIX: &str = "Signet 2026-11-28 randomness: mix";
+pub(crate) const CTX_NEXT_SEED: &str = "Signet 2026-11-28 randomness: next seed";
+pub(crate) const CTX_RUN_KEY: &str = "Signet 2026-11-28 randomness: key of this run";
+pub(crate) const CTX_KEYGEN_KEY: &str = "Signet 2026-11-28 randomness: keygen key";
 
 #[inline]
 pub(crate) fn ensure_init() {
@@ -257,7 +261,6 @@ pub(crate) enum TweakKind {
     OneTimeMsg = 5,
     Message = 6,
     FewSelect = 7,
-    FewCode = 8,
 }
 
 /// Domain separation for every hash in the tree (SPEC.md, "Tweaks").

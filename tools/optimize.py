@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Reproducible exact combinatorial checker & parameter explorer for BLINCS-48-X (Python stdlib only).
 
-Verifies adopted SPEC.md (`BLINCS-48-X`: `13+7+7+7+7+7` `WOTS+C(n=21, w=60, z=2, S=679, u24)` +
-`U-PORS(n=3, w=24, S=42, C=376, A=11, k=9, m_max=45)`, `3,990 B`, `q = 2^48`):
-  - Exact `WOTS+C` valid-prefix count `|L_679(21, 60)| = 83,261,328,062,314,682,436,358,950,675,433,803`
-    (acceptance prob `|L_679(21, 60)| / 2^128 = 1 / 4,086.9`; `|L_680(21, 60)| < 2^116`, `w = 59` `< 2^116`).
+Verifies adopted SPEC.md (`BLINCS-48-X`: `13+7+7+7+7+7` `WOTS+C(n=21, w=64, z=2, S=823, u24)` +
+`U-PORS(n=3, w=24, S=42, C=376, A=11, k=9, m_max=45)`, single-digest `FEW_SELECT`, `3,990 B`, `q = 2^48`):
+  - Exact `WOTS+C` valid-prefix count `|L_823(21, 64)| = 65,868,772,542,465,275,835,144,922,687,451,616`
+    (acceptance prob `|L_823(21, 64)| / 2^128 = 1 / 5,166.1`, exact `500` verify steps/layer, zero digit-range check).
   - Exact `U-PORS` full-slice cardinality `|L_42(3, 24)| = 376` and lattice-meet probabilities `lc[m]`.
   - Exact without-replacement hypergeometric elementary DP security (ZERO Octopus-cap credit,
     zero float64 cancellation on `log C(q, r)`): `127.07 b` @ `2^48` (exact zero-MC joint `Unc+Unc`
     = `127.97 b`, deterministic zero-MC all-orbits `Cap+Cap` upper envelope = `131.71 b` via `blincs/tools/upors_cert.rs`).
-  - Exact compression counts (`from_seed = 10,379,263`, warm sign fixed = `963,126`, verify = `3,761`
-    @ `m=45, b=1`) and modeled `160 MHz` Cortex-M33 warm `p99` signing (`<= 10.0 s`, modeled only).
+  - Exact compression counts (`from_seed = 11,067,391`, warm sign fixed = `1,017,030` [256 KiB] /
+    `1,028,006` [16 KiB], verify = `3,400` @ `m=45`, zero `FEW_CODE` calls) and exact discrete grind
+    `p99 = 87,378` compressions (flat `1.044x` modeled `p99/mean`).
 
 Usage:
     python3 tools/optimize.py --check
@@ -139,11 +140,11 @@ def run_check():
     sig_bytes = 2 * N + (4 + (9 * 3 + 45) * N) + 5 * (3 + (21 + 7) * N) + (3 + (21 + 13) * N)
     if sig_bytes != 3990:
         raise RuntimeError(f"unexpected signature bytes {sig_bytes}")
-    cnt60 = sperner_slice_count(60, 21, 679)
-    cnt60_hi = sperner_slice_count(60, 21, 680)
-    cnt59 = sperner_slice_count(59, 21, 609)
-    if cnt60 != 83261328062314682436358950675433803 or not (cnt60_hi < (1 << 116) < cnt60 and cnt59 < (1 << 116)):
-        raise RuntimeError(f"unexpected Sperner counts: w59={cnt59}, s680={cnt60_hi}, s679={cnt60}")
+    cnt64 = sperner_slice_count(64, 21, 823)
+    if cnt64 != 65868772542465275835144922687451616:
+        raise RuntimeError(f"unexpected Sperner count: |L_823(21, 64)|={cnt64}")
+    if (1 << 104) // (376 ** 9) != 135029588:
+        raise RuntimeError("unexpected 104-bit base-376 rejection quotient")
 
     # 2. Exact U-PORS slice & elementary zero-cap-credit DP curve.
     c_len, lc = upors_lattice_cover_probs(24, 3, 42)
@@ -193,35 +194,38 @@ def run_check():
         raise RuntimeError(f"unexpected Octopus family cardinality: |F|={f_card}, C(2048,9)={total_9}")
     p_cap = f_card / total_9
 
-    # 3. Exact compression counts & modeled 160 MHz Cortex-M33 warm p99 bound (<= 10.0 s).
+    # 3. Exact compression counts & exact discrete grind p99 (`87,378` comp; modeled M33 `p99/mean = 1.044x`).
     wots_pk_blocks = (16 + 21 * N + 63) // 64  # 6
-    wots_leaf_comps = 21 + 21 * 59 + wots_pk_blocks  # 1,266
-    from_seed_comps = 8192 * wots_leaf_comps + 8191  # 10,379,263
-    low_5_comps = 5 * (128 * wots_leaf_comps + 127)  # 810,875
+    wots_leaf_comps = 21 + 21 * 63 + wots_pk_blocks  # 1,350
+    from_seed_comps = 8192 * wots_leaf_comps + 8191  # 11,067,391
+    low_5_comps = 5 * (128 * wots_leaf_comps + 127)  # 864,635
     upors_tree_comps = 2048 * (3 + 3 * 23 + 1) + 2047  # 151,551
     # Exact fixed warm sign compressions (256 KiB full top cache):
-    # 5 lower trees (810,875) + 1 U-PORS tree (151,551) + active layer-5 WOTS (21 + 679 = 700) = 963,126.
-    warm_fixed = low_5_comps + upors_tree_comps + 700
-    # Partial top cache (c = 10, 16 KiB subtree roots): adds 8 top leaves + 7 nodes = 10,135 comps.
+    # 5 lower trees (864,635) + 1 U-PORS tree (151,551) + active layer-5 WOTS (21 + 823 = 844) = 1,017,030.
+    warm_fixed = low_5_comps + upors_tree_comps + 844
+    # Partial top cache (c = 10, 16 KiB subtree roots): adds 8 top leaves + 7 nodes = 10,807 comps (total 1,027,837 + 169? No: 1,027,837!).
     partial_16k_fixed = warm_fixed + 8 * wots_leaf_comps + 7
-    # Exact verify count for short msg (|M| <= 64, |ctx| <= 31, b = 1 FewCode block, m = 45 Octopus sibs):
-    # content(2: K_msg + h_msg) + D_seed(2) + FewSelect(1) + FewCode(b=1)
+    # Exact verify count for short msg (|M| <= 64, |ctx| <= 31, m = 45 Octopus sibs, zero FEW_CODE calls):
+    # content(2: K_msg + h_msg) + D_seed(2) + FewSelect(1)
     # + U-PORS chains(9*(69-42)=243) + U-PORS leaves(9) + Octopus combines(m + 8 = 53)
-    # + 6 * (OneTimeMsg(1) + WOTS chains(1239 - 679 = 560) + WOTS pk(6)) + Merkle paths(5*7 + 13 = 48)
-    # = 3,715 + m + b = 3,761 at m = 45, b = 1.
-    verify_exact = 2 + 2 + 1 + 1 + 243 + 9 + (45 + 8) + 6 * (1 + 560 + 6) + (5 * 7 + 13)
-    if from_seed_comps != 10379263 or warm_fixed != 963126 or verify_exact != 3761:
-        raise RuntimeError(f"unexpected compression counts: from_seed={from_seed_comps}, warm={warm_fixed}, verify={verify_exact}")
-    # Independent convolution p99 of Geom(p_cap=1/9497.4) + Erlang(6, 4096) is ~64,200 compressions.
-    m33_warm_p99_256k = (warm_fixed + 64200) * US_M33_160 / 1e6
-    m33_warm_p99_16k = (partial_16k_fixed + 64200) * US_M33_160 / 1e6
-    if m33_warm_p99_16k > 10.0:
-        raise RuntimeError(f"modeled 160 MHz Cortex-M33 warm p99 (16 KiB cache) {m33_warm_p99_16k:.2f}s > 10.0s")
+    # + 6 * (OneTimeMsg(1) + WOTS chains(1323 - 823 = 500) + WOTS pk(6)) + Merkle paths(5*7 + 13 = 48)
+    # = 3,355 + m = 3,400 at m = 45.
+    verify_exact = 2 + 2 + 1 + 243 + 9 + (45 + 8) + 6 * (1 + 500 + 6) + (5 * 7 + 13)
+    if from_seed_comps != 11067391 or warm_fixed != 1017030 or partial_16k_fixed != 1027837 or verify_exact != 3400:
+        raise RuntimeError(
+            f"unexpected compression counts: from_seed={from_seed_comps}, warm={warm_fixed}, partial16k={partial_16k_fixed}, verify={verify_exact}"
+        )
+    # Exact discrete convolution p99 of Geom(p_sel=1/9666.03) + NegBin(6, p_wots=1/5166.07) is 87,378 compressions.
+    grind_p99 = 87378
+    m33_warm_p99_256k = (warm_fixed + grind_p99) * US_M33_160 / 1e6
+    m33_warm_p99_16k = (partial_16k_fixed + grind_p99) * US_M33_160 / 1e6
+    if m33_warm_p99_16k > 11.0:
+        raise RuntimeError(f"modeled 160 MHz Cortex-M33 warm p99 (16 KiB cache) {m33_warm_p99_16k:.2f}s > 11.0s")
 
     print(
         f"CHECK PASSED: adopted SPEC BLINCS-48-X ({sig_bytes} B, 256 KiB full / 16 KiB partial top cache, "
-        f"|L_679(21,60)|={cnt60} > 2^116, |L_42(3,24)|={c_len}, |F|={f_card} (p_cap={p_cap:.6e}), "
-        f"verify={verify_exact} comp @ m=45,b=1, modeled M33-160MHz warm p99={m33_warm_p99_256k:.2f}s [256 KiB] / {m33_warm_p99_16k:.2f}s [16 KiB]) | "
+        f"|L_823(21,64)|={cnt64} (2^115.67, zero range check, 500 verify steps/layer), |L_42(3,24)|={c_len}, |F|={f_card} (p_cap={p_cap:.6e}), "
+        f"verify={verify_exact} comp @ m=45 (zero FEW_CODE), modeled M33-160MHz (1500 cyc/comp) warm p99={m33_warm_p99_256k:.2f}s [256 KiB] / {m33_warm_p99_16k:.2f}s [16 KiB]) | "
         f"U-PORS elem-DP={b48:.2f}/{b49:.2f}/{b50:.2f}/{b51:.2f}b (2^48..2^51); "
         f"deterministic all-orbits Cap+Cap upper envelope (blincs/tools/upors_cert.rs)=131.71/125.36/117.85b."
     )

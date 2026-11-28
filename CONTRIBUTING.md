@@ -12,12 +12,12 @@ QUALITY.md              Verification layers, Causal Testing, reproduction comman
 SECURITY.md             Threat model, operational boundaries, and reporting
 src/
   lib.rs                Public API (Signet, SignetId, Imprint, ImprintRef, Context, Sink, InvalidImprint, VerifyError, StreamVerifyError)
-  params.rs             Suite constants (BLINCS-48-X), 11 contexts, 8 tweak kinds, LeafAddr, Layer, SecretKey, PublicKey
+  params.rs             Suite constants (BLINCS-48-X), 11 contexts, 7 tweak kinds, LeafAddr, Layer, SecretKey, PublicKey
   engine.rs             Internal BLAKE3 engine isolating all blake3-servil-core batch, chain, counter, and single-block calls
-  coding.rs             24-row arithmetic U-PORS hexagon unranking (L_42(3, 24)) & SWAR 6-bit WOTS+C decoding (L_679(21, 60))
+  coding.rs             24-row arithmetic U-PORS hexagon unranking (L_42(3, 24)) & direct 6-bit WOTS+C decoding (L_823(21, 64), zero range check)
   content.rs            Single-pass salted BLAKE3 content hashing (framed Context, slices & invariant HRTB streaming Sink)
-  few_time.rs           Chained U-PORS Octopus few-time signatures (height-11 tree, k=9, m_max=45, FewSelect/FewCode, zero-alloc verify)
-  one_time.rs           Packed WOTS+C (n=21, w=60, S=679, z=2, u24 LE counter), 256 KiB top tree, 19,584-chain SIMD super-wave, zero-alloc verify
+  few_time.rs           Single-digest U-PORS Octopus few-time signatures (height-11 tree, k=9, m_max=45, zero FEW_CODE, zero-alloc verify)
+  one_time.rs           Stretched WOTS+C (n=21, w=64, S=823, z=2, u24 LE counter, 500 verify steps/layer), 256 KiB top tree, 19,584-chain SIMD super-wave, zero-alloc verify
   randomness.rs         Lock-free atomic 32-byte state file (create, initialize) and in-memory draws
   test.rs               Unit tests, intermediate KATs, reference/edge vector checks, fuzzing, negative tests
 crates/
@@ -55,7 +55,7 @@ audits/                 Unedited cross-family review reports
   - `Causal-Mode: api` — new public API (compile error on `BASE` allowed; verify semantically via Rule 2 fault planting)
   - `Causal-Mode: perf` — pure optimization (existing/new tests stay green; pair with work counters or `bench/` timing)
   - `Causal-Mode: refactor` — pure cleanup, deletion, docs, or tooling change
-- **Terminology:** the algorithm is **BLINCS (`BLINCS-48-X`)**; this codebase/crate is **Signet (`signet`)**; call the 32-byte secret bearer object a **signet** (`Signet`), its 32-byte self-certifying identifier a **signet ID** (`SignetId`) — never "public key" — and the 3,990-byte proof an **imprint** (`Imprint`).
+- **Terminology:** the algorithm is **BLINCS (`BLINCS-48-X`)**; this codebase/crate is **Signet (`signet`)**; call the 32-byte secret bearer object a **signet** (`Signet`), its 32-byte self-certifying identifier a **signet ID** (`SignetId`), and the 3,990-byte proof an **imprint** (`Imprint`).
 - **Two hashes:** whenever recording or checking a file digest, record both SHA-256 and BLAKE3.
 - **Measurement:** time changes with `bench/` (`clocks`: wall time, core cycles, clock speed, and background load together) on quiet dedicated hardware.
 

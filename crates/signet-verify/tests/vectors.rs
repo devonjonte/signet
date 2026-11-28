@@ -33,7 +33,7 @@ fn reference_and_edge_vectors_verify_oneshot_and_streamed() {
     assert_eq!(Context::try_new(&[0u8; 256]), Err(ContextTooLong { len: 256 }));
 
     // 1. Primary reference vector (`test_vectors/reference-imprint-1.bin`).
-    let id_bytes = hex_decode("7ee7fe20dac820b17625cad3a38a8af696a69a74992f01a7c9ed3680699d2c5c");
+    let id_bytes = hex_decode("270129151a4f2b2a23b1b6c5a1d13d8377c531d0472f7dc6ad66d26579d80cc9");
     let id = SignetId::try_from(id_bytes.as_slice()).unwrap();
     let imp_bytes = include_bytes!("../../../test_vectors/reference-imprint-1.bin");
     let sig = ImprintRef::try_from(imp_bytes.as_slice()).unwrap();

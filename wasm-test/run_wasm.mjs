@@ -36,7 +36,7 @@ function loadAndRun(id, sig, ctx, msg, chunkSize) {
   return verify_both(ctx.length, msg.length, chunkSize);
 }
 
-const id = hexBytes("7ee7fe20dac820b17625cad3a38a8af696a69a74992f01a7c9ed3680699d2c5c");
+const id = hexBytes("270129151a4f2b2a23b1b6c5a1d13d8377c531d0472f7dc6ad66d26579d80cc9");
 const refSig = new Uint8Array(fs.readFileSync(path.join(ROOT, "test_vectors", "reference-imprint-1.bin")));
 const refCtx = new TextEncoder().encode("BLINCS-48-X reference vector v1");
 const refMsg = new TextEncoder().encode("hello, BLINCS");

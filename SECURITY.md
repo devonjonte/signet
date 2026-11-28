@@ -31,8 +31,8 @@ In Signet's Rust code, every branch and memory index during signing and verifica
 Where this repository records digests, it records both SHA-256 and BLAKE3:
 
 - `test_vectors/reference-imprint-1.bin` (`3,990` bytes, `ctx = b"BLINCS-48-X reference vector v1"`):
-  - SHA-256: `5ddc2156d48938300f73abfa21fe514b69ed56ffbb44c61b2dc2d2bb6a4f9386`
-  - BLAKE3:  `cefb8846c95ff890a8e7cb1a51a2d2c2032c3f0de9e57fef8fc3d7943723ac22`
+  - SHA-256: `6a0739ab7abfd27d554ee6db4809a5fd8716127a532cdf010b92e4e802d7818c`
+  - BLAKE3:  `2f5f1fa960fda04e711f4e4043a1a9043ab925e63132c6f302cac4fe8fbc8937`
 - `test_vectors/edge-vectors.json` (4 boundary vectors: empty/empty-ctx, 1 B, 1,024 B, 16,385 B with max 255-byte context and high `leaf_addr`):
-  - SHA-256: `89437ccbd170293b5ec20e621a7d528e12696837e681097bff2d24434f3e6a9e`
-  - BLAKE3:  `524d43dea3d631e2baabc04e98f70c7362c6a1ac630d5331f9bd2eee44a88704`
+  - SHA-256: `e8bef13c62ecc8d0dd938032e534e19a8df59ae2dc7373ef492d331df7c06a39`
+  - BLAKE3:  `ef09f2be2128c878747cf7826b5f325736beb419672dc2936c370f6fd9cca9b6`

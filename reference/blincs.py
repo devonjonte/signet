@@ -19,11 +19,13 @@ LOW_HEIGHT, TOP_HEIGHT = 7, 13
 LOW_LEAVES, TOP_LEAVES = 1 << LOW_HEIGHT, 1 << TOP_HEIGHT
 HYPER_BITS = 5 * LOW_HEIGHT + TOP_HEIGHT  # 48
 
-WOTS_N, WOTS_W, WOTS_STEPS, WOTS_SUM, WOTS_Z, WOTS_CTR_LEN = 21, 60, 59, 679, 2, 3
+WOTS_N, WOTS_W, WOTS_STEPS, WOTS_SUM, WOTS_Z, WOTS_CTR_LEN = 21, 64, 63, 823, 2, 3
 UPORS_HEIGHT, UPORS_LEAVES = 11, 2048
 UPORS_N, UPORS_W, UPORS_STEPS, UPORS_SUM, UPORS_C = 3, 24, 23, 42, 376
 UPORS_K, UPORS_M_MAX, UPORS_CTR_LEN = 9, 45, 4
-UPORS_LAYER, UPORS_SELECT_MAX_DRAWS = 0x80, 18
+UPORS_LAYER = 0x80
+UPORS_CODE_MOD = UPORS_C ** UPORS_K
+UPORS_CODE_LIMIT = ((1 << 104) // UPORS_CODE_MOD) * UPORS_CODE_MOD
 
 UPORS_LEN = UPORS_CTR_LEN + (UPORS_K * UPORS_N + UPORS_M_MAX) * N  # 1156
 LOW_LAYER_LEN = WOTS_CTR_LEN + (WOTS_N + LOW_HEIGHT) * N  # 451
@@ -31,37 +33,30 @@ TOP_LAYER_LEN = WOTS_CTR_LEN + (WOTS_N + TOP_HEIGHT) * N  # 547
 IMPRINT_LEN = 2 * N + UPORS_LEN + 5 * LOW_LAYER_LEN + TOP_LAYER_LEN  # 3990
 
 # Key-derivation contexts (SPEC.md, "Key-derivation contexts").
-CTX_SECRET_VALUES = "BLINCS-48-X 2026-11-26 secret values"
-CTX_CONTENT_SALT = "BLINCS-48-X 2026-11-26 content salt"
-CTX_RANDOMIZER = "BLINCS-48-X 2026-11-26 randomizer"
-CTX_PUBLIC_SEED = "BLINCS-48-X 2026-11-26 public seed"
-CTX_PUBLIC_HASH = "BLINCS-48-X 2026-11-26 public hash"
-CTX_CONTENT = "BLINCS-48-X 2026-11-26 content"
-CTX_GENERATE_SIGNET = "Signet BLINCS-48-X 2026-11-26 generate signet"
-CTX_MIX = "Signet 2026-11-26 randomness: mix"
-CTX_NEXT_SEED = "Signet 2026-11-26 randomness: next seed"
-CTX_RUN_KEY = "Signet 2026-11-26 randomness: key of this run"
-CTX_KEYGEN_KEY = "Signet 2026-11-26 randomness: keygen key"
+CTX_SECRET_VALUES = "BLINCS-48-X 2026-11-28 secret values"
+CTX_CONTENT_SALT = "BLINCS-48-X 2026-11-28 content salt"
+CTX_RANDOMIZER = "BLINCS-48-X 2026-11-28 randomizer"
+CTX_PUBLIC_SEED = "BLINCS-48-X 2026-11-28 public seed"
+CTX_PUBLIC_HASH = "BLINCS-48-X 2026-11-28 public hash"
+CTX_CONTENT = "BLINCS-48-X 2026-11-28 content"
+CTX_GENERATE_SIGNET = "Signet BLINCS-48-X 2026-11-28 generate signet"
+CTX_MIX = "Signet 2026-11-28 randomness: mix"
+CTX_NEXT_SEED = "Signet 2026-11-28 randomness: next seed"
+CTX_RUN_KEY = "Signet 2026-11-28 randomness: key of this run"
+CTX_KEYGEN_KEY = "Signet 2026-11-28 randomness: keygen key"
 
 # Tweak kinds (SPEC.md, "Tweaks").
 KIND_CHAIN_SECRET, KIND_CHAIN, KIND_ONE_TIME_KEY, KIND_NODE = 1, 2, 3, 4
-KIND_ONE_TIME_MSG, KIND_MESSAGE, KIND_FEW_SELECT, KIND_FEW_CODE = 5, 6, 7, 8
+KIND_ONE_TIME_MSG, KIND_MESSAGE, KIND_FEW_SELECT = 5, 6, 7
 
 
 def decode_wots_c(digest):
-    """Decode WOTS+C(n=21, w=60, z=2, S=679) directly from digest[:16] (zero tables)."""
+    """Decode WOTS+C(n=21, w=64, z=2, S=823) directly from digest[:16] (zero tables, zero range check)."""
     lo = int.from_bytes(digest[:16], "little")
     if (lo & 3) != 0:
         return None
-    digits = []
-    total = 0
-    for i in range(WOTS_N):
-        d = (lo >> (WOTS_Z + 6 * i)) & 63
-        if d >= WOTS_W:
-            return None
-        digits.append(d)
-        total += d
-    return digits if total == WOTS_SUM else None
+    digits = [(lo >> (WOTS_Z + 6 * i)) & 63 for i in range(WOTS_N)]
+    return digits if sum(digits) == WOTS_SUM else None
 
 
 def _to_bytes(name, value):
@@ -150,40 +145,22 @@ def count_octopus_sibs(sorted_leaves):
 
 
 def parse_select_digest(digest):
-    leaves = []
-    seen = set()
-    for i in range(UPORS_SELECT_MAX_DRAWS):
-        x = read_bits(digest, i * UPORS_HEIGHT, UPORS_HEIGHT)
-        if x not in seen:
-            seen.add(x)
-            leaves.append(x)
-            if len(leaves) == UPORS_K:
-                break
-    if len(leaves) < UPORS_K:
+    leaves = sorted(read_bits(digest, i * UPORS_HEIGHT, UPORS_HEIGHT) for i in range(UPORS_K))
+    if any(leaves[i] == leaves[i + 1] for i in range(UPORS_K - 1)):
         return None
-    leaves.sort()
     sibs = count_octopus_sibs(leaves)
     if sibs > UPORS_M_MAX:
         return None
-    leaf_addr = read_bits(digest, UPORS_SELECT_MAX_DRAWS * UPORS_HEIGHT, HYPER_BITS)
-    return leaf_addr, leaves, sibs
-
-
-def extract_upors_codewords(public, h_sel):
-    out = []
-    block_idx = 0
-    while len(out) < UPORS_K:
-        if block_idx > 0xFFFF:
-            raise RuntimeError("FEW_CODE block_idx overflow")
-        blk = blake3.keyed_hash(public, tweak(KIND_FEW_CODE, UPORS_LAYER, 0, 0, block_idx, 0) + h_sel)
-        for j in range(28):
-            v = read_bits(blk, j * 9, 9)
-            if v < UPORS_C:
-                out.append(hex_unrank(v))
-                if len(out) == UPORS_K:
-                    break
-        block_idx += 1
-    return out
+    x = int.from_bytes(digest[19:32], "little")
+    if x >= UPORS_CODE_LIMIT:
+        return None
+    r = x % UPORS_CODE_MOD
+    codewords = []
+    for _ in range(UPORS_K):
+        codewords.append(hex_unrank(r % UPORS_C))
+        r //= UPORS_C
+    leaf_addr = int.from_bytes(digest[13:19], "little")
+    return leaf_addr, leaves, sibs, codewords
 
 
 def chain_leaf(secret, public, layer, tree, leaf, num_chains, max_steps):
@@ -289,8 +266,7 @@ class SignetId:
         parsed = parse_select_digest(d_sel)
         if parsed is None:
             return False
-        leaf_addr, leaves, expected_sibs = parsed
-        codewords = extract_upors_codewords(self.public, d_sel)
+        leaf_addr, leaves, expected_sibs, codewords = parsed
 
         cur_val = []
         for leaf, cw in zip(leaves, codewords):
@@ -385,11 +361,10 @@ class Signet:
             d_sel = blake3.keyed_hash(public, tweak(KIND_FEW_SELECT, UPORS_LAYER) + d_seed + ctr_ft.to_bytes(4, "little"))
             parsed = parse_select_digest(d_sel)
             if parsed is not None:
-                leaf_addr, leaves, _ = parsed
+                leaf_addr, leaves, _, codewords = parsed
                 break
         else:
             raise RuntimeError("u32 ctr_ft exhausted")
-        codewords = extract_upors_codewords(public, d_sel)
 
         out = bytearray(salt + randomizer + ctr_ft.to_bytes(4, "little"))
 

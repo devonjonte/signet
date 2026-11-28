@@ -68,7 +68,7 @@ pub use randomness::Randomness;
 
 use content::{content_from_slice, content_with};
 use engine::Dispatch;
-use few_time::{extract_upors_codewords, upors_verify, verify_upors_selection};
+use few_time::{upors_verify, verify_upors_selection};
 use one_time::{build_top_tree, sign_superwave, verify_layer};
 use params::{
     CTX_CONTENT, CTX_CONTENT_SALT, CTX_GENERATE_SIGNET, CTX_PUBLIC_SEED, CTX_RANDOMIZER, Layer, N, PublicKey, SHORT_LEN, SecretKey, TweakKind, UPORS_CTR_LEN,
@@ -369,8 +369,7 @@ impl SignetId {
         let upors_slice = imprint.upors();
         let ctr_ft = u32::from_le_bytes(upors_slice[..UPORS_CTR_LEN].try_into().unwrap());
         let sel = verify_upors_selection(&public, &d_seed, ctr_ft).ok_or(InvalidImprint)?;
-        let codewords = extract_upors_codewords(&public, sel.h_sel()).ok_or(InvalidImprint)?;
-        let mut node = upors_verify(&public, &sel, &codewords, upors_slice).ok_or(InvalidImprint)?;
+        let mut node = upors_verify(&public, &sel, upors_slice).ok_or(InvalidImprint)?;
         let coords = sel.leaf_addr().split_layers();
         for layer in Layer::ALL {
             let (tree, leaf) = coords[layer.index()];

@@ -1,6 +1,6 @@
 use crate::coding::decode_wots_c;
 use crate::engine::{Batch, Block, Dispatch, HashEngine, Packed};
-use crate::few_time::{extract_upors_codewords, grind_upors_selection};
+use crate::few_time::grind_upors_selection;
 use crate::params::{
     IMPRINT_LEN, LAYERS, LOW_HEIGHT, LOW_LAYERS, LOW_LEAVES, Layer, N, PublicKey, SecretKey, TOP_HEIGHT, TOP_LEAVES, TweakKind, UPORS_CTR_LEN, UPORS_HEIGHT,
     UPORS_K, UPORS_LAYER_U8, UPORS_LEAVES, UPORS_M_MAX, UPORS_N, UPORS_STEPS, WOTS_CTR_LEN, WOTS_CTR_LIMIT, WOTS_N, WOTS_PK_IN_LEN, WOTS_STEPS, pack_pair,
@@ -85,7 +85,7 @@ pub(crate) fn build_top_tree(secret: &SecretKey, public: &PublicKey) -> Box<[[u8
     nodes
 }
 
-/// Grind the deterministic smallest `u24` counter `ctr` (`0..2^24`) for `WOTS+C(n = 21, w = 60, z = 2, S = 679)`
+/// Grind the deterministic smallest `u24` counter `ctr` (`0..2^24`) for `WOTS+C(n = 21, w = 64, z = 2, S = 823)`
 /// via [`HashEngine::grind_counter`] on `OneTimeMsg` (`counter_word = 8`), reusing caller-provided
 /// scratch (`scratch.len() >= 1024`).
 pub(crate) fn grind_wots_msg(engine: &HashEngine, layer: Layer, tree: u64, leaf: u16, child_root: &[u8; N], scratch: &mut [[u8; 32]]) -> (u32, [u8; WOTS_N]) {
@@ -93,12 +93,12 @@ pub(crate) fn grind_wots_msg(engine: &HashEngine, layer: Layer, tree: u64, leaf:
     tmpl[..16].copy_from_slice(&tweak(TweakKind::OneTimeMsg, layer.as_u8(), tree, leaf, 0, 0));
     tmpl[16..32].copy_from_slice(child_root);
     let (ctr, _, digits) =
-        engine.grind_counter(&tmpl, 8, u64::from(WOTS_CTR_LIMIT), scratch, decode_wots_c).expect("WOTS+C u24 counter exhausted (probability 2^-5922)");
+        engine.grind_counter(&tmpl, 8, u64::from(WOTS_CTR_LIMIT), scratch, decode_wots_c).expect("WOTS+C u24 counter exhausted (probability < 2^-4685)");
     (ctr, digits)
 }
 
-/// Verify one `WOTS+C(n = 21, w = 60, z = 2, S = 679)` `u24` counter `ctr` and return its 21
-/// 6-bit digits iff `(lo & 3) == 0`, all `d_i < 60`, and `sum(d_i) == 679`.
+/// Verify one `WOTS+C(n = 21, w = 64, z = 2, S = 823)` `u24` counter `ctr` and return its 21
+/// 6-bit digits iff `(lo & 3) == 0` and `sum(d_i) == 823`.
 #[inline]
 pub(crate) fn verify_wots_msg(engine: &HashEngine, layer: Layer, tree: u64, leaf: u16, child_root: &[u8; N], ctr: u32) -> Option<[u8; WOTS_N]> {
     assert!(ctr < WOTS_CTR_LIMIT);
@@ -127,7 +127,7 @@ pub(crate) fn sign_superwave(secret: &SecretKey, public: &PublicKey, e: &[u8; N]
     let mut low_nodes = vec![[0u8; N]; LOW_LAYERS * 2 * LOW_LEAVES];
 
     let sel = grind_upors_selection(&bulk, d_seed, &mut scratch);
-    let codewords = extract_upors_codewords(&core, sel.h_sel()).expect("FewCode block_idx overflow");
+    let codewords = sel.codewords();
     let splits = sel.leaf_addr().split_layers();
 
     let mut sig = [0u8; IMPRINT_LEN];
