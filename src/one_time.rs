@@ -189,7 +189,7 @@ pub(crate) fn sign_superwave(secret: &SecretKey, public: &PublicKey, e: &[u8; N]
         sig[dst..dst + N].copy_from_slice(val);
     }
 
-    // 4. Advance all 19,584 bulk chains to their endpoints (13,440 lower × 59; 6,144 U-PORS × 23).
+    // 4. Advance all 19,584 bulk chains to their endpoints (13,440 lower × 63; 6,144 U-PORS × 23).
     bulk.advance_chains_staged(&mut b32, LOW_TOTAL_CHAINS, UPORS_STEPS, WOTS_STEPS, &mut scratch, &mut chains16);
 
     // 5. Hash all 2,048 U-PORS 64-byte leaves in one batch.

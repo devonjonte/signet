@@ -73,7 +73,7 @@ Derived lengths:
 
 ## 4. Key-Derivation Contexts
 
-Every derived 32-byte key uses a distinct UTF-8 context string binding the suite name `BLINCS-48-X`, domain-separating KDF inputs across suites:
+Every core algorithm key uses a distinct UTF-8 context string binding the suite name `BLINCS-48-X`, domain-separating KDF inputs across suites (the auxiliary local-randomness contexts below are suite-independent):
 
 | Name | Context string |
 |---|---|
