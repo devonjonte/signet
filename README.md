@@ -2,7 +2,7 @@
 
 **Signet** (`signet` crate) is a Rust implementation of **BLINCS** (specifically the **`BLINCS-48-X`** suite), a post-quantum digital signature algorithm based on BLAKE3 and SPHINCS. BLINCS is hash-based: it relies only on BLAKE3 and this SPHINCS-family construction, with no elliptic curves or lattices.
 
-Each signet (signing key) is sized for a lifetime budget of **2⁴⁸ signatures** (281.5 trillion — one million signatures per second nonstop for 8.9 years), combining a `13+7×5` hypertree (`d = 6, h = 48`), zero-coding-table power-of-two bit-packed constant-sum **`WOTS+C`** (`n = 21, w = 64, z = 2, S = 823`, `u24` LE counter, zero digit-range check, `500` verify steps/layer), and a single height-11 **`U-PORS`** Octopus tree (`n = 3, w = 24, S = 42, C = 376, k = 9, m_max = 45`, single-digest disjoint-field `FEW_SELECT` with zero `FEW_CODE` calls) to produce **3,990-byte imprints** (**5,320 bytes** Base64 — **49.2% smaller** than `SLH-DSA-128s`), **32-byte signet IDs** (verifying keys), pure 32-byte keyed BLAKE3 everywhere (zero XOF mode), bounded length-framed application **contexts** (`0..=255 B`), and fail-closed verification (`Result<(), InvalidImprint>` / `Result<(), VerifyError>`). Running strictly on a single core (`blake3-servil-core = "=0.11.0"`, zero background worker threads), warm signing takes **~8.96 ms** (`p99/mean = 1.065×`, `from_seed` builds the `256 KiB` top tree in **~88.23 ms**) and verifying takes **~50.2 µs** (`7.52 IPC`, `3,400` compressions, zero heap allocations) on an Apple M6. The standalone algorithm specification, exact-`BigInt` all-orbits certifier, Lean 4 formalization, and paper live in [`servil-software-factory/blincs`](https://github.com/servil-software-factory/blincs).
+Each signet (signing key) is sized for a lifetime budget of **2⁴⁸ signatures** (281.5 trillion — one million signatures per second nonstop for 8.9 years), combining a `13+7×5` hypertree (`d = 6, h = 48`), zero-coding-table power-of-two bit-packed constant-sum **`WOTS+C`** (`n = 21, w = 64, z = 2, S = 823`, `u24` LE counter, zero digit-range check, `500` verify steps/layer), and a single height-11 **`U-PORS`** Octopus tree (`n = 3, w = 24, S = 42, C = 376, k = 9, m_max = 45`, single-digest disjoint-field `FEW_SELECT` with zero `FEW_CODE` calls) to produce **3,990-byte imprints** (**5,320 bytes** Base64 — **49.2% smaller** than `SLH-DSA-128s`), **32-byte signet IDs** (verifying keys), pure 32-byte keyed BLAKE3 everywhere (zero XOF mode), bounded length-framed application **contexts** (`0..=255 B`), and fail-closed verification (`Result<(), InvalidImprint>` / `Result<(), VerifyError>`). Running strictly on a single core (`blake3-servil-core = "=0.11.0"`, zero background worker threads), warm signing takes **~8.96 ms** (`p99/mean = 1.067×`, `from_seed` builds the `256 KiB` top tree in **~88.23 ms**) and verifying takes **~50.2 µs** (`7.52 IPC`, `3,400` compressions, zero heap allocations) on an Apple M6. The standalone algorithm specification, exact-`BigInt` all-orbits certifier, Lean 4 formalization, and paper live in [`servil-software-factory/blincs`](https://github.com/servil-software-factory/blincs).
 
 > **Pre-1.0: Experimental & Unsupported.**
 >
@@ -21,12 +21,12 @@ Each signet (signing key) is sized for a lifetime budget of **2⁴⁸ signatures
 | **ML-DSA-44** | 1,312 B | 2,420 B | 0.15 ms (OpenSSL 4.1) | 31.0 µs (OpenSSL 4.1) | No comparable per-key budget | Module lattices + hash | FIPS 204 (2024) |
 | **SLH-DSA-128s** | 32 B | 7,856 B | 52.4–274.5 ms (OpenSSL 4.1) / 121.7 ms (BLAKE3) | 50.0–278.0 µs / 126.6 µs | 2⁶⁴ | Hash function | FIPS 205 (2024) |
 | **SLH-DSA-128f** | 32 B | 17,088 B | 5.81 ms (BLAKE3, 1c) | 353.7 µs (BLAKE3) | 2⁶⁴ | Hash function | FIPS 205 (2024) |
-| **BLINCS-48-X (Signet)** | **32 B** | **3,990 B** | **8.48 ms** (warm); **82.75 ms** `from_seed` | **52.7 µs** | **2⁴⁸** (degrades gradually past it) | BLAKE3 + this SPHINCS-family construction | No standard; pre-1.0; no human audit |
+| **BLINCS-48-X (Signet)** | **32 B** | **3,990 B** | **8.96 ms** (warm); **88.23 ms** `from_seed` | **50.2 µs** | **2⁴⁸** (degrades gradually past it) | BLAKE3 + this SPHINCS-family construction | No standard; pre-1.0; no human audit |
 
 **How to read the timings:**
 
 - All SLH-DSA, ML-DSA, and Signet numbers were measured **single-threaded (1 core vs. 1 core)** on the same Apple M6 (macOS arm64, Rust 1.100.0).
-- **Warm** means the `Signet` (and its `256 KiB` cached height-13 top tree) is already loaded. Because fixed tree construction dominates signing, total warm-sign `p99 / mean ≈ 1.042×` (with exact discrete geometric grinding mean `34,019` / `p99 = 75,533` compressions). Wire signatures are identical under a `16 KiB` depth-10 partial cache (`+1.08%` ideal fixed compressions) or `0 B` cache.
+- **Warm** means the `Signet` (and its `256 KiB` cached height-13 top tree) is already loaded. Because fixed tree construction dominates signing, total warm-sign `p99 / mean = 1.067×` in the 20-key 1,000-signature M6 run (`9.57 ms` p99; modeled total-compression `p99 / mean = 1.044×`, exact discrete geometric grinding mean `40,662.42` / `p99 = 87,378` compressions). Wire signatures are identical under a `16 KiB` depth-10 partial cache (`+1.08%` ideal fixed compressions) or `0 B` cache.
 - OpenSSL 4.1.0 rows use ARMv8 SHA2/SHA3 hardware extensions (uncached); SLH-DSA-BLAKE3 rows reproduce [PQC Suite B](https://github.com/PQC-Suite-B/signatures) (`RAYON_NUM_THREADS=1`, uncached).
 - Full methodology, cycle counts, IPC, and bare-metal QEMU Cortex-M33 emulation measurements are in [`BENCHMARKS.md`](BENCHMARKS.md).
 
@@ -37,7 +37,7 @@ A `BLINCS-48-X` imprint is **5,320 bytes** in Base64.
 **Signet may fit when:**
 
 - you want stateless hash-based post-quantum signatures without curve or lattice assumptions;
-- you want sub-4 KiB **3,990-byte** signatures (`49.2%` smaller than `SLH-DSA-128s`, `4.28×` smaller than `SLH-DSA-128f`), **~8.96 ms** single-core warm signing (`p99/mean = 1.065×`), **~50.2 µs** zero-allocation verification (`27.1 KiB` freestanding zero-import WASM), built-in application context separation, and a `2^{48}` per-key lifetime budget;
+- you want sub-4 KiB **3,990-byte** signatures (`49.2%` smaller than `SLH-DSA-128s`, `4.28×` smaller than `SLH-DSA-128f`), **~8.96 ms** single-core warm signing (`p99/mean = 1.067×`), **~50.2 µs** zero-allocation verification (`27.1 KiB` freestanding zero-import WASM), built-in application context separation, and a `2^{48}` per-key lifetime budget;
 - your volume fits 2⁴⁸ signatures per signet;
 - you control both signer and verifier;
 - you are prototyping or experimenting while Signet / BLINCS is pre-1.0.
@@ -109,7 +109,7 @@ fn main() -> Result<(), VerifyError> {
     let rng = Randomness::initialize("signet.salt")?; // once per process
     let raw_seed = fs::read("signet.seed")?;
     let seed: [u8; SEED_LEN] = raw_seed.try_into().map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "seed must be 32 bytes"))?;
-    let publisher = Signet::from_seed(&seed); // ~83 ms: builds the cached 256 KiB height-13 top tree in memory
+    let publisher = Signet::from_seed(&seed); // ~88 ms: builds the cached 256 KiB height-13 top tree in memory
 
     // Publish these 32 bytes through a channel your verifiers can authenticate.
     let pinned_id_bytes: [u8; SIGNET_ID_LEN] = *publisher.id().as_bytes();
@@ -161,7 +161,7 @@ expected_publisher.verify_with(RELEASE_CTX, &file_imprint, |sink| {
 
 Signet stores startup randomness in a single private 32-byte regular file on a local filesystem (created once with `Randomness::create`, mode `0600`). Its only job is to keep per-imprint **content salts** fresh across restarts and hedge `Signet::generate`, even if boot-time OS randomness is weak or repeats. It holds no key index or one-time-key counter.
 
-**How `Randomness::initialize` works (~92.1 µs, zero `flock`, zero `fsync`):**
+**How `Randomness::initialize` works (~94.2 µs, zero `flock`, zero `fsync`):**
 
 - Verifies the path is a private (`0600`) regular non-symlink file and reads its exact 32 bytes (rejecting missing paths, directories, symlinks, group/world-accessible permissions, or wrong lengths without touching anything).
 - Mixes the prior 32-byte state with 32 bytes from OS `getrandom(2)` / `getentropy`, the process ID, and the monotonic clock.
@@ -201,9 +201,9 @@ Signet does not count imprints across runs or across copies of a seed. When reti
 
 ### 3. Startup, streaming, and authenticated IDs
 
-**Startup and memory.** `Signet::from_seed` builds the `256 KiB` height-13 top Merkle heap (`16,383 × 16 B` nodes) in memory from the 32-byte seed in **~82.75 ms** on 1 Apple M6 core. Nothing is cached on disk, so the 32-byte seed is all you store. Warm signing allocates a transient local super-wave buffer (~1.5 MiB for all `19,584` lower-tree + `U-PORS` chains) that is freed on return; verification uses only stack buffers (~4 KiB for `verify`, plus the `Sink`'s BLAKE3 `Hasher` for `verify_with`) with zero heap allocation.
+**Startup and memory.** `Signet::from_seed` builds the `256 KiB` height-13 top Merkle heap (`16,383 × 16 B` nodes) in memory from the 32-byte seed in **~88.23 ms** on 1 Apple M6 core. Nothing is cached on disk, so the 32-byte seed is all you store. Warm signing allocates a transient local super-wave buffer (~1.5 MiB for all `19,584` lower-tree + `U-PORS` chains) that is freed on return; verification uses only stack buffers (~4 KiB for `verify`, plus the `Sink`'s BLAKE3 `Hasher` for `verify_with`) with zero heap allocation.
 
-**Streaming.** `imprint`/`verify` take message bytes, and `imprint_with`/`verify_with` push bytes into a `Sink` (implementing both `Sink::update` and `std::io::Write`, so `std::io::copy` works in one line). Either way, Signet hashes every byte in a single salted keyed-BLAKE3 pass on the calling thread, choosing the per-imprint salt before the producer runs. On 1 Apple M6 core, 100 MiB hashes at **~4.47 GB/s** signing and **~6.95 GB/s** verifying (in-memory slice), or **~3.00–3.93 GB/s** via `imprint_with`/`verify_with`.
+**Streaming.** `imprint`/`verify` take message bytes, and `imprint_with`/`verify_with` push bytes into a `Sink` (implementing both `Sink::update` and `std::io::Write`, so `std::io::copy` works in one line). Either way, Signet hashes every byte in a single salted keyed-BLAKE3 pass on the calling thread, choosing the per-imprint salt before the producer runs. On 1 Apple M6 core, 100 MiB hashes at **~4.37 GB/s** signing and **~6.94 GB/s** verifying (in-memory slice), or **~2.97–3.94 GB/s** via `imprint_with`/`verify_with`.
 
 **Authenticated IDs.** Verifiers need an **authenticated** `SignetId`. Receiving a `SignetId` does not authenticate the sender; a valid imprint proves only that it matches a given 32-byte ID and `Context`. Deliver IDs through a channel that ties them to the signer, such as pinned configuration or signed release metadata.
 
@@ -243,12 +243,12 @@ Apple M6 (macOS arm64, Rust 1.100.0, `blake3-servil-core = "=0.11.0"`, strictly 
 
 | Operation (1 core) | Wall time | Throughput |
 |---|---:|---:|
-| Load key (`Signet::from_seed`, `256 KiB` height-13 top tree) | **82.75 ms** | **12 / s** |
-| Sign, 64 B (warm, 19,584-chain super-wave + self-verify) | **8.48 ms** | **118 / s** |
-| Verify, 64 B (zero heap alloc, `7.76 IPC`) | **52.7 µs** | **18,975 / s** |
-| Sign / verify, 100 MiB (slice) | 23.48 ms / 15.08 ms | 4,465 / 6,952 MB/s |
-| Sign / verify, 100 MiB (`imprint_with` / `verify_with`) | 35.01 ms / 26.68 ms | 2,995 / 3,931 MB/s |
-| `Randomness::initialize` (lock-free atomic file) | 92.1 µs | — |
+| Load key (`Signet::from_seed`, `256 KiB` height-13 top tree) | **88.23 ms** | **11.3 / s** |
+| Sign, 64 B (warm, 19,584-chain super-wave + self-verify) | **8.96 ms** | **112 / s** |
+| Verify, 64 B (zero heap alloc, `7.52 IPC`) | **50.2 µs** | **19,920 / s** |
+| Sign / verify, 100 MiB (slice) | 24.02 ms / 15.10 ms | 4,365 / 6,944 MB/s |
+| Sign / verify, 100 MiB (`imprint_with` / `verify_with`) | 35.34 ms / 26.59 ms | 2,967 / 3,944 MB/s |
+| `Randomness::initialize` (lock-free atomic file) | 94.2 µs | — |
 
 Full cycle counts, IPC, QEMU Cortex-M33 instruction/stack measurements, and the 1-core OpenSSL / SLH-DSA-B comparison are in [`BENCHMARKS.md`](BENCHMARKS.md).
 
