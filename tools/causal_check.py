@@ -323,8 +323,10 @@ def run_targeted_tests(work_dir, subdir, test_names, run_doctests, target_dir, r
     return outcome, total_run, "\n".join(combined_out)
 
 
-def infer_mode(repo, head):
-    msg = run(["git", "log", "-1", "--format=%B", head], repo).stdout
+def infer_mode(repo, base, head):
+    # Inspect commits in base..head so GitHub's synthetic PR merge commit at HEAD
+    # does not mask a `Causal-Mode:` trailer on the PR branch commits.
+    msg = run(["git", "log", "--format=%B", f"{base}..{head}"], repo).stdout
     m = TRAILER_RE.search(msg)
     return m.group(1).lower() if m else "fix"
 
@@ -355,11 +357,11 @@ def check_causal(repo, base, head, mode, target_dir, subdir="", runner="nextest"
         verdict["elapsed_s"] = round(time.perf_counter() - t0, 2)
         return verdict
 
-    if mode == "refactor" and not test_names and not doctests_touched:
+    if mode in ("refactor", "perf") and not test_names and not doctests_touched:
         verdict["passed"] = True
         verdict["base_outcome"] = "SKIPPED"
         verdict["head_outcome"] = "SKIPPED"
-        verdict["detail"] = "Refactor commit with no test changes; full suite verified separately."
+        verdict["detail"] = f"{mode.capitalize()} commit with no test changes; full suite verified separately."
         verdict["elapsed_s"] = round(time.perf_counter() - t0, 2)
         return verdict
 
@@ -456,7 +458,7 @@ def main():
     args = ap.parse_args()
 
     repo = os.path.abspath(args.repo)
-    mode = args.mode or infer_mode(repo, args.head)
+    mode = args.mode or infer_mode(repo, args.base, args.head)
     cargo_root = os.path.join(repo, args.subdir) if args.subdir else repo
     target_dir = args.target_dir or os.path.join(cargo_root, "target", "causal")
     verdict = check_causal(repo, args.base, args.head, mode, target_dir, subdir=args.subdir, runner=args.runner)
