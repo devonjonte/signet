@@ -218,7 +218,7 @@ If your platform is not on this list, this software is not expected to work for 
 
 **Dependencies and code:**
 
-- **Host `signet` runtime dependencies:** `blake3-servil-core = "=0.11.0"` (single-threaded SIMD/SME2 BLAKE3, zero background worker threads), `constant_time_eq = "=0.4.2"` (`no_std`), and `getrandom = "=0.4.3"` (OS `getrandom(2)` / `getentropy`), all BLAKE3 + SHA-256 hashset-verified in `Cargo.lock`.
+- **Host `signet` runtime dependencies:** `blake3-servil-core = "=0.12.0"` (single-threaded SIMD/SME2 BLAKE3, zero background worker threads), `constant_time_eq = "=0.4.2"` (`no_std`), and `getrandom = "=0.4.3"` (OS `getrandom(2)` / `getentropy`), all BLAKE3 + SHA-256 hashset-verified in `Cargo.lock`.
 - **Standalone `signet-verify` dependencies:** `blake3 = "=1.8.7"` (`default-features = false, features = ["pure"]`) and `constant_time_eq = "=0.4.2"` (`default-features = false`) — `#![no_std]`, zero `alloc`, zero coding lookup tables, `#![forbid(unsafe_code)]`.
 - **Rust code:** both crates are `#![forbid(unsafe_code)]` with zero explicit `Drop` implementations.
 

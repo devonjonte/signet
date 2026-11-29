@@ -1,6 +1,6 @@
 # How Signet (`BLINCS-48-X`) protects your results
 
-Signet computes `BLINCS-48-X` signatures matching [`SPEC.md`](SPEC.md) with zero `unsafe` Rust and minimal runtime dependencies (`blake3-servil-core = "=0.11.0"`, `constant_time_eq = "=0.4.2"`, and `getrandom = "=0.4.3"`, strictly single-threaded with zero background worker threads), paired with standalone `#![no_std]` zero-alloc, zero-coding-table verifier crate `crates/signet-verify`. Verification is fail-closed (`Result<(), InvalidImprint>` / `Result<(), VerifyError>` / `Result<(), StreamVerifyError>`), and when an internal check detects a broken contract, the call panics rather than returning a silently broken signature.
+Signet computes `BLINCS-48-X` signatures matching [`SPEC.md`](SPEC.md) with zero `unsafe` Rust and minimal runtime dependencies (`blake3-servil-core = "=0.12.0"`, `constant_time_eq = "=0.4.2"`, and `getrandom = "=0.4.3"`, strictly single-threaded with zero background worker threads), paired with standalone `#![no_std]` zero-alloc, zero-coding-table verifier crate `crates/signet-verify`. Verification is fail-closed (`Result<(), InvalidImprint>` / `Result<(), VerifyError>` / `Result<(), StreamVerifyError>`), and when an internal check detects a broken contract, the call panics rather than returning a silently broken signature.
 
 ## What we check
 
