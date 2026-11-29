@@ -1,8 +1,8 @@
 use crate::coding::hex_unrank;
 use crate::engine::{Block, HashEngine, STACK_PACKED_CAP};
 use crate::params::{
-    LeafAddr, N, TweakKind, UPORS_C, UPORS_CODE_LIMIT, UPORS_CODE_MOD, UPORS_CTR_LEN, UPORS_HEIGHT, UPORS_K, UPORS_LAYER_U8, UPORS_LEN, UPORS_M_MAX, UPORS_N,
-    UPORS_STEPS, pack_pair, pack_tagged, read_bits, tweak,
+    LeafAddr, N, TweakKind, UPORS_C, UPORS_CODE_LIMIT, UPORS_CTR_LEN, UPORS_HEIGHT, UPORS_K, UPORS_LAYER_U8, UPORS_LEN, UPORS_M_MAX, UPORS_N, UPORS_STEPS,
+    pack_pair, pack_tagged, read_bits, tweak,
 };
 use constant_time_eq::constant_time_eq;
 
@@ -102,13 +102,27 @@ pub(crate) fn parse_select_digest(d: &[u8; 32]) -> Option<ParsedSelect> {
     if x >= UPORS_CODE_LIMIT {
         return None;
     }
-    let mut r = x % UPORS_CODE_MOD;
-    let c_u128 = u128::try_from(UPORS_C).unwrap();
+    // Low 9 base-376 digits of (X % 376^9) equal the low 9 base-376 digits of X itself.
+    // Dividing seven 16-bit limbs by 376 in u32 avoids u128 division intrinsics on 32-bit targets.
+    let mut limbs = [
+        u16::from_le_bytes([x_bytes[0], x_bytes[1]]),
+        u16::from_le_bytes([x_bytes[2], x_bytes[3]]),
+        u16::from_le_bytes([x_bytes[4], x_bytes[5]]),
+        u16::from_le_bytes([x_bytes[6], x_bytes[7]]),
+        u16::from_le_bytes([x_bytes[8], x_bytes[9]]),
+        u16::from_le_bytes([x_bytes[10], x_bytes[11]]),
+        u16::from(x_bytes[12]),
+    ];
+    let c_u32 = u32::try_from(UPORS_C).unwrap();
     let mut codewords = [[0u8; UPORS_N]; UPORS_K];
     for slot in &mut codewords {
-        let idx = u16::try_from(r % c_u128).unwrap();
-        r /= c_u128;
-        *slot = hex_unrank(idx);
+        let mut rem = 0u32;
+        for limb in limbs.iter_mut().rev() {
+            let cur = (rem << 16) | u32::from(*limb);
+            *limb = u16::try_from(cur / c_u32).unwrap();
+            rem = cur % c_u32;
+        }
+        *slot = hex_unrank(u16::try_from(rem).unwrap());
     }
     let mut addr_bytes = [0u8; 8];
     addr_bytes[..6].copy_from_slice(&d[13..19]);

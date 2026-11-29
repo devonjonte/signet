@@ -7,13 +7,18 @@ All desktop measurements below ran on an **Apple M6** (macOS arm64, Rust 1.100.0
 ## 1. Single-core comparison: OpenSSL 4.1.0 & Project 11 SLH-DSA-B vs. Signet (`BLINCS-48-X`)
 
 Sources reproduced on the same Apple M6 host (single-threaded, 1 core vs. 1 core):
-- **OpenSSL 4.1.0:** ARMv8 SHA2/SHA3 hardware extensions, uncached.
-- **PQC Suite B (`PQC-Suite-B/signatures`):** branch `b3`, commit `b392fe82d2d9770142477a576a758a233888bc0a`, `RAYON_NUM_THREADS=1`, uncached.
-- **Signet (`BLINCS-48-X`):** `13+7×5` hypertree, `3,990 B`, power-of-two stretched `WOTS+C(n=21, w=64, z=2, S=823)` + single-digest `U-PORS(n=3, w=24, S=42, C=376, A=11, k=9, m_max=45)`, `19,584`-chain SIMD super-wave, `256 KiB` cached top tree, framed `Context`, full verification self-check enabled, `blake3-servil-core = "=0.11.0"`, measured via `bench/` (`clocks`, `0–1%` E-cores).
+- **OpenSSL 4.1.0:** ARMv8 SHA2/SHA3 hardware extensions, uncached (`64 B` msg).
+- **FAEST (`faest-sign/faest-arch-opt` v3.0.0, `1d833097`):** ARMv8.2-A hardware AES + XKCP SHAKE, `-O3`, uncached (`76 B` msg; both NIST Round 2 v2 and v3 parameter sets).
+- **PQC Suite B (`PQC-Suite-B/signatures`):** branch `b3`, commit `b392fe82d2d9770142477a576a758a233888bc0a`, `RAYON_NUM_THREADS=1`, uncached (`64 B` msg).
+- **Signet (`BLINCS-48-X`):** `13+7×5` hypertree, `3,990 B`, power-of-two stretched `WOTS+C(n=21, w=64, z=2, S=823)` + single-digest `U-PORS(n=3, w=24, S=42, C=376, A=11, k=9, m_max=45)`, `19,584`-chain SIMD super-wave, `256 KiB` cached top tree, framed `Context`, full verification self-check enabled, `blake3-servil-core = "=0.11.0"`, measured via `bench/` (`clocks`, `0–1%` E-cores, `64 B` msg).
 
-| Scheme (Apple M6, **1 core**) | Sig bytes | Per-key budget | Verify 64 B | Sign 64 B (warm) | Sign 1 MiB | Sign 100 MiB |
+| Scheme (Apple M6, **1 core**) | Sig bytes | Per-key budget | Verify | Sign (warm) | Sign 1 MiB | Sign 100 MiB |
 |---|---:|---:|---:|---:|---:|---:|
 | ML-DSA-44 (OpenSSL 4.1, lattice) | 2,420 B | — | 31.0 µs | 0.15 ms | — | — |
+| FAEST-128s (v2, NIST R2, VOLE-ZK) | 4,506 B | — | 1,945 µs | 2.69 ms | — | — |
+| FAEST-128s (v3, AES VOLE-ZK) | 4,066 B | — | 1,967 µs | 2.81 ms | — | — |
+| FAEST-EM-128s (v3, Even–Mansour) | 3,466 B | — | 1,530 µs | 2.12 ms | — | — |
+| FAEST-128f (v3, AES VOLE-ZK) | 5,170 B | — | 281.8 µs | 0.42 ms | — | — |
 | SLH-DSA-SHAKE-128s (OpenSSL 4.1) | 7,856 B | $2^{64}$ | 278.0 µs | 274.5 ms | — | — |
 | SLH-DSA-SHA2-128s (OpenSSL 4.1) | 7,856 B | $2^{64}$ | 50.0 µs | 52.4 ms | — | — |
 | SLH-DSA-BLAKE3-128s (PQC Suite B, 1c) | 7,856 B | $2^{64}$ | 126.6 µs | 121.7 ms | 122.1 ms | 222.8 ms |
@@ -54,9 +59,9 @@ Measured on a quiet Apple M6 (`bench/`, `blake3-servil-core = "=0.11.0"`, single
 
 ## 3. Bare-metal QEMU ARM Cortex-M33 emulation (NOT silicon measurements)
 
-Measured on Draft `0.5.0` under bare-metal `thumbv8m.main-none-eabihf` on `qemu-system-arm 11.1.3 -machine mps2-an505 -cpu cortex-m33` with a custom TCG Thumb-2 instruction-class counter and `0xA5A5A5A5` SRAM sentinel stack watermark probing, and scaled cleanly to Draft `0.6.0` exact compression counts (`3,400` verify compressions vs `3,761`; `1,027,837` 16 KiB fixed + `40,662` mean / `87,378` exact discrete `p99` grind). **Physical Cortex-M33 silicon has not been measured; 160 MHz cycle/time figures are Arm Cortex-M33 TRM 0-wait-state models only, and Cortex-M is not a supported platform of this crate.**
+Measured on Draft `0.5.0` under bare-metal `thumbv8m.main-none-eabihf` on `qemu-system-arm 11.1.3 -machine mps2-an505 -cpu cortex-m33` with a custom TCG Thumb-2 instruction-class counter and `0xA5A5A5A5` SRAM sentinel stack watermark probing, and scaled cleanly to Draft `0.6.0` exact compression counts (`3,400` verify compressions vs `3,761`; `1,028,006` 16 KiB fixed + `40,662` mean / `87,378` exact discrete `p99` grind). **Physical Cortex-M33 silicon has not been measured; 160 MHz cycle/time figures are Arm Cortex-M33 TRM 0-wait-state models only, and Cortex-M is not a supported platform of this crate.**
 
-- **Hand-written Thumb-2+FPU `32 B` `CHAIN` kernel:** `653.2` Thumb-2 instructions/compression (`1.83×` fewer instructions than stock general-purpose `blake3::keyed_hash`'s `1,193.4` instructions; TRM-modeled `~655` vs. `~1,459` 0-wait cycles). On the TRM 160 MHz model with a `16 KiB` depth-10 partial top cache, Draft `0.6.0` warm signing models at `~4.74 s` mean / `~4.95 s` `p99` (`1.044×` flat variance) and short-message verification models at `~14.7 ms` (`-9.6%` compressions vs Draft `0.5.0`).
+- **Hand-written Thumb-2+FPU `32 B` `CHAIN` kernel:** `653.2` Thumb-2 instructions/compression (`1.83×` fewer instructions than stock general-purpose `blake3::keyed_hash`'s `1,193.4` instructions; TRM-modeled `~655` vs. `~1,459` 0-wait cycles). On the TRM 160 MHz model with a `16 KiB` depth-10 partial top cache, Draft `0.6.0` warm signing models at `~4.73 s` mean / `~5.15 s` `p99` (with ASM on `CHAIN` only and stock `blake3` elsewhere; `~4.38 s` mean / `~4.57 s` `p99` with ASM throughout) and short-message verification models at `~14.7 ms` (`-9.6%` compressions vs Draft `0.5.0`).
 
 ## 4. Reproducing
 
