@@ -249,6 +249,99 @@ fn spec_section_5_kat_serialization_and_winternitz_boundaries() {
 }
 
 #[test]
+fn spec_v2_kats_full_conformance() {
+    ensure_init();
+    let json = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/test_vectors/blincs_0x56_kat.json")).unwrap();
+    let extract = |block: &str, key: &str| -> String {
+        let pat = format!("\"{key}\": \"");
+        let start = block.find(&pat).unwrap() + pat.len();
+        let end = block[start..].find('"').unwrap();
+        block[start..start + end].to_owned()
+    };
+
+    // 1. KeyGen_internal(S, pk_seed) exact verifying key v = pk_seed || root.
+    let kp_pos = json.find("\"keypair\"").unwrap();
+    let kp_block = &json[kp_pos..];
+    let s_bytes: [u8; 32] = from_hex(&extract(kp_block, "S")).try_into().unwrap();
+    let pk_seed: [u8; N] = from_hex(&extract(kp_block, "pk_seed")).try_into().unwrap();
+    let want_v = extract(kp_block, "v");
+    let sk = Signet::from_raw_keys_for_test(s_bytes, pk_seed);
+    assert_eq!(to_hex(sk.id().as_bytes()), want_v, "KeyGen_internal(S, pk_seed) v mismatch");
+
+    // 2. Context hashing KATs (`BLINCS_SPEC.pdf` §6.1).
+    assert_eq!(Context::EMPTY.to_ctx32(), [0u8; CTX32_LEN]);
+    assert_eq!(to_hex(&Context::new(b"example-context").to_ctx32()), "0f5347afd4de58315f8fbd1046730c70b6cfd8fbf1a68ba4a53affe91c962bc6");
+
+    // 3. Non-palindromic Winternitz endianness vector (`BLINCS_SPEC.pdf` §6.3).
+    let y_seq: [u8; N] = core::array::from_fn(|i| u8::try_from(i).unwrap());
+    let want_seq: [u8; WOTS_LEN] = [0, 4, 32, 0, 3, 16, 16, 1, 6, 28, 0, 2, 9, 40, 48, 2, 12, 52, 32, 3, 15, 0, 41, 16];
+    assert_eq!(encode_wots(&y_seq), want_seq);
+    assert_eq!(want_seq.iter().map(|&d| usize::from(d)).sum::<usize>(), 378);
+
+    // 4. Multi-chunk raw-message KATs under key C = 0x40..=0x5f (`BLINCS_SPEC.pdf` §6.1).
+    let key_c: [u8; 32] = core::array::from_fn(|i| u8::try_from(0x40 + i).unwrap());
+    for (len, want_hex) in [
+        (0usize, "0f98b04f8ae91f2d32500fe8a0fcad43451089e360c0879c93203cb512b52382"),
+        (64, "2d2d85173bdf5622825d93ca90623c16edb2155b1ae59abe3f273b642c484499"),
+        (65, "59d36bf93bd6c6aae8f3d813df8da5e8b08b5badbd9982af871b112b664ca985"),
+        (1024, "e78ab63117ee72bab3b0020ab7514819d8fa4574f20cd99e715e9898b7b4e63d"),
+        (1025, "d310efe52316b4a82746a9c455912b760789f26ec401541e90072b8769fa0ef9"),
+    ] {
+        let msg: Vec<u8> = (0..len).map(|k| u8::try_from(k % 251).unwrap()).collect();
+        assert_eq!(to_hex(&hash_message_slice(&key_c, &msg)), want_hex, "multi-chunk H_MSG len={len} mismatch");
+    }
+
+    // 5. All 3 end-to-end deterministic transcripts (`vec_a`, `vec_b`, `vec_c`) + required negative checks (`BLINCS_SPEC.pdf` §6.2).
+    let no_std_id = signet_verify::SignetId::from_bytes(sk.id().as_bytes());
+    for name in ["vec_a", "vec_b", "vec_c"] {
+        let pos = json.find(&format!("\"{name}\"")).unwrap();
+        let block = &json[pos..];
+        let msg = from_hex(&extract(block, "message_hex"));
+        let opt_rand: [u8; 32] = from_hex(&extract(block, "opt_rand")).try_into().unwrap();
+        let ctx32: [u8; CTX32_LEN] = from_hex(&extract(block, "ctx32")).try_into().unwrap();
+        let want_sig = from_hex(&extract(block, "sig_hex"));
+        let want_b3 = extract(block, "sig_blake3");
+        assert_eq!(want_sig.len(), IMPRINT_LEN);
+
+        let ctx = Context::from_ctx32(&ctx32);
+        let got_sig = sk.imprint_with_draw(&opt_rand, ctx, &msg);
+        assert_eq!(got_sig.as_bytes().as_slice(), want_sig.as_slice(), "{name}: 5,760-byte signature mismatch");
+        assert_eq!(to_hex(blake3_servil_core::convenience::hash(got_sig.as_bytes()).as_bytes()), want_b3, "{name}: sig BLAKE3 mismatch");
+
+        // Verify with signet + signet-verify (one-shot & streaming).
+        sk.id().verify(ctx, &msg, &got_sig).unwrap();
+        let no_std_ctx = signet_verify::Context::from_ctx32(&ctx32);
+        let imp_ref = signet_verify::ImprintRef::from_bytes(got_sig.as_bytes());
+        no_std_id.verify(no_std_ctx, &msg, imp_ref).unwrap();
+        let mut verifier = no_std_id.verifier(no_std_ctx, imp_ref);
+        for chunk in msg.chunks(137) {
+            verifier.update(chunk).unwrap();
+        }
+        verifier.finalize().unwrap();
+
+        // Required negative conformance checks (§6.2):
+        assert!(Imprint::try_from(&want_sig[..IMPRINT_LEN - 1]).is_err());
+        let mut extended = want_sig.clone();
+        extended.push(0);
+        assert!(Imprint::try_from(extended.as_slice()).is_err());
+        for off in [0usize, 32, 48, 3_168, 5_152, 5_759] {
+            let mut flipped = *got_sig.as_bytes();
+            flipped[off] ^= 1;
+            assert_eq!(sk.id().verify(ctx, &msg, &Imprint::from_bytes(&flipped)), Err(InvalidImprint), "{name}: accepted bit flip at {off}");
+        }
+        let mut bad_ctx = ctx32;
+        bad_ctx[0] ^= 1;
+        assert_eq!(sk.id().verify(Context::from_ctx32(&bad_ctx), &msg, &got_sig), Err(InvalidImprint));
+        let mut bad_v = *sk.id().as_bytes();
+        bad_v[31] ^= 1;
+        assert_eq!(SignetId::from_bytes(&bad_v).verify(ctx, &msg, &got_sig), Err(InvalidImprint));
+        let mut bad_msg = msg.clone();
+        bad_msg.push(0);
+        assert_eq!(sk.id().verify(ctx, &bad_msg, &got_sig), Err(InvalidImprint));
+    }
+}
+
+#[test]
 fn reference_vector_and_intermediate_kats_match_python_byte_for_byte() {
     assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q40-7-7-7-7-14");
     let seed: [u8; SEED_LEN] = core::array::from_fn(|i| u8::try_from(i).unwrap());

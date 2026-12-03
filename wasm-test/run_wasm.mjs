@@ -76,6 +76,23 @@ for (const v of edge) {
   if (rc !== 0) throw new Error(`WASM edge vector ${v.name} failed with code ${rc}`);
 }
 
+// All 3 official BLINCS_SPEC.pdf (john/spec-v2-kats) end-to-end KAT vectors (`vec_a`, `vec_b`, `vec_c`).
+const specKat = JSON.parse(fs.readFileSync(path.join(ROOT, "test_vectors", "blincs_0x56_kat.json"), "utf8"));
+const katId = hexBytes(specKat.keypair.v);
+for (const [name, vec] of Object.entries(specKat.end_to_end)) {
+  const sig = hexBytes(vec.sig_hex);
+  const ctx32 = hexBytes(vec.ctx32);
+  const msg = hexBytes(vec.message_hex);
+  if (loadAndRun(katId, sig, ctx32, msg, 137, 1) !== 0) {
+    throw new Error(`WASM spec KAT ${name} failed`);
+  }
+  const bad = sig.slice();
+  bad[5759] ^= 1;
+  if (loadAndRun(katId, bad, ctx32, msg, 137, 1) !== 1) {
+    throw new Error(`WASM accepted tampered spec KAT ${name}`);
+  }
+}
+
 console.log(
-  `WASM freestanding signet-verify PASSED: ${(wasmBytes.length / 1024).toFixed(1)} KiB .wasm, 0 imports, 6/6 vectors + 4 negative checks verified.`
+  `WASM freestanding signet-verify PASSED: ${(wasmBytes.length / 1024).toFixed(1)} KiB .wasm, 0 imports, 9/9 vectors + 7 negative checks verified.`
 );

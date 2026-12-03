@@ -40,6 +40,9 @@ REF_BLAKE3 = "7e01d66bf339fc6bc040de247ae32619d2ec5c198c56610eaefdfe5c3461fd9a"
 EDGE_VEC = os.path.join(ROOT, "test_vectors", "edge-vectors.json")
 EDGE_SHA256 = "7493f783240b061243d16a52c5d062ea939104c2bc910eaebe234a68bc8a0f8f"
 EDGE_BLAKE3 = "09da82538bf883731791589fb1aebd16070baf0c2f6273b0405917ffe4ebb1dd"
+SPEC_KAT = os.path.join(ROOT, "test_vectors", "blincs_0x56_kat.json")
+SPEC_KAT_SHA256 = "eddf485fc528e109001f56a18c4a6be0f89f354a71532666a2b64e5f446a64c6"
+SPEC_KAT_BLAKE3 = "479e9626448ff46b8d59ad6b86e328055cb106c3ad326ef623af587907e7df23"
 REF_SIGNET_ID = "8e6e67ad8b7a7cc6570a99fcb64d937d5d3ac40c3427dd19d334a658fd9165e0"
 
 EDGE_MSGS = {
@@ -104,6 +107,27 @@ def check_vectors_and_references():
         if not ok:
             fail(f"Python reference rejected edge vector {entry['name']}")
 
+    print("==> Checking blincs_0x56_kat.json digests (SHA-256 + BLAKE3) and Python verification")
+    kat_raw = open(SPEC_KAT, "rb").read()
+    if hashlib.sha256(kat_raw).hexdigest() != SPEC_KAT_SHA256:
+        fail("blincs_0x56_kat.json SHA-256 mismatch")
+    if blake3.hash(kat_raw).hex() != SPEC_KAT_BLAKE3:
+        fail("blincs_0x56_kat.json BLAKE3 mismatch")
+    kat_doc = json.loads(kat_raw.decode("utf-8"))
+    kat_sid = blincs.SignetId(bytes.fromhex(kat_doc["keypair"]["v"]))
+    for vname, vec in kat_doc["end_to_end"].items():
+        sig = bytes.fromhex(vec["sig_hex"])
+        ctx32 = bytes.fromhex(vec["ctx32"])
+        msg = bytes.fromhex(vec["message_hex"])
+        if blake3.hash(sig).hex() != vec["sig_blake3"] or hashlib.sha256(sig).hexdigest() != vec["sig_sha256"]:
+            fail(f"blincs_0x56_kat.json digest mismatch on {vname}")
+        if not kat_sid.verify_ctx32(ctx32, msg, sig):
+            fail(f"Python reference rejected spec KAT {vname}")
+        bad = bytearray(sig)
+        bad[5759] ^= 1
+        if kat_sid.verify_ctx32(ctx32, msg, bytes(bad)):
+            fail(f"Python reference accepted tampered spec KAT {vname}")
+
     run(
         "Python -O reference validation",
         [
@@ -160,6 +184,16 @@ for (const e of edges) {{
     ? verifyCtx32(vk, hex(e.ctx32_hex), edgeMsgs[e.name], hex(e.imprint_hex))
     : verify(vk, hex(e.ctx_hex), edgeMsgs[e.name], hex(e.imprint_hex));
   if (!ok) throw new Error("rejected edge vector " + e.name);
+}}
+const specKat = JSON.parse(readFileSync({json.dumps(SPEC_KAT)}, "utf8"));
+const katVk = hex(specKat.keypair.v);
+for (const [kname, kv] of Object.entries(specKat.end_to_end)) {{
+  const kSig = hex(kv.sig_hex);
+  const kCtx = hex(kv.ctx32);
+  const kMsg = hex(kv.message_hex);
+  if (!verifyCtx32(katVk, kCtx, kMsg, kSig)) throw new Error("rejected spec KAT " + kname);
+  const kBad = Uint8Array.from(kSig); kBad[5759] ^= 1;
+  if (verifyCtx32(katVk, kCtx, kMsg, kBad)) throw new Error("accepted tampered spec KAT " + kname);
 }}
 const [ns, rk, kk] = expandPool(mixPool(hex("01".repeat(32)), hex("02".repeat(32)), 4242, enc.encode("clock-reading")));
 const got = [ns, rk, kk, draw(rk, 0n)].map(toHex);

@@ -33,3 +33,10 @@ Canonical byte-for-byte test vectors for the **`BLINCS-BLAKE3-q40-7-7-7-7-14`** 
   3. `chunk-1024` (`1,024 B` BLAKE3 chunk boundary, `255 B` max variable-length context, `opt_rand = [0x33; 32]`, `J = 0x2c08c337bd0`)
   4. `stream-16385-high-leaf` (`16,385 B` multi-chunk streaming boundary, `ctx = b"stream-16385"`, `J = 0x303822293a1`, bit 41 = `1`)
   5. `raw-ctx32` (`3 B` `00 80 ff` msg, raw normative `ctx32 = 40 41 ... 5f` via `Context::from_ctx32`, `opt_rand = 20 21 ... 3f`, `J = 0x20678ae1783`)
+
+## `blincs_0x56_kat.json` (`BLINCS_SPEC.pdf` §6 conformance suite)
+
+- Upstream source: `servil-software-factory/blincs-paper` (`f7345a6a3bf3341c558b162c52fe16b099eba98c`, `john/spec-v2-kats`)
+- `SHA-256`: `eddf485fc528e109001f56a18c4a6be0f89f354a71532666a2b64e5f446a64c6`
+- `BLAKE3`: `479e9626448ff46b8d59ad6b86e328055cb106c3ad326ef623af587907e7df23`
+- Verifies `KeyGen_internal(S, pk_seed)` (`v = 202122232425262728292a2b2c2d2e2fa5862776c10207f251ee9593c92ca38d`), all 13 domain KAT outputs, multi-chunk `H_MSG` boundaries (`0/64/65/1024/1025` B), `CtxHash("example-context")`, all 3 Winternitz vectors (including non-palindromic `00..0f`), all 3 full 5,760-byte end-to-end signatures (`vec_a`, `vec_b`, `vec_c`) byte-for-byte, and all required negative rejection checks across `signet`, `#![no_std]` `signet-verify`, freestanding `wasm32-unknown-unknown`, `reference/blincs.py`, and `reference/blincs.ts`.
