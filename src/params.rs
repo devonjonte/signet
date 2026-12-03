@@ -285,11 +285,14 @@ impl SecretKey {
         Self(s)
     }
 
-    /// Derive all `30,720` FORS secret pairs (`61,440` 16-byte leaf secrets) at `j` via `01 PRF_PAIR`.
-    pub(crate) fn derive_fors_secret_pairs(&self, j: BottomAddr, dispatch: Dispatch, out: &mut [[u8; 32]]) {
-        assert_eq!(out.len(), FORS_TOTAL_PAIRS);
+    /// Derive all `2,048` FORS secret pairs (`4,096` 16-byte leaf secrets) for FORS tree `tree_r`
+    /// (`0..15`) at `j` via `01 PRF_PAIR`.
+    pub(crate) fn derive_fors_tree_secret_pairs(&self, j: BottomAddr, tree_r: usize, dispatch: Dispatch, out: &mut [[u8; 32]]) {
+        assert!(tree_r < FORS_K);
+        assert_eq!(out.len(), FORS_T / 2);
+        let start_pair = u32::try_from(tree_r * (FORS_T / 2)).unwrap();
         let tmpl = domain_header(DomainTag::PrfPair, FORS_LAYER_BYTE, PRF_ROLE_FORS, j.as_u64(), 0);
-        tree_hasher(&self.0, dispatch).hash_counter_range(&tmpl, 3, 0, out);
+        tree_hasher(&self.0, dispatch).hash_counter_range(&tmpl, 3, start_pair, out);
     }
 
     /// Derive all `12` Winternitz secret pairs (`24` 16-byte chain starts) for one leaf via `01 PRF_PAIR`.

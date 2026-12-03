@@ -1,6 +1,6 @@
 # Benchmarks: `BLINCS-BLAKE3-q40-7-7-7-7-14` (`PID = 0x56`)
 
-Signet runs strictly single-threaded on the calling thread via `blake3-servil-core = "=0.12.0"` (zero worker threads, zero background runtime).
+Signet runs strictly single-threaded on the calling thread via `blake3-servil-core = "=0.13.0"` (zero worker threads, zero background runtime).
 
 ## Exact BLAKE3 Compression Counts (`BLINCS_SPEC.pdf` §4.3)
 

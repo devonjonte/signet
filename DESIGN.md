@@ -44,7 +44,7 @@ Design goals:
 
 ## 3. Single-threaded SIMD architecture and crash-only engineering
 
-- **Strictly single-threaded (`blake3-servil-core = "=0.12.0"`):** zero background worker threads, zero global pools, zero `thread_local!` state.
+- **Strictly single-threaded (`blake3-servil-core = "=0.13.0"`):** zero background worker threads, zero global pools, zero `thread_local!` state.
 - **Thin engine boundary (`src/engine.rs`):** delegates bulk `PRF_PAIR` counter ranges to `hash_counter_range`, bulk 63-step `CHAIN_STEP` waves (`12,312` chains in Sign; `49,152`-chain tiles in KeyGen) to `hash_chains_32_trunc16`, variable-length active/verify chains (`120` in Sign, `24` per layer in Verify) to `hash_chains_varlen_32_trunc16`, and 32/48-byte leaf/node waves directly to `TreeHasher::hash_many(&[[u8; 32|48]])`.
 - **Zero-allocation verification:** `SignetId::verify` and `verify_with` use fixed stack buffers (~4 KiB plus the streaming `Hasher` in `verify_with`), executing `TreeHasher::on_this_core()` so verification stays on-core with zero heap allocations and zero SME2 transition overhead on Apple Silicon. Standalone `#![no_std]` crate `crates/signet-verify` runs pure-Rust `blake3` with zero allocator and compiles to a freestanding `24.2 KiB` zero-import `wasm32-unknown-unknown` module.
 - **Pure crash-only lifecycle:** `#![forbid(unsafe_code)]`, zero `Drop` implementations, zero `debug_assert!` (invariants enforced in release builds too), and mandatory self-verification before releasing any imprint.

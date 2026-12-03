@@ -1,15 +1,15 @@
 use crate::coding::extract_fors_indices;
 use crate::engine::{Dispatch, HashEngine};
 use crate::params::{
-    BottomAddr, DomainTag, FORS_A, FORS_K, FORS_LAYER_BYTE, FORS_RECORD_LEN, FORS_SECTION_LEN, FORS_T, FORS_TOTAL_LEAVES, FORS_TOTAL_PAIRS, N, PublicKey,
-    SecretKey, domain_header, pack_32, pack_48,
+    BottomAddr, DomainTag, FORS_A, FORS_K, FORS_LAYER_BYTE, FORS_RECORD_LEN, FORS_SECTION_LEN, FORS_T, N, PublicKey, SecretKey, domain_header, pack_32, pack_48,
 };
 
 const COMMIT_LEAVES: usize = 16;
+const FORS_TREE_PAIRS: usize = FORS_T / 2;
 
 const _: () = {
     assert!(COMMIT_LEAVES == 1 + FORS_K);
-    assert!(FORS_TOTAL_LEAVES == 61_440 && FORS_TOTAL_PAIRS == 30_720);
+    assert!(FORS_T == 4_096 && FORS_TREE_PAIRS == 2_048);
 };
 
 /// Fold the 16-element commitment leaf array `(K_J, root_0, ..., root_14)` via a 4-level complete
@@ -37,68 +37,69 @@ pub(crate) fn h_commit(engine: &HashEngine, j: BottomAddr, k_j: &[u8; N], roots:
     nodes[0]
 }
 
-/// Build all `k = 15` FORS trees (`61,440` leaves) at `j` in lockstep SIMD, write the 15 × 208-byte
-/// FORS records (`leaf_secret || 12 siblings bottom-to-top`) into `fors_out`, and return the
-/// commitment root `val_0` (`BLINCS_SPEC.pdf` §3.1 & §4.1).
+/// Build all `k = 15` FORS trees (`4,096` leaves each, reusing a single `~512 KiB` L2-resident
+/// workspace across trees), write the 15 × 208-byte FORS records (`leaf_secret || 12 siblings
+/// bottom-to-top`) into `fors_out`, and return the commitment root `val_0` (`BLINCS_SPEC.pdf` §3.1 & §4.1).
 pub(crate) fn fors_sign(secret: &SecretKey, public: &PublicKey, j: BottomAddr, k_j: &[u8; N], x: &[u8; 32], fors_out: &mut [u8; FORS_SECTION_LEN]) -> [u8; N] {
     let bulk = public.engine(Dispatch::Bulk);
     let core = public.engine(Dispatch::OnCore);
     let indices = extract_fors_indices(x);
     let j_u64 = j.as_u64();
 
-    // 1. Derive all 30,720 secret pairs (61,440 16-byte leaf secrets) in one counter-range wave.
-    let mut pairs = vec![[0u8; 32]; FORS_TOTAL_PAIRS];
-    secret.derive_fors_secret_pairs(j, Dispatch::Bulk, &mut pairs);
-
-    // Emit each selected leaf's 16-byte secret into its 208-byte wire record.
-    for (r, &x_r) in indices.iter().enumerate() {
-        let g = r * FORS_T + usize::from(x_r);
-        let half = (g & 1) * N;
-        let rec_off = r * FORS_RECORD_LEN;
-        fors_out[rec_off..rec_off + N].copy_from_slice(&pairs[g >> 1][half..half + N]);
-    }
-
-    // 2. Hash all 61,440 FORS_LEAF inputs in one SIMD wave.
-    let mut b32 = vec![[0u8; 32]; FORS_TOTAL_LEAVES];
-    for (p, pair_bytes) in pairs.iter().enumerate() {
-        let g0 = 2 * p;
-        let g1 = g0 + 1;
-        let s0: &[u8; N] = pair_bytes[..N].try_into().unwrap();
-        let s1: &[u8; N] = pair_bytes[N..].try_into().unwrap();
-        pack_32(&mut b32[g0], domain_header(DomainTag::ForsLeaf, 0, 0, j_u64, u32::try_from(g0).unwrap()), s0);
-        pack_32(&mut b32[g1], domain_header(DomainTag::ForsLeaf, 0, 0, j_u64, u32::try_from(g1).unwrap()), s1);
-    }
-    drop(pairs);
-
-    let mut scratch = vec![[0u8; 32]; FORS_TOTAL_LEAVES];
-    let mut cur = vec![[0u8; N]; FORS_TOTAL_LEAVES];
-    bulk.hash_many_32_n(&b32, &mut scratch, &mut cur);
-    drop(b32);
-
-    // 3. Climb all 15 height-12 binary trees in lockstep (`u = g >> (h + 1)` across all 15 trees).
-    let mut b48 = vec![[0u8; 48]; FORS_TOTAL_LEAVES / 2];
-    let mut next = vec![[0u8; N]; FORS_TOTAL_LEAVES / 2];
-    let mut width = FORS_TOTAL_LEAVES;
-
-    for h in 0..FORS_A {
-        let h_u8 = u8::try_from(h).unwrap();
-        for (r, &x_r) in indices.iter().enumerate() {
-            let pos = (r * FORS_T + usize::from(x_r)) >> h;
-            let sib_off = r * FORS_RECORD_LEN + N + h * N;
-            fors_out[sib_off..sib_off + N].copy_from_slice(&cur[pos ^ 1]);
-        }
-        let parents = width / 2;
-        for u in 0..parents {
-            pack_48(&mut b48[u], domain_header(DomainTag::Node, FORS_LAYER_BYTE, h_u8, j_u64, u32::try_from(u).unwrap()), &cur[2 * u], &cur[2 * u + 1]);
-        }
-        bulk.hash_many_48_n(&b48[..parents], &mut scratch[..parents], &mut next[..parents]);
-        cur[..parents].copy_from_slice(&next[..parents]);
-        width = parents;
-    }
-    assert_eq!(width, FORS_K);
-
+    let mut pairs = vec![[0u8; 32]; FORS_TREE_PAIRS];
+    let mut b32 = vec![[0u8; 32]; FORS_T];
+    let mut scratch = vec![[0u8; 32]; FORS_T];
+    let mut cur = vec![[0u8; N]; FORS_T];
+    let mut b48 = vec![[0u8; 48]; FORS_TREE_PAIRS];
+    let mut next = vec![[0u8; N]; FORS_TREE_PAIRS];
     let mut roots = [[0u8; N]; FORS_K];
-    roots.copy_from_slice(&cur[..FORS_K]);
+
+    for (r, &x_r) in indices.iter().enumerate() {
+        let base_g = r * FORS_T;
+        let rec_off = r * FORS_RECORD_LEN;
+        let x_local = usize::from(x_r);
+
+        // 1. Derive 2,048 secret pairs (4,096 16-byte leaf secrets) for tree `r`.
+        secret.derive_fors_tree_secret_pairs(j, r, Dispatch::Bulk, &mut pairs);
+        let sel_half = (x_local & 1) * N;
+        fors_out[rec_off..rec_off + N].copy_from_slice(&pairs[x_local >> 1][sel_half..sel_half + N]);
+
+        // 2. Hash all 4,096 FORS_LEAF inputs for tree `r` in one SIMD wave.
+        for (p, pair_bytes) in pairs.iter().enumerate() {
+            let local0 = 2 * p;
+            let g0 = base_g + local0;
+            let s0: &[u8; N] = pair_bytes[..N].try_into().unwrap();
+            let s1: &[u8; N] = pair_bytes[N..].try_into().unwrap();
+            pack_32(&mut b32[local0], domain_header(DomainTag::ForsLeaf, 0, 0, j_u64, u32::try_from(g0).unwrap()), s0);
+            pack_32(&mut b32[local0 + 1], domain_header(DomainTag::ForsLeaf, 0, 0, j_u64, u32::try_from(g0 + 1).unwrap()), s1);
+        }
+        bulk.hash_many_32_n(&b32, &mut scratch, &mut cur);
+
+        // 3. Climb height-12 binary tree `r`, emitting the 12 siblings bottom-to-top.
+        let mut width = FORS_T;
+        for h in 0..FORS_A {
+            let h_u8 = u8::try_from(h).unwrap();
+            let sib_off = rec_off + N + h * N;
+            fors_out[sib_off..sib_off + N].copy_from_slice(&cur[(x_local >> h) ^ 1]);
+
+            let parents = width / 2;
+            let base_u = base_g >> (h + 1);
+            for u in 0..parents {
+                pack_48(
+                    &mut b48[u],
+                    domain_header(DomainTag::Node, FORS_LAYER_BYTE, h_u8, j_u64, u32::try_from(base_u + u).unwrap()),
+                    &cur[2 * u],
+                    &cur[2 * u + 1],
+                );
+            }
+            bulk.hash_many_48_n(&b48[..parents], &mut scratch[..parents], &mut next[..parents]);
+            cur[..parents].copy_from_slice(&next[..parents]);
+            width = parents;
+        }
+        assert_eq!(width, 1);
+        roots[r] = cur[0];
+    }
+
     h_commit(&core, j, k_j, &roots)
 }
 

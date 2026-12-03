@@ -6,7 +6,7 @@ use crate::params::{
     PublicKey, SALT_LEN, SecretKey, WIRE_FORS_OFF, WIRE_HT_TOP_OFF, WIRE_KJ_OFF, WOTS_LEN, WOTS_PAIRS, WOTS_STEPS, domain_header, pack_32, pack_48,
 };
 
-const TOP_TILE_LEAVES: usize = 2_048;
+const TOP_TILE_LEAVES: usize = 256;
 const SIGN_BULK_LEAVES: usize = HT_LOW_LAYERS * HT_LOW_LEAVES + 1;
 const SIGN_BULK_CHAINS: usize = SIGN_BULK_LEAVES * WOTS_LEN;
 const SIGN_ACTIVE_CHAINS: usize = HT_LAYERS * WOTS_LEN;
@@ -142,9 +142,10 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u
     let mut pairs = vec![[0u8; 32]; tile_pairs];
     let mut b32 = vec![[0u8; 32]; tile_chains];
     let mut endpoints = vec![[0u8; N]; tile_chains];
-    let mut b48 = vec![[0u8; 48]; tile_pairs];
-    let mut scratch = vec![[0u8; 32]; tile_pairs];
-    let mut buf_a = vec![[0u8; N]; tile_pairs];
+    let fold_cap = tile_pairs.max(HT_TOP_LEAVES / 2);
+    let mut b48 = vec![[0u8; 48]; fold_cap];
+    let mut scratch = vec![[0u8; 32]; fold_cap];
+    let mut buf_a = vec![[0u8; N]; tile_pairs.max(HT_TOP_LEAVES / 4)];
     let mut buf_b = vec![[0u8; N]; TOP_TILE_LEAVES * 6];
     let mut leaf_ids = Vec::with_capacity(TOP_TILE_LEAVES);
     let mut leaves = vec![[0u8; N]; HT_TOP_LEAVES];
