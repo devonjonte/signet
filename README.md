@@ -24,7 +24,7 @@ Each signet (signing key) is sized for a lifetime budget of **2⁴⁰ signatures
 | Optional layer-4 cache | `16,383` internal nodes (`262,128` bytes; `256 KiB` 1-indexed heap in `Signet`) |
 | Exact BLAKE3 compressions (`64 B` msg) | `KeyGen = 25,362,431`; `Sign` mean `952,443.2` (with self-verify); `Verify` mean `3,897.5` |
 
-See [`BENCHMARKS.md`](BENCHMARKS.md) and [`devonjonte/bench-sigs`](https://github.com/devonjonte/bench-sigs) for single-core bare-metal wall-time, cycle, and IPC measurements across multiple architectures.
+See [`BENCHMARKS.md`](BENCHMARKS.md) and the live interactive multi-host trade-off map at **[https://devonjonte.github.io/bench-sigs/](https://devonjonte.github.io/bench-sigs/)** (`4.17 ms` sign / `32.9 µs` verify at `64 B` and `92.9 µs` verify at `1 MiB` on Ryzen 7 9700X; `6.83 ms` sign / `48.3 µs` verify at `64 B` and `184.2 µs` verify at `1 MiB` on Apple M6).
 
 ### When to choose Signet — and when not to
 
