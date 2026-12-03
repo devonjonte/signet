@@ -1,64 +1,49 @@
-//! Zero-table coding primitives for `BLINCS-48-X`:
-//! - Closed-form `U-PORS` hexagon unranking (`L_42(3, 24)`, `C = 376`, zero static tables).
-//! - Direct 6-bit `WOTS+C` decoding (`n = 21, w = 64, z = 2, S = 823`, `2 + 21 * 6 = 128` bits exact;
-//!   because `w = 64 = 2^6`, every 6-bit lane is valid with zero digit-range check, zero division,
-//!   zero Sperner DP, zero static lookup tables, and zero heap allocation).
+//! Zero-table encoding and bit-extraction primitives for `BLINCS-BLAKE3-q40-7-7-7-7-14`:
+//! - Base-64 Winternitz encoding (`w = 64, len1 = 22, len2 = 2, len = 24`, `BLINCS_SPEC.pdf` §3.2).
+//! - LSB-first 12-bit FORS index extraction (`k = 15, a = 12`, `BLINCS_SPEC.pdf` §3.1).
 
-use crate::params::{UPORS_C, UPORS_N, UPORS_STEPS, UPORS_SUM, WOTS_N, WOTS_SUM, WOTS_W};
+use crate::params::{FORS_A, FORS_K, N, WOTS_LEN, WOTS_LEN1, WOTS_STEPS};
 
 const _: () = {
-    assert!(WOTS_N == 21 && WOTS_W == 64 && WOTS_SUM == 823);
-    assert!(UPORS_C == 376 && UPORS_N == 3 && UPORS_STEPS == 23 && UPORS_SUM == 42);
+    assert!(N == 16 && WOTS_LEN1 == 22 && WOTS_LEN == 24 && WOTS_STEPS == 63);
+    assert!(FORS_K == 15 && FORS_A == 12 && FORS_K * FORS_A == 180);
 };
 
-/// Closed-form zero-table hexagon unranker mapping `idx in 0..376` bijectively to
-/// `(a, b, c) in {0..=23}^3` with `a + b + c = 42` in strict lexicographic order (`SPEC.md §10.1`).
+/// Encode a 16-byte target `y` as 24 base-64 Winternitz digits `(v_0, ..., v_23)` (`BLINCS_SPEC.pdf` §3.2):
+/// - `v_0..v_21`: consecutive 6-bit LSB-first chunks of little-endian 128-bit `Y` (`v_21 in 0..=3`),
+/// - `s = sum_{c=0..=21} (63 - v_c) in [60, 1386]`,
+/// - `v_22 = s mod 64`, `v_23 = floor(s / 64) in [0, 21]`.
+///
+/// Signing releases `z_{63 - v_c}`; verification advances each chain by `v_c` steps from `63 - v_c`.
 #[inline]
-pub(crate) fn hex_unrank(mut idx: u16) -> [u8; UPORS_N] {
-    assert!(usize::from(idx) < UPORS_C, "hex_unrank index out of range");
-    let w1 = usize::from(UPORS_STEPS);
-    let a_lo = UPORS_SUM.saturating_sub(2 * w1);
-    let a_hi = UPORS_SUM.min(w1);
-    for a in a_lo..=a_hi {
-        let rem = UPORS_SUM - a;
-        let b_lo = rem.saturating_sub(w1);
-        let b_hi = rem.min(w1);
-        let len = u16::try_from(b_hi - b_lo + 1).unwrap();
-        if idx < len {
-            let b = b_lo + usize::from(idx);
-            let c = rem - b;
-            return [u8::try_from(a).unwrap(), u8::try_from(b).unwrap(), u8::try_from(c).unwrap()];
-        }
-        idx -= len;
+pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
+    let val = u128::from_le_bytes(*y);
+    let mut v = [0u8; WOTS_LEN];
+    let mut checksum = 0u32;
+    for (c, slot) in v[..WOTS_LEN1].iter_mut().enumerate() {
+        let digit = u8::try_from((val >> (6 * c)) & 63).unwrap();
+        *slot = digit;
+        checksum += u32::from(WOTS_STEPS - digit);
     }
-    unreachable!("hex_unrank exhausted")
+    v[22] = u8::try_from(checksum & 63).unwrap();
+    v[23] = u8::try_from(checksum >> 6).unwrap();
+    v
 }
 
-/// Decode `WOTS+C(n = 21, w = 64, z = 2, S = 823)` directly from `digest[0..16]` (`SPEC.md §11.1`):
-/// requires `(lo & 3) == 0` and `sum(d_i) == 823`. Because `w = 64 = 2^6`, every 6-bit digit is in
-/// `0..=63` with no range check required.
+/// Extract `k = 15` 12-bit FORS leaf indices `(x_0, ..., x_14)` in `[0, 4096)` from the first
+/// `180` LSB-first bits (`23` bytes, top 4 bits of byte 22 unused) of `x = H_SUBSET(...)`.
 #[inline]
-pub(crate) fn decode_wots_c(digest: &[u8; 32]) -> Option<[u8; WOTS_N]> {
-    if (digest[0] & 3) != 0 {
-        return None;
+pub(crate) fn extract_fors_indices(x: &[u8; 32]) -> [u16; FORS_K] {
+    let mut out = [0u16; FORS_K];
+    // Every pair of 12-bit indices occupies 3 bytes exactly (24 bits): 15 indices = 7 pairs + 1 odd.
+    for pair in 0..7 {
+        let base = pair * 3;
+        let b0 = u16::from(x[base]);
+        let b1 = u16::from(x[base + 1]);
+        let b2 = u16::from(x[base + 2]);
+        out[2 * pair] = b0 | ((b1 & 0x0F) << 8);
+        out[2 * pair + 1] = (b1 >> 4) | (b2 << 4);
     }
-    let w0 = u64::from_le_bytes(digest[0..8].try_into().unwrap());
-    let w1 = u64::from_le_bytes(digest[8..16].try_into().unwrap());
-    let a = w0 >> 2;
-    let d10 = (w0 >> 62) + ((w1 & 0x0f) << 2);
-    let b = w1 >> 4;
-    let mut digits = [0u8; WOTS_N];
-    let mut sum = u32::try_from(d10).unwrap();
-    for (i, slot) in digits[..10].iter_mut().enumerate() {
-        let d = u8::try_from((a >> (6 * i)) & 63).unwrap();
-        *slot = d;
-        sum += u32::from(d);
-    }
-    digits[10] = u8::try_from(d10).unwrap();
-    for (i, slot) in digits[11..].iter_mut().enumerate() {
-        let d = u8::try_from((b >> (6 * i)) & 63).unwrap();
-        *slot = d;
-        sum += u32::from(d);
-    }
-    if sum == u32::try_from(WOTS_SUM).unwrap() { Some(digits) } else { None }
+    out[14] = u16::from(x[21]) | ((u16::from(x[22]) & 0x0F) << 8);
+    out
 }

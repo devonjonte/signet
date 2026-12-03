@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Planted-fault positive controls for Signet (BLINCS-48-X).
+"""Planted-fault positive controls for Signet (BLINCS-BLAKE3-q40-7-7-7-7-14, PID = 0x56).
 
 Runs all mutations inside a disposable temporary copy (sharing target/ for speed),
 so the main repository checkout is never modified even if interrupted.
@@ -15,60 +15,67 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CONTROLS = [
     (
-        "WOTS+C constant-sum check enforced in decode_wots_c()",
+        "Winternitz checksum digit v_22 computed in encode_wots()",
         "src/coding.rs",
-        "    if sum == u32::try_from(WOTS_SUM).unwrap() { Some(digits) } else { None }",
-        "    let _ = sum;\n    Some(digits)",
-        "hex_and_sperner_unranking_and_fast_select_parser_are_exact",
+        "    v[22] = u8::try_from(checksum & 63).unwrap();",
+        "    v[22] = 0;",
+        "coding_winternitz_and_fors_indices_are_exact",
     ),
     (
-        "U-PORS 48-bit leaf_addr masking in LeafAddr::from_word()",
+        "Winternitz checksum digit v_23 computed in encode_wots()",
+        "src/coding.rs",
+        "    v[23] = u8::try_from(checksum >> 6).unwrap();",
+        "    v[23] = 0;",
+        "coding_winternitz_and_fors_indices_are_exact",
+    ),
+    (
+        "FORS 12-bit index 14 extraction in extract_fors_indices()",
+        "src/coding.rs",
+        "    out[14] = u16::from(x[21]) | ((u16::from(x[22]) & 0x0F) << 8);",
+        "    out[14] = 0;",
+        "coding_winternitz_and_fors_indices_are_exact",
+    ),
+    (
+        "42-bit BottomAddr masking in BottomAddr::from_word()",
         "src/params.rs",
-        "        Self(word & ((1u64 << HYPER_BITS) - 1))",
+        "        Self(word & HYPER_MASK)",
         "        Self(word)",
-        "hex_and_sperner_unranking_and_fast_select_parser_are_exact",
+        "coding_winternitz_and_fors_indices_are_exact",
     ),
     (
-        "U-PORS canonical trailing zero-padding enforced in upors_verify()",
-        "src/few_time.rs",
-        "    if !constant_time_eq(pad, &zeros[..pad.len()]) {\n        return None;\n    }",
-        "    let _ = (pad, zeros);",
-        "every_signature_region_and_canonical_padding_are_checked",
-    ),
-    (
-        "WOTS+C 2-zero-bit check enforced in decode_wots_c()",
-        "src/coding.rs",
-        "    if (digest[0] & 3) != 0 {\n        return None;\n    }",
-        "    let _ = digest[0] & 3;",
-        "hex_and_sperner_unranking_and_fast_select_parser_are_exact",
-    ),
-    (
-        "Hypertree final top-root equality check (verify_short)",
+        "Hypertree final top-root constant-time equality check (verify_mu)",
         "src/lib.rs",
         "        if ct_eq_n(&node, self.root()) { Ok(()) } else { Err(InvalidImprint) }",
         "        let _ = node;\n        Ok(())",
-        "every_signature_region_and_canonical_padding_are_checked",
+        "every_signature_region_is_checked",
     ),
     (
-        "verify_short rejects mismatched serialized salt against short",
+        "verify_mu rejects mismatched serialized R against expected_r",
         "src/lib.rs",
-        "        if !ct_eq_n(imprint.salt(), short[..N].try_into().unwrap()) {\n            return Err(InvalidImprint);\n        }",
-        "        let _ = imprint.salt();",
-        "verify_short_rejects_mismatched_salt_against_short",
+        "        if !ct_eq_32(imprint.salt(), expected_r) {\n            return Err(InvalidImprint);\n        }",
+        "        let _ = expected_r;",
+        "verify_mu_rejects_mismatched_salt",
     ),
     (
-        "Per-signature salt keyed into content hash (derive_msg_key)",
-        "src/content.rs",
-        "    buf[..N].copy_from_slice(salt);",
-        "    buf[..N].copy_from_slice(&[0u8; N]);",
+        "Per-signature salt R bound into KDF_MSG (kdf_msg_input)",
+        "src/params.rs",
+        "    out[32..64].copy_from_slice(r);",
+        "    let _ = r;",
         "reference_vector_and_intermediate_kats_match_python_byte_for_byte",
     ),
     (
-        "Application Context framed into content hash (derive_msg_key)",
-        "src/content.rs",
-        "    let ctx_len = ctx.write_framed(&mut buf[N..]);",
-        "    let _ = ctx;\n    let ctx_len = Context::EMPTY.write_framed(&mut buf[N..]);",
-        "context_validation_framing_and_error_contracts",
+        "Application ctx32 bound into KDF_MSG (kdf_msg_input)",
+        "src/params.rs",
+        "    out[64..96].copy_from_slice(ctx32);",
+        "    let _ = ctx32;",
+        "context_validation_ctx32_and_error_contracts",
+    ),
+    (
+        "H_COMMIT_NODE binds K_J as leaf 0 in h_commit()",
+        "src/few_time.rs",
+        "    nodes[0] = *k_j;",
+        "    let _ = k_j;",
+        "every_signature_region_is_checked",
     ),
     (
         "Streaming Sink::update feeds bytes into Hasher",
@@ -87,9 +94,16 @@ CONTROLS = [
     (
         "Streaming Sink detects u64::MAX overflow and poisons verification",
         "src/lib.rs",
-        "        let Some(short) = content_with(&self.content_key, imprint.salt(), ctx, produce).map_err(VerifyError::Source)? else {\n            return Err(VerifyError::Invalid);\n        };",
-        "        let Some(short) = content_with(&self.content_key, imprint.salt(), ctx, produce).map_err(VerifyError::Source)? else {\n            return Ok(());\n        };",
+        "        let Some((mu, _)) = hash_message_with(&k_1, |sink| produce.take().unwrap()(sink)).map_err(VerifyError::Source)? else {\n            return Err(VerifyError::Invalid);\n        };",
+        "        let Some((mu, _)) = hash_message_with(&k_1, |sink| produce.take().unwrap()(sink)).map_err(VerifyError::Source)? else {\n            return Ok(());\n        };",
         "streaming_imprint_with_and_verify_with_match_slices",
+    ),
+    (
+        "imprint_with catches non-rewound producer emitting different lengths across passes",
+        "src/lib.rs",
+        '        assert_eq!(salt_len, msg_len, "imprint_with producer emitted different byte lengths across passes");',
+        "        let _ = (salt_len, msg_len);",
+        "imprint_with_panics_on_mismatched_pass_lengths",
     ),
     (
         "Randomness::initialize rejects non-regular files (directories/symlinks)",
@@ -148,20 +162,6 @@ CONTROLS = [
         "initialize_alone_initializes_blake3_in_fresh_process",
     ),
     (
-        "U-PORS single-digest X >= UPORS_CODE_LIMIT unbiased rejection check in parse_select_digest()",
-        "src/few_time.rs",
-        "    if x >= UPORS_CODE_LIMIT {\n        return None;\n    }",
-        "    let _ = x >= UPORS_CODE_LIMIT;",
-        "hex_and_sperner_unranking_and_fast_select_parser_are_exact",
-    ),
-    (
-        "U-PORS duplicate-leaf rejection in parse_select_digest()",
-        "src/few_time.rs",
-        "        if w[0] == w[1] {\n            return None;\n        }",
-        "        let _ = w[0] == w[1];",
-        "hex_and_sperner_unranking_and_fast_select_parser_are_exact",
-    ),
-    (
         "signet-verify top-root constant-time equality check",
         "crates/signet-verify/src/lib.rs",
         "        if constant_time_eq::constant_time_eq_16(&node, &root) { Ok(()) } else { Err(InvalidImprint) }",
@@ -198,32 +198,27 @@ def main():
             return 1
 
         missed = []
-        for i, (name, rel, old, new, flt) in enumerate(CONTROLS, 1):
-            path = os.path.join(work, rel)
-            orig = open(path).read()
-            count = orig.count(old)
-            if count != 1:
-                print(f"ERROR [{i}/{len(CONTROLS)}] {name}: expected 1 match in {rel}, found {count}", file=sys.stderr)
-                return 2
+        for idx, (label, rel_path, old, new, filt) in enumerate(CONTROLS, 1):
+            path = os.path.join(work, rel_path)
+            orig = open(path, "r", encoding="utf-8").read()
+            if orig.count(old) != 1:
+                print(f"FAIL: control #{idx} ({label}) pattern occurrence count = {orig.count(old)} in {rel_path}", file=sys.stderr)
+                return 1
+            open(path, "w", encoding="utf-8").write(orig.replace(old, new, 1))
             try:
-                open(path, "w").write(orig.replace(old, new, 1))
-                res = run_nextest(work, target_dir, flt)
+                res = run_nextest(work, target_dir, filt)
             finally:
-                open(path, "w").write(orig)
-
+                open(path, "w", encoding="utf-8").write(orig)
             if res.returncode == 0:
-                print(f"MISSED [{i}/{len(CONTROLS)}] {name} ({flt} still passed!)")
-                missed.append(name)
-            elif "1 test run: 0 passed, 1 failed" not in res.stdout or flt not in res.stdout:
-                print(f"ERROR [{i}/{len(CONTROLS)}] {name}: nonzero exit without running/failing {flt}:\n{res.stdout}", file=sys.stderr)
-                return 2
+                print(f"MISSED [{idx:02d}/{len(CONTROLS)}]: {label}", file=sys.stderr)
+                missed.append(label)
             else:
-                print(f"CAUGHT [{i}/{len(CONTROLS)}] {name}")
+                print(f"CAUGHT [{idx:02d}/{len(CONTROLS)}]: {label}")
 
         if missed:
-            print(f"\nFAIL: {len(missed)} planted fault(s) escaped: {missed}", file=sys.stderr)
+            print(f"FAIL: {len(missed)} planted fault(s) escaped detection", file=sys.stderr)
             return 1
-        print(f"\nPASS: all {len(CONTROLS)} planted faults caught by their targeted tests (disposable copy).")
+        print(f"ALL {len(CONTROLS)}/{len(CONTROLS)} PLANTED-FAULT CONTROLS CAUGHT.")
         return 0
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)

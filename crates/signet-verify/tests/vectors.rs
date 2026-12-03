@@ -1,7 +1,7 @@
 include!("../../../tools/require_nextest.rs");
 
 use signet_verify::{
-    Context, ContextTooLong, IMPRINT_LEN, ImprintRef, InvalidImprint, MAX_CONTEXT_LEN, SIGNET_ID_LEN, SUITE_NAME, SignetId, StreamVerifyError,
+    CTX32_LEN, Context, ContextTooLong, IMPRINT_LEN, ImprintRef, InvalidImprint, MAX_CONTEXT_LEN, PID, SIGNET_ID_LEN, SUITE_NAME, SignetId, StreamVerifyError,
 };
 
 fn hex_decode(s: &str) -> Vec<u8> {
@@ -26,20 +26,23 @@ fn json_u64_field(block: &str, key: &str) -> u64 {
 
 #[test]
 fn reference_and_edge_vectors_verify_oneshot_and_streamed() {
-    assert_eq!(SUITE_NAME, "BLINCS-48-X");
+    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q40-7-7-7-7-14");
+    assert_eq!(PID, 0x56);
     assert_eq!(SIGNET_ID_LEN, 32);
-    assert_eq!(IMPRINT_LEN, 3990);
+    assert_eq!(CTX32_LEN, 32);
+    assert_eq!(IMPRINT_LEN, 5_760);
     assert_eq!(MAX_CONTEXT_LEN, 255);
     assert_eq!(Context::try_new(&[0u8; 256]), Err(ContextTooLong { len: 256 }));
+    assert_eq!(Context::EMPTY.to_ctx32(), [0u8; 32]);
 
     // 1. Primary reference vector (`test_vectors/reference-imprint-1.bin`).
-    let id_bytes = hex_decode("270129151a4f2b2a23b1b6c5a1d13d8377c531d0472f7dc6ad66d26579d80cc9");
+    let id_bytes = hex_decode("8e6e67ad8b7a7cc6570a99fcb64d937d5d3ac40c3427dd19d334a658fd9165e0");
     let id = SignetId::try_from(id_bytes.as_slice()).unwrap();
     let imp_bytes = include_bytes!("../../../test_vectors/reference-imprint-1.bin");
     let sig = ImprintRef::try_from(imp_bytes.as_slice()).unwrap();
     assert!(ImprintRef::try_from(&imp_bytes[..IMPRINT_LEN - 1]).is_err());
 
-    let ctx = Context::new(b"BLINCS-48-X reference vector v1");
+    let ctx = Context::new(b"BLINCS-BLAKE3-q40-7-7-7-7-14 reference vector v1");
     let msg = b"hello, BLINCS";
     assert_eq!(id.verify(ctx, msg, sig), Ok(()));
 
@@ -51,9 +54,9 @@ fn reference_and_edge_vectors_verify_oneshot_and_streamed() {
     let wrong_id = SignetId::from_bytes(&wrong_id_bytes);
     assert_eq!(wrong_id.verify(ctx, msg, sig), Err(InvalidImprint));
 
-    // Mutate one byte in EVERY 16-byte chunk (plus counters and tail) across 3,990 B: every mutation rejects!
+    // Mutate one byte in EVERY 16-byte chunk across all 5,760 B: every mutation rejects!
     let mut buf = *sig.as_bytes();
-    for pos in (0..IMPRINT_LEN).step_by(16).chain([32usize, 1188, 1639, 2090, 2541, 2992, 3443, IMPRINT_LEN - 1]) {
+    for pos in (0..IMPRINT_LEN).step_by(16).chain([31usize, 47, 48, 3_168, 5_152, IMPRINT_LEN - 1]) {
         buf[pos] ^= 0x80;
         assert_eq!(id.verify(ctx, msg, ImprintRef::from_bytes(&buf)), Err(InvalidImprint), "byte {pos} escaped");
         buf[pos] ^= 0x80;
@@ -73,24 +76,32 @@ fn reference_and_edge_vectors_verify_oneshot_and_streamed() {
     v_bad.update(msg).unwrap();
     assert_eq!(v_bad.finalize(), Err(StreamVerifyError::InvalidImprint));
 
-    // 2. All 4 edge vectors in `test_vectors/edge-vectors.json` (including 16,385 B & 255-B context).
+    // 2. All 5 edge vectors in `test_vectors/edge-vectors.json` (including 16,385 B, 255-B context, and raw ctx32).
     let edge_json = include_str!("../../../test_vectors/edge-vectors.json");
-    let messages: [(&str, Vec<u8>); 4] = [
+    let messages: [(&str, Vec<u8>); 5] = [
         ("empty", vec![]),
         ("one-byte-zero", vec![0u8]),
         ("chunk-1024", (0..1024usize).map(|i| u8::try_from((i * 31) & 0xff).unwrap()).collect()),
         ("stream-16385-high-leaf", (0..16_385usize).map(|i| u8::try_from((i * 37 + 5) & 0xff).unwrap()).collect()),
+        ("raw-ctx32", vec![0x00, 0x80, 0xff]),
     ];
     let blocks: Vec<&str> = edge_json.split("\"name\": \"").skip(1).collect();
     assert_eq!(blocks.len(), messages.len());
     for (chunk, (expected_name, message)) in blocks.iter().zip(messages.iter()) {
         assert_eq!(&chunk[..chunk.find('"').unwrap()], *expected_name);
+        let is_raw = chunk.contains("\"ctx_raw32\": true");
         let ctx_bytes = hex_decode(json_str_field(chunk, "ctx_hex"));
         let msg_len = usize::try_from(json_u64_field(chunk, "msg_len")).unwrap();
         assert_eq!(msg_len, message.len());
         let raw_imp = hex_decode(json_str_field(chunk, "imprint_hex"));
         let sig = ImprintRef::try_from(raw_imp.as_slice()).unwrap();
-        let ctx = Context::try_new(&ctx_bytes).unwrap();
+        let raw_arr: [u8; CTX32_LEN];
+        let ctx = if is_raw {
+            raw_arr = ctx_bytes.as_slice().try_into().unwrap();
+            Context::from_ctx32(&raw_arr)
+        } else {
+            Context::try_new(&ctx_bytes).unwrap()
+        };
 
         assert_eq!(id.verify(ctx, message, sig), Ok(()));
         for split in [1usize, 63, 64, 65, 1023, 1024, 1025, 16_383, 16_384, 16_385] {

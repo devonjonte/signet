@@ -23,18 +23,18 @@ dependencies = [
 
 [[package]]
 name = "blake3-servil-core"
-version = "0.11.0+2c43b150bd18c89b6c08a133446c51a3fe6981bc"
+version = "0.12.0+45a23f074c045ba970b00cd1a96d568fee8f7138"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bae688de9624cf0ebd41e02d8f32f457a0207dba7999b7a7240afdb69d19946b"
+checksum = "9907e8df108e44ac0d6ea7ec9a8c487a1f6d136c72d49bfb1e952bba9eaed4ba"
 dependencies = [
  "blake3-servil-version",
 ]
 
 [[package]]
 name = "blake3-servil-version"
-version = "0.11.0+2c43b150bd18c89b6c08a133446c51a3fe6981bc"
+version = "0.12.0+45a23f074c045ba970b00cd1a96d568fee8f7138"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca53212aa401fdabad2b45928b0a0fa8a0cf9bc2842e691acd655fddd97b6642"
+checksum = "3360fcf56b8c8707d84d4e52f68f1058a047ba82ddadc2b00290de4febc5b370"
 
 [[package]]
 name = "cc"
@@ -123,8 +123,8 @@ dependencies = [
 [metadata]
 "hashset arrayvec 0.7.8 (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-ubkyi7e6lymsmdpxi4yoof5e3ca3bt777zkj5sdrq5tm6yxo7v5a.sha256-2p5wpjxarlhsj7pmzowcznvmimcyew6r6elumlqon4xrsm2fvvla"
 "hashset blake3 1.8.7 (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-enmc3jk6qwyntfeioc75wa5pqjnxkj7j4lt6ojzuiqeol5ddjoea.sha256-nwpekt6bd53jo7oiaoetv73datwthvvcn35oq2lfoo7kos5ke6xa"
-"hashset blake3-servil-core 0.11.0+2c43b150bd18c89b6c08a133446c51a3fe6981bc (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-xkkkyze74shiwlp4vbqldwbenb2v4cp2j5uxr7kdtrvzjtfiekva.sha256-xltirxuwethq5pkb4awy6mxuk6qca7n2pgm3pjzebl63nhizsrvq"
-"hashset blake3-servil-version 0.11.0+2c43b150bd18c89b6c08a133446c51a3fe6981bc (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-tfksjy5bqzyorjcffn5ycdwjuuhfyte76dhv2hzvp4klbideqv5q.sha256-zjjsckveah62xljliwjiwcqpvcqm7g6cqqxgsgwnmvp53wl3mzba"
+"hashset blake3-servil-core 0.12.0+45a23f074c045ba970b00cd1a96d568fee8f7138 (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-4ba2yksx5b5olqjfzpydgnktapkz3rb7efgqqecr6f35ezbofkgq.sha256-ted6rxyqrzckydlou7wjvdcipipw2e3molkjx6y6suv3vhvo2s5a"
+"hashset blake3-servil-version 0.12.0+45a23f074c045ba970b00cd1a96d568fee8f7138 (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-bsi37fflkde2334pewg7twq7ummooua7u6c3i2idijthlua7wvza.sha256-gnqpz5llrsdqpwcnjzjpndyqlcqepouc3ww4fmacsdpe726fwnya"
 "hashset cc 1.11.3 (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-g326lo5rdbpo4k27nl2cc6nakouha46bcj5uuyzi23pg7dwi4u3a.sha256-alyoai5nwnudixhazjwn7qhsjidfkrdi2dufapquuccb3z437juq"
 "hashset cfg-if 1.0.5 (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-saxcuq22o3gkmnnpte46pfpfi6z3iyguzogg367koehspl7tmumq.sha256-jz3eqf23iwu2jbjw2z3pndmrqjygteicvkg2wvew34djateriyaa"
 "hashset constant_time_eq 0.4.2 (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-axu47zqzuoebrbvp7w7buskgkawg4ms3ahtqku5jkssp4q4r3bqq.sha256-hvjo75u42xtep37csyjjcyefhjbhswmsbf7iv44yadqqmdfo5knq"

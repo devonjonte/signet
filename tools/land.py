@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Exact-commit landing gate for Signet (BLINCS-48-X).
+"""Exact-commit landing gate for Signet (BLINCS-BLAKE3-q40-7-7-7-7-14, PID = 0x56).
 
 Runs every check required before pushing a commit:
   - clean working tree (unless --skip-clean-check)
   - Python BLAKE3 official 35-vector check
-  - BLINCS-48-X exact combinatorial & parameter self-check
+  - BLINCS-BLAKE3-q40-7-7-7-7-14 Section 5 KAT serialization & Winternitz boundary check
+  - exact parameter, E[V], wire-layout & compression-count self-check (tools/optimize.py)
   - shipped-code safety counts (0 unsafe, 0 debug_assert!, 0 truncation allows, 0 Drop)
-  - static & dynamic domain separation + SPEC.md table check
+  - static & dynamic domain separation + SPEC.md table check (tools/domain_sep.py)
   - checked-in reference & edge test vectors (SHA-256 + BLAKE3 + Python + Node 24 TypeScript)
   - cargo fetch --locked + Cargo.lock BLAKE3 & SHA-256 hashsets
   - cargo fmt -- --check
@@ -15,7 +16,7 @@ Runs every check required before pushing a commit:
   - cargo nextest run --locked + cargo test --doc --locked
   - cargo package --locked (verifies unpacked .crate archive compiles cleanly)
   - freestanding wasm32-unknown-unknown build + Node 24 execution (signet-verify)
-  - 20 planted-fault controls in a disposable copy (tools/controls.py)
+  - 22 planted-fault controls in a disposable copy (tools/controls.py)
   - 7 Causal Testing self-tests (tools/test_causal_check.py)
 """
 
@@ -33,19 +34,20 @@ import blake3  # noqa: E402
 import blincs  # noqa: E402
 
 REF_IMP = os.path.join(ROOT, "test_vectors", "reference-imprint-1.bin")
-REF_CTX = b"BLINCS-48-X reference vector v1"
-REF_SHA256 = "6a0739ab7abfd27d554ee6db4809a5fd8716127a532cdf010b92e4e802d7818c"
-REF_BLAKE3 = "2f5f1fa960fda04e711f4e4043a1a9043ab925e63132c6f302cac4fe8fbc8937"
+REF_CTX = b"BLINCS-BLAKE3-q40-7-7-7-7-14 reference vector v1"
+REF_SHA256 = "3bcd986a8fc85c0ffdd1fb7bb24a92b167b62793259fd5dc4d8e3f3163cc00dd"
+REF_BLAKE3 = "7e01d66bf339fc6bc040de247ae32619d2ec5c198c56610eaefdfe5c3461fd9a"
 EDGE_VEC = os.path.join(ROOT, "test_vectors", "edge-vectors.json")
-EDGE_SHA256 = "e8bef13c62ecc8d0dd938032e534e19a8df59ae2dc7373ef492d331df7c06a39"
-EDGE_BLAKE3 = "ef09f2be2128c878747cf7826b5f325736beb419672dc2936c370f6fd9cca9b6"
-REF_SIGNET_ID = "270129151a4f2b2a23b1b6c5a1d13d8377c531d0472f7dc6ad66d26579d80cc9"
+EDGE_SHA256 = "7493f783240b061243d16a52c5d062ea939104c2bc910eaebe234a68bc8a0f8f"
+EDGE_BLAKE3 = "09da82538bf883731791589fb1aebd16070baf0c2f6273b0405917ffe4ebb1dd"
+REF_SIGNET_ID = "8e6e67ad8b7a7cc6570a99fcb64d937d5d3ac40c3427dd19d334a658fd9165e0"
 
 EDGE_MSGS = {
     "empty": b"",
     "one-byte-zero": b"\x00",
     "chunk-1024": bytes((i * 31) & 0xFF for i in range(1024)),
     "stream-16385-high-leaf": bytes((i * 37 + 5) & 0xFF for i in range(16385)),
+    "raw-ctx32": bytes([0x00, 0x80, 0xFF]),
 }
 
 
@@ -67,7 +69,7 @@ def run(label, cmd, extra_env=None):
 def check_vectors_and_references():
     print("==> Checking reference-imprint-1.bin digests (SHA-256 + BLAKE3)")
     raw = open(REF_IMP, "rb").read()
-    if len(raw) != 3990:
+    if len(raw) != 5760:
         fail(f"unexpected length {len(raw)}")
     got_sha256 = hashlib.sha256(raw).hexdigest()
     got_blake3 = blake3.hash(raw).hex()
@@ -89,14 +91,17 @@ def check_vectors_and_references():
     if blake3.hash(edge_raw).hex() != EDGE_BLAKE3:
         fail("edge-vectors.json BLAKE3 mismatch")
     edge_doc = json.loads(edge_raw.decode("utf-8"))
-    if edge_doc["suite"] != "BLINCS-48-X" or edge_doc["signet_id_hex"] != REF_SIGNET_ID:
+    if edge_doc["suite"] != "BLINCS-BLAKE3-q40-7-7-7-7-14" or edge_doc["pid"] != 0x56 or edge_doc["signet_id_hex"] != REF_SIGNET_ID:
         fail("edge-vectors.json header mismatch")
     for entry in edge_doc["vectors"]:
-        ctx = bytes.fromhex(entry["ctx_hex"])
         imp = bytes.fromhex(entry["imprint_hex"])
         if blake3.hash(imp).hex() != entry["imprint_blake3"]:
             fail(f"edge vector BLAKE3 mismatch: {entry['name']}")
-        if not sid.verify(ctx, EDGE_MSGS[entry["name"]], imp):
+        if entry["ctx_raw32"]:
+            ok = sid.verify_ctx32(bytes.fromhex(entry["ctx32_hex"]), EDGE_MSGS[entry["name"]], imp)
+        else:
+            ok = sid.verify(bytes.fromhex(entry["ctx_hex"]), EDGE_MSGS[entry["name"]], imp)
+        if not ok:
             fail(f"Python reference rejected edge vector {entry['name']}")
 
     run(
@@ -108,14 +113,14 @@ def check_vectors_and_references():
             (
                 "import sys; sys.path.insert(0, 'reference'); import blincs\n"
                 "for fn, args in [(blincs.SignetId,(b'x',)),(blincs.Signet,(b'x',)),"
-                "(blincs.frame_context,(b'0'*256,)),(blincs.hex_unrank,(376,)),"
+                "(blincs.ctx_to_ctx32,(b'0'*256,)),(blincs.encode_wots,(b'0'*15,)),"
                 "(blincs.mix_pool,(b'0'*33,b'0'*32,0,b'')),(blincs.expand_pool,(b'x',)),(blincs.draw,(b'x',0))]:\n"
                 "    try:\n        fn(*args)\n        raise SystemExit(1)\n"
                 "    except ValueError:\n        pass\n"
                 f"ba = bytearray(bytes.fromhex('{REF_SIGNET_ID}'))\n"
                 "sid = blincs.SignetId(ba)\n"
                 "ba[0] ^= 0xff\n"
-                "if sid.bytes[0] != 0x27: raise SystemExit(1)\n"
+                "if sid.bytes[0] != 0x8e: raise SystemExit(1)\n"
             ),
         ],
     )
@@ -123,11 +128,11 @@ def check_vectors_and_references():
     node = shutil.which("node")
     if not node:
         fail("node not found in PATH (required to verify reference/blincs.ts)")
-    print("==> Checking Node TypeScript reference (reference/blincs.ts) against all 5 vectors + RNG mix")
+    print("==> Checking Node TypeScript reference (reference/blincs.ts) against all 6 vectors + RNG mix")
     ts_path = os.path.join(ROOT, "reference", "blincs.ts")
     ts_check_script = f"""
 import {{ readFileSync }} from "node:fs";
-import {{ verify, mixPool, expandPool, draw }} from {json.dumps(ts_path)};
+import {{ verify, verifyCtx32, mixPool, expandPool, draw }} from {json.dumps(ts_path)};
 const hex = (s) => Uint8Array.from(s.match(/../g) ?? [], (b) => parseInt(b, 16));
 const toHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 const enc = new TextEncoder();
@@ -137,7 +142,7 @@ const refMsg = enc.encode("hello, BLINCS");
 const refSig = new Uint8Array(readFileSync({json.dumps(REF_IMP)}));
 if (!verify(vk, refCtx, refMsg, refSig)) throw new Error("rejected reference-imprint-1.bin");
 if (verify(vk, new Uint8Array(0), refMsg, refSig)) throw new Error("accepted wrong context");
-const tampered = Uint8Array.from(refSig); tampered[2048] ^= 1;
+const tampered = Uint8Array.from(refSig); tampered[3200] ^= 1;
 if (verify(vk, refCtx, refMsg, tampered)) throw new Error("accepted tampered sig");
 const wrongId = Uint8Array.from(vk); wrongId[0] ^= 1;
 if (verify(wrongId, refCtx, refMsg, refSig)) throw new Error("accepted wrong SignetId");
@@ -148,11 +153,13 @@ const edgeMsgs = {{
   "one-byte-zero": new Uint8Array([0]),
   "chunk-1024": Uint8Array.from({{ length: 1024 }}, (_, i) => (i * 31) & 0xff),
   "stream-16385-high-leaf": Uint8Array.from({{ length: 16385 }}, (_, i) => (i * 37 + 5) & 0xff),
+  "raw-ctx32": new Uint8Array([0x00, 0x80, 0xff]),
 }};
 for (const e of edges) {{
-  if (!verify(vk, hex(e.ctx_hex), edgeMsgs[e.name], hex(e.imprint_hex))) {{
-    throw new Error("rejected edge vector " + e.name);
-  }}
+  const ok = e.ctx_raw32
+    ? verifyCtx32(vk, hex(e.ctx32_hex), edgeMsgs[e.name], hex(e.imprint_hex))
+    : verify(vk, hex(e.ctx_hex), edgeMsgs[e.name], hex(e.imprint_hex));
+  if (!ok) throw new Error("rejected edge vector " + e.name);
 }}
 const [ns, rk, kk] = expandPool(mixPool(hex("01".repeat(32)), hex("02".repeat(32)), 4242, enc.encode("clock-reading")));
 const got = [ns, rk, kk, draw(rk, 0n)].map(toHex);
@@ -199,7 +206,8 @@ def main():
         skipped.append("clean-working-tree")
 
     run("BLAKE3 official test vectors (Python)", [sys.executable, "reference/blake3.py"])
-    run("Parameter optimizer self-check", [sys.executable, "tools/optimize.py", "--check"])
+    run("BLINCS Section 5 KAT vectors (Python)", [sys.executable, "reference/blincs.py", "kat"])
+    run("Exact parameters & compression counts check", [sys.executable, "tools/optimize.py", "--check"])
     run("Shipped-code safety counts", [sys.executable, "tools/counts.py"])
     run("Static + dynamic domain separation", [sys.executable, "tools/domain_sep.py"])
     check_vectors_and_references()
