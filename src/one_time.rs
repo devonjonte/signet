@@ -1,5 +1,5 @@
 use crate::coding::encode_wots;
-use crate::engine::{Dispatch, HashEngine};
+use crate::engine::{BULK_BATCH_MIN, Dispatch, HashEngine};
 use crate::few_time::fors_sign;
 use crate::params::{
     BottomAddr, DomainTag, FORS_SECTION_LEN, HT_LAYERS, HT_LOW_HEIGHT, HT_LOW_LAYERS, HT_LOW_LEAVES, HT_TOP_HEIGHT, HT_TOP_LEAVES, IMPRINT_LEN, Layer, N,
@@ -135,6 +135,7 @@ fn fold_wots_otk_single(engine: &HashEngine, layer: Layer, global_idx: u64, endp
 /// (`BLINCS_SPEC.pdf` §4.1: `25,362,431` compressions exact, zero `Drop`).
 pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u8; N]]> {
     let bulk = public.engine(Dispatch::Bulk);
+    let core = public.engine(Dispatch::OnCore);
     let tile_pairs = TOP_TILE_LEAVES * WOTS_PAIRS;
     let tile_chains = TOP_TILE_LEAVES * WOTS_LEN;
 
@@ -202,7 +203,8 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u
                 &cache[child_start + 2 * u + 1],
             );
         }
-        bulk.hash_many_48_n(&b48[..parents], &mut scratch[..parents], &mut buf_a[..parents]);
+        let eng = if parents >= BULK_BATCH_MIN { &bulk } else { &core };
+        eng.hash_many_48_n(&b48[..parents], &mut scratch[..parents], &mut buf_a[..parents]);
         cache[parent_start..parent_start + parents].copy_from_slice(&buf_a[..parents]);
         child_start = parent_start;
         child_count = parents;
@@ -225,6 +227,7 @@ pub(crate) fn sign_superwave(
 ) -> [u8; IMPRINT_LEN] {
     assert_eq!(top_cache.len(), HT_TOP_LEAVES);
     let bulk = public.engine(Dispatch::Bulk);
+    let core = public.engine(Dispatch::OnCore);
 
     let mut sig = [0u8; IMPRINT_LEN];
     sig[..SALT_LEN].copy_from_slice(r);
@@ -319,7 +322,8 @@ pub(crate) fn sign_superwave(
                 out_slot += 1;
             }
         }
-        bulk.hash_many_48_n(&b48[..out_slot], &mut scratch[..out_slot], &mut low_next[..out_slot]);
+        let eng = if out_slot >= BULK_BATCH_MIN { &bulk } else { &core };
+        eng.hash_many_48_n(&b48[..out_slot], &mut scratch[..out_slot], &mut low_next[..out_slot]);
         low_cur[..out_slot].copy_from_slice(&low_next[..out_slot]);
         width = parents;
     }

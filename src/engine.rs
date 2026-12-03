@@ -2,8 +2,12 @@
 //! and fixed/variable-length chain primitives behind one narrow boundary.
 
 use crate::params::{N, first_n};
-use blake3_servil_core::throughput::{Block, TreeHasher, hash as throughput_hash};
+use blake3_servil_core::throughput::TreeHasher;
 use blake3_servil_core::{BLOCK_LEN, Mode};
+
+/// Minimum batch size routed through `Dispatch::Bulk` (below this, `Dispatch::OnCore` avoids
+/// wide-unit setup overhead on tiny Merkle tail levels).
+pub(crate) const BULK_BATCH_MIN: usize = 64;
 
 /// Execution dispatch policy for `blake3-servil-core` batch operations.
 #[derive(Clone, Copy)]
@@ -33,22 +37,19 @@ fn truncate_16(raw: &[[u8; 32]], out16: &mut [[u8; N]]) {
 
 /// Prepared keyed hashing engine for public BLINCS tree and chain operations (`06`–`0A`).
 pub(crate) struct HashEngine {
-    key: [u8; 32],
     hasher: TreeHasher,
 }
 
 impl HashEngine {
     pub(crate) fn new(key: [u8; 32], dispatch: Dispatch) -> Self {
-        Self { key, hasher: tree_hasher(&key, dispatch) }
+        Self { hasher: tree_hasher(&key, dispatch) }
     }
 
-    /// Hash a single-block (`<= 64`-byte) message on the aligned `Block` path.
+    /// Hash a single-block (`<= 64`-byte) message using the prepared `TreeHasher` key schedule.
     #[inline]
     pub(crate) fn hash_short(&self, bytes: &[u8]) -> [u8; 32] {
         assert!(bytes.len() <= BLOCK_LEN);
-        let mut blk = Block::ZERO;
-        blk.0[..bytes.len()].copy_from_slice(bytes);
-        *throughput_hash(Mode::Keyed(&self.key), &[blk], bytes.len()).as_bytes()
+        *self.hasher.hash(bytes).as_bytes()
     }
 
     /// Hash a single-block (`<= 64`-byte) message and truncate to `N = 16` bytes.
