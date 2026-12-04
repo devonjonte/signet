@@ -1,7 +1,7 @@
 //! Encoding and bit-extraction primitives for `BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14` (`PID = 0x58`):
 //! - Deterministic Hypercube constant-sum Winternitz unranking (`HC16`: `w = 16, len = 36, Sigma = 169`,
 //!   `BLINCS_SPEC.pdf` §3.2) using a compact reachable-band 2-tier `u128` / `u64` DP table initialized
-//!   once on the heap (`~45 KiB` L1D-resident, zero binary ROM bloat, `< 1 KiB` query stack, zero division).
+//!   once on the heap (`~52 KiB`, zero binary ROM bloat, `< 1 KiB` query stack, zero division).
 //! - LSB-first 12-bit FORS index extraction (`k = 15, a = 12`, `BLINCS_SPEC.pdf` §3.1).
 
 use std::sync::OnceLock;
@@ -39,10 +39,10 @@ const fn row_band(m: usize) -> (usize, usize) {
 }
 
 struct Hc16Table {
-    /// Compact reachable-band entries for rows `m = 1..=17` (`~16.6 KiB`).
+    /// Compact reachable-band entries for rows `m = 1..=16` (`1,851 * 8 B = ~14.5 KiB`).
     data_u64: Box<[u64]>,
     bands_u64: [Band; U64_MAX_M - U64_MIN_M + 1],
-    /// Compact reachable-band entries for rows `m = 18..=35` (`~28.8 KiB`).
+    /// Compact reachable-band entries for rows `m = 17..=35` (`2,361 * 16 B = ~36.9 KiB`).
     data_u128: Box<[u128]>,
     bands_u128: [Band; U128_MAX_M - U128_MIN_M + 1],
     #[cfg(test)]
@@ -51,9 +51,9 @@ struct Hc16Table {
 
 impl Hc16Table {
     fn build() -> Self {
-        let mut data_u64 = Vec::with_capacity(2_200);
+        let mut data_u64 = Vec::with_capacity(1_851);
         let mut bands_u64 = [Band { off: 0, s_lo: 0 }; U64_MAX_M - U64_MIN_M + 1];
-        let mut data_u128 = Vec::with_capacity(2_000);
+        let mut data_u128 = Vec::with_capacity(2_361);
         let mut bands_u128 = [Band { off: 0, s_lo: 0 }; U128_MAX_M - U128_MIN_M + 1];
 
         // Heap-allocated 2-row scratch (`2.7 KiB` each) keeps runtime query stack `< 1 KiB`.
@@ -74,7 +74,7 @@ impl Hc16Table {
             if m <= U64_MAX_M {
                 bands_u64[m - U64_MIN_M] = Band { off: u16::try_from(data_u64.len()).unwrap(), s_lo: u16::try_from(s_lo).unwrap() };
                 for &val in &cur[s_lo..=s_hi] {
-                    data_u64.push(u64::try_from(val).expect("T[m<=17, s] fits u64"));
+                    data_u64.push(u64::try_from(val).expect("T[m<=16, s] fits u64"));
                 }
             } else {
                 bands_u128[m - U128_MIN_M] = Band { off: u16::try_from(data_u128.len()).unwrap(), s_lo: u16::try_from(s_lo).unwrap() };
@@ -221,4 +221,92 @@ pub(crate) fn extract_fors_indices(x: &[u8; 32]) -> [u16; FORS_K] {
     }
     out[14] = u16::from(x[21]) | ((u16::from(x[22]) & 0x0F) << 8);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_band_table_and_encode_wots_match_full_dp_reference() {
+        let table = hc16_table();
+        let mut full = vec![vec![0u128; S_LEN]; WOTS_LEN];
+        full[0][0] = 1;
+        for m in 1..=U128_MAX_M {
+            for s in 0..S_LEN {
+                let mut acc = 0u128;
+                for d in 0..=MAX_STEP.min(s) {
+                    acc += full[m - 1][s - d];
+                }
+                full[m][s] = acc;
+            }
+            let (s_lo, s_hi) = row_band(m);
+            if m <= U64_MAX_M {
+                let b = table.bands_u64[m - U64_MIN_M];
+                assert_eq!(usize::from(b.s_lo), s_lo);
+                for (off, &want) in full[m][s_lo..=s_hi].iter().enumerate() {
+                    assert_eq!(u128::from(table.data_u64[usize::from(b.off) + off]), want);
+                }
+            } else {
+                let b = table.bands_u128[m - U128_MIN_M];
+                assert_eq!(usize::from(b.s_lo), s_lo);
+                for (off, &want) in full[m][s_lo..=s_hi].iter().enumerate() {
+                    assert_eq!(table.data_u128[usize::from(b.off) + off], want);
+                }
+            }
+        }
+
+        let encode_ref = |y: &[u8; N]| -> [u8; WOTS_LEN] {
+            let mut out = [0u8; WOTS_LEN];
+            let mut r = u128::from_le_bytes(*y);
+            let mut s_rem = WOTS_SIGMA;
+            for (c, dst) in out.iter_mut().enumerate().take(WOTS_LEN - 1) {
+                let m = WOTS_LEN - 1 - c;
+                let mut d = 0usize;
+                while d <= s_rem.min(MAX_STEP) {
+                    let cnt = full[m][s_rem - d];
+                    if r < cnt {
+                        break;
+                    }
+                    r -= cnt;
+                    d += 1;
+                }
+                *dst = u8::try_from(d).unwrap();
+                s_rem -= d;
+            }
+            assert_eq!(r, 0);
+            out[WOTS_LEN - 1] = u8::try_from(s_rem).unwrap();
+            out
+        };
+
+        let mut targets = vec![[0u8; N], [0xFFu8; N], [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]];
+        for k in 0u64..64 {
+            let lo = k.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let hi = (k ^ 0x5555).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let mut t = [0u8; N];
+            t[..8].copy_from_slice(&lo.to_le_bytes());
+            t[8..].copy_from_slice(&hi.to_le_bytes());
+            targets.push(t);
+        }
+        for y in &targets {
+            let got = encode_wots(y);
+            let want = encode_ref(y);
+            assert_eq!(got, want);
+            assert_eq!(got.iter().map(|&d| usize::from(d)).sum::<usize>(), WOTS_SIGMA);
+        }
+    }
+
+    #[test]
+    fn domain_prefix12_matches_domain_header_for_all_tags() {
+        use crate::params::{DomainTag, domain_header, domain_prefix12};
+        for tag in [DomainTag::Node, DomainTag::WotsOtkNode, DomainTag::ChainStep, DomainTag::HCommitNode, DomainTag::ForsLeaf] {
+            for (layer, aux, idx, u) in [(0u8, 0u8, 0u64, 0u32), (3, 11, 0x1234_5678_9abc_def0, 42), (0xFF, 15, u64::MAX, u32::MAX)] {
+                let hdr = domain_header(tag, layer, aux, idx, u);
+                let mut pfx = domain_prefix12(tag, layer, 0, idx);
+                pfx[3] = aux;
+                assert_eq!(&hdr[..12], &pfx[..]);
+                assert_eq!(&hdr[12..16], &u.to_le_bytes());
+            }
+        }
+    }
 }

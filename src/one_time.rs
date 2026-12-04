@@ -22,6 +22,7 @@ const _: () = {
     assert!(HT_TOP_LEAVES.is_multiple_of(WOTS_TILE_LEAVES));
     assert!(HT_LOW_LEAVES == WOTS_TILE_LEAVES);
     assert!(SIGN_BULK_LEAVES == 513 && SIGN_ACTIVE_CHAINS == 180);
+    assert!(WOTS_LEN == 2 * WOTS_PAIRS && WOTS_PAIRS == 18);
     assert!(WOTS_SCRATCH_MAX_LEAVES == 129 && WOTS_SCRATCH_PAIRS == 2_322 && WOTS_SCRATCH_CHAINS == 4_644);
     assert!(WOTS_SCRATCH_BUF_A == 2_322 && WOTS_SCRATCH_BUF_B == 1_161);
 };

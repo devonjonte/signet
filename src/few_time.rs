@@ -15,6 +15,7 @@ const FORS_FRONTIER_WIDTH: usize = FORS_T >> FORS_SPLIT_HEIGHT;
 const _: () = {
     assert!(COMMIT_LEAVES == 1 + FORS_K);
     assert!(FORS_SPLIT_HEIGHT < FORS_A && FORS_SPLIT_HEIGHT.is_multiple_of(2));
+    assert!((FORS_A - FORS_SPLIT_HEIGHT).is_multiple_of(2) && FORS_A.is_multiple_of(2));
     assert!(FORS_T == (1usize << FORS_A));
     assert!(FORS_T == 4_096 && FORS_TREE_PAIRS == 2_048 && FORS_FRONTIER_WIDTH == 64);
     assert!(FORS_K * FORS_FRONTIER_WIDTH / 2 <= FORS_TREE_PAIRS);
