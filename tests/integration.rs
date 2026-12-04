@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 const INT_CTX: Context<'static> = Context::new(b"signet-144 integration test v1");
-const REF_CTX: Context<'static> = Context::new(b"BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14 reference vector v1");
+const REF_CTX: Context<'static> = Context::new(b"BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14 reference vector v1");
 
 fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("signet-int-{}-{tag}", std::process::id()));

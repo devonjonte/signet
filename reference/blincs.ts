@@ -1,6 +1,6 @@
 // EDUCATIONAL / SPECIFICATION-CONFORMANCE REFERENCE ONLY — FOR READING, NOT PRODUCTION EXECUTION.
 //
-// BLINCS-144 (BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14, PID = 0x57) verifier.
+// BLINCS-144 (BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14, PID = 0x59) verifier.
 // Runs without dependencies under Node 24 native TypeScript type-stripping.
 
 import { readFileSync } from "node:fs";
@@ -79,12 +79,12 @@ const enc = new TextEncoder();
 export const derive = (ctx: string, m: Uint8Array): Uint8Array =>
   b3(toWords(b3(IV, DK_CTX, enc.encode(ctx)), 0, 32, 8), DK_MAT, m);
 
-// ---------------- BLINCS-144 (BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14, PID = 0x57) ----------------
-const PID = 0x57, N = 20, VK_LEN = 40, SALT_LEN = 32, SIG_LEN = 8712, MAX_CTX = 255;
+// ---------------- BLINCS-144 (BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14, PID = 0x59) ----------------
+const PID = 0x59, N = 20, VK_LEN = 40, SALT_LEN = 32, SIG_LEN = 9712, MAX_CTX = 255;
 const HT_HEIGHTS = [7, 7, 7, 7, 14] as const;
 const HT_SHIFTS = [0n, 7n, 14n, 21n, 28n] as const;
 const HYPER_MASK = (1n << 42n) - 1n;
-const WOTS_STEPS = 31, WOTS_LEN1 = 32, WOTS_LEN = 34;
+const WOTS_W = 16, WOTS_STEPS = 15, WOTS_LEN = 44, WOTS_SIGMA = 219;
 const FORS_K = 17, FORS_A = 12, FORS_T = 4096, FORS_LAYER = 0xff;
 
 const CTX_CTX32 = "BLINCS-ctx32-v1";
@@ -119,18 +119,42 @@ export function ctxToCtx32(ctx: Uint8Array): Uint8Array {
   return derive(CTX_CTX32, ctx);
 }
 
-function encodeWots(y: Uint8Array): number[] {
-  let val = 0n;
-  for (let i = N - 1; i >= 0; i--) val = (val << 8n) | BigInt(y[i]);
-  const v: number[] = [];
-  let sum = 0;
-  for (let c = 0; c < WOTS_LEN1; c++) {
-    const d = Number((val >> BigInt(5 * c)) & 31n);
-    v.push(d);
-    sum += WOTS_STEPS - d;
+const HC16_T: bigint[][] = (() => {
+  const t: bigint[][] = Array.from({ length: WOTS_LEN }, () => Array<bigint>(WOTS_SIGMA + 1).fill(0n));
+  t[0][0] = 1n;
+  for (let m = 1; m < WOTS_LEN; m++) {
+    let running = 0n;
+    for (let s = 0; s <= WOTS_SIGMA; s++) {
+      running += t[m - 1][s];
+      if (s >= WOTS_W) running -= t[m - 1][s - WOTS_W];
+      t[m][s] = running;
+    }
   }
-  v.push(sum & 31);
-  v.push(sum >> 5);
+  return t;
+})();
+
+function encodeWots(y: Uint8Array): number[] {
+  let r = 0n;
+  for (let i = N - 1; i >= 0; i--) r = (r << 8n) | BigInt(y[i]);
+  let sRem = WOTS_SIGMA;
+  const v: number[] = [];
+  for (let c = 0; c < WOTS_LEN; c++) {
+    const m = WOTS_LEN - 1 - c;
+    const maxD = Math.min(WOTS_STEPS, sRem);
+    let chosen = -1;
+    for (let d = 0; d <= maxD; d++) {
+      const cnt = HC16_T[m][sRem - d];
+      if (r < cnt) {
+        chosen = d;
+        break;
+      }
+      r -= cnt;
+    }
+    if (chosen < 0) throw new Error("HC16 unranking out of range");
+    v.push(chosen);
+    sRem -= chosen;
+  }
+  if (r !== 0n || sRem !== 0) throw new Error("HC16 unranking invariant violated");
   return v;
 }
 

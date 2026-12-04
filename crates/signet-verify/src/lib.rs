@@ -1,5 +1,5 @@
-//! Standalone `#![no_std]`, zero-allocation, zero-table verifier for
-//! **`BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14`** (`BLINCS-144`, `PID = 0x57`) signatures (`8,712` bytes).
+//! Standalone `#![no_std]`, zero-allocation, zero-ROM-table verifier for
+//! **`BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14`** (`BLINCS-144`, `PID = 0x59`) signatures (`9,712` bytes).
 //!
 //! **Pre-1.0 experimental software (unsupported):** wire formats, context strings, and APIs may
 //! change before 1.0, and no independent human cryptographic audit has been performed.
@@ -8,8 +8,9 @@
 //! [`Context`] (either a variable-length `0..=255` B label mapped via
 //! `BLAKE3_derive_key("BLINCS-ctx32-v1", ctx)`, with [`Context::EMPTY`] mapping to `0^32`, or a
 //! raw 32-byte normative `ctx32` via [`Context::from_ctx32`]) using pure-Rust BLAKE3 (`blake3`
-//! with `default-features = false`, `features = ["pure"]`), zero static coding lookup tables,
-//! zero `std`, zero `alloc`, and zero `unsafe`.
+//! with `default-features = false`, `features = ["pure"]`), zero static ROM tables (deriving the
+//! single 4,400-byte `T[43, 0..219]` Hypercube row in-place on the stack and peeling rows per
+//! `BLINCS144_SPEC.pdf` v2.0 §3.2), zero `std`, zero `alloc`, and zero `unsafe`.
 //!
 //! Both one-shot slice verification ([`SignetId::verify`]) and single-pass incremental streaming
 //! verification ([`SignetId::verifier`] -> [`Verifier::update`] -> [`Verifier::finalize`]) are
@@ -22,16 +23,16 @@ use core::array::TryFromSliceError;
 use core::error::Error;
 use core::fmt;
 
-/// Permanent suite identifier (`BLINCS144_SPEC.pdf`, `PID = 0x57`, `2^40` budget).
-pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14";
-/// Single-byte protocol identifier (`PID = 0x57`).
-pub const PID: u8 = 0x57;
+/// Permanent suite identifier (`BLINCS144_SPEC.pdf` v2.0, `PID = 0x59`, `2^40` budget).
+pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14";
+/// Single-byte protocol identifier (`PID = 0x59`).
+pub const PID: u8 = 0x59;
 /// Byte length of a [`SignetId`] wire encoding (`40` bytes: `pk_seed || root`).
 pub const SIGNET_ID_LEN: usize = 40;
 /// Byte length of the normative fixed-width application context (`ctx32`: `32` bytes).
 pub const CTX32_LEN: usize = 32;
-/// Byte length of a `BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14` signature (`8,712` bytes).
-pub const IMPRINT_LEN: usize = 8_712;
+/// Byte length of a `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14` signature (`9,712` bytes).
+pub const IMPRINT_LEN: usize = 9_712;
 /// Maximum byte length of a variable-length [`Context`] label (`255` bytes).
 pub const MAX_CONTEXT_LEN: usize = 255;
 
@@ -44,9 +45,11 @@ const HT_TOP_HEIGHT: usize = 14;
 const HYPER_BITS: usize = HT_LOW_LAYERS * HT_LOW_HEIGHT + HT_TOP_HEIGHT;
 const HYPER_MASK: u64 = (1u64 << HYPER_BITS) - 1;
 
-const WOTS_STEPS: u8 = 31;
-const WOTS_LEN1: usize = 32;
-const WOTS_LEN: usize = 34;
+const WOTS_W: usize = 16;
+const WOTS_STEPS: u8 = 15;
+const WOTS_LEN: usize = 44;
+const WOTS_SIGMA: usize = 219;
+const HC16_S_LEN: usize = WOTS_SIGMA + 1;
 
 const FORS_K: usize = 17;
 const FORS_A: usize = 12;
@@ -63,10 +66,10 @@ const WIRE_HT_OFF: usize = WIRE_FORS_OFF + FORS_SECTION_LEN;
 const WIRE_HT_TOP_OFF: usize = WIRE_HT_OFF + HT_LOW_LAYERS * HT_LOW_LAYER_LEN;
 
 const _: () = {
-    assert!(N == 20 && SIGNET_ID_LEN == 40 && WOTS_LEN1 == 32 && WOTS_LEN == 34 && WOTS_STEPS == 31);
+    assert!(N == 20 && SIGNET_ID_LEN == 40 && WOTS_W == 16 && WOTS_LEN == 44 && WOTS_STEPS == 15 && WOTS_SIGMA == 219);
     assert!(HYPER_BITS == 42 && FORS_K == 17 && FORS_T == 4_096 && FORS_RECORD_LEN == 260 && FORS_SECTION_LEN == 4_420);
-    assert!(HT_LOW_LAYER_LEN == 820 && HT_TOP_LAYER_LEN == 960);
-    assert!(WIRE_KJ_OFF == 32 && WIRE_FORS_OFF == 52 && WIRE_HT_OFF == 4_472 && WIRE_HT_TOP_OFF == 7_752);
+    assert!(HT_LOW_LAYER_LEN == 1_020 && HT_TOP_LAYER_LEN == 1_160);
+    assert!(WIRE_KJ_OFF == 32 && WIRE_FORS_OFF == 52 && WIRE_HT_OFF == 4_472 && WIRE_HT_TOP_OFF == 8_552);
     assert!(WIRE_HT_TOP_OFF + HT_TOP_LAYER_LEN == IMPRINT_LEN);
 };
 
@@ -115,21 +118,125 @@ fn domain_header(tag: DomainTag, a: u8, b: u8, index: u64, word: u32) -> [u8; 16
     out
 }
 
-#[inline]
-fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
-    let mut v = [0u8; WOTS_LEN];
-    let mut checksum = 0u32;
-    for chunk_idx in 0..4usize {
-        let base = chunk_idx * 5;
-        let word = u64::from_le_bytes([y[base], y[base + 1], y[base + 2], y[base + 3], y[base + 4], 0, 0, 0]);
-        for j in 0..8usize {
-            let digit = u8::try_from((word >> (5 * j)) & 31).unwrap();
-            v[chunk_idx * 8 + j] = digit;
-            checksum += u32::from(WOTS_STEPS - digit);
+/// Exact 160-bit unsigned integer (`5 × u32`, 20 B, zero `u128` intrinsics for freestanding WASM).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct U160([u32; 5]);
+
+impl U160 {
+    const ZERO: Self = Self([0; 5]);
+    const ONE: Self = Self([1, 0, 0, 0, 0]);
+
+    #[inline]
+    fn from_le_bytes(y: &[u8; N]) -> Self {
+        Self([
+            u32::from_le_bytes([y[0], y[1], y[2], y[3]]),
+            u32::from_le_bytes([y[4], y[5], y[6], y[7]]),
+            u32::from_le_bytes([y[8], y[9], y[10], y[11]]),
+            u32::from_le_bytes([y[12], y[13], y[14], y[15]]),
+            u32::from_le_bytes([y[16], y[17], y[18], y[19]]),
+        ])
+    }
+
+    #[inline]
+    fn lt(self, rhs: Self) -> bool {
+        let mut i = 5usize;
+        while i > 0 {
+            i -= 1;
+            if self.0[i] != rhs.0[i] {
+                return self.0[i] < rhs.0[i];
+            }
+        }
+        false
+    }
+
+    #[inline]
+    fn checked_add(self, rhs: Self) -> Self {
+        let mut out = [0u32; 5];
+        let mut carry = false;
+        for (i, dst) in out.iter_mut().enumerate() {
+            let (s1, c1) = self.0[i].overflowing_add(rhs.0[i]);
+            let (s2, c2) = s1.overflowing_add(u32::from(carry));
+            *dst = s2;
+            carry = c1 || c2;
+        }
+        assert!(!carry, "U160 addition overflow");
+        Self(out)
+    }
+
+    #[inline]
+    fn checked_sub(self, rhs: Self) -> Self {
+        let mut out = [0u32; 5];
+        let mut borrow = false;
+        for (i, dst) in out.iter_mut().enumerate() {
+            let (d1, b1) = self.0[i].overflowing_sub(rhs.0[i]);
+            let (d2, b2) = d1.overflowing_sub(u32::from(borrow));
+            *dst = d2;
+            borrow = b1 || b2;
+        }
+        assert!(!borrow, "U160 subtraction underflow");
+        Self(out)
+    }
+}
+
+/// Compute `T[43, 0..=219]` in-place inside a single 4,400-byte stack array (0 B ROM table).
+fn build_hc16_row43() -> [U160; HC16_S_LEN] {
+    let mut row = [U160::ZERO; HC16_S_LEN];
+    row[0] = U160::ONE;
+    for _m in 1..WOTS_LEN {
+        let mut running = U160::ZERO;
+        for &val in &row[HC16_S_LEN - WOTS_W..HC16_S_LEN] {
+            running = running.checked_add(val);
+        }
+        let mut s = HC16_S_LEN;
+        while s > 0 {
+            s -= 1;
+            let old_s = row[s];
+            row[s] = running;
+            running = running.checked_sub(old_s);
+            if s >= WOTS_W {
+                running = running.checked_add(row[s - WOTS_W]);
+            }
         }
     }
-    v[32] = u8::try_from(checksum & 31).unwrap();
-    v[33] = u8::try_from(checksum >> 5).unwrap();
+    row
+}
+
+/// Hypercube constant-sum unranking via 1-row inverse-recurrence peel (`BLINCS144_SPEC.pdf` v2.0 §3.2).
+fn encode_wots_peel(y: &[u8; N], row43: &[U160; HC16_S_LEN]) -> [u8; WOTS_LEN] {
+    let mut row = *row43;
+    let mut r = U160::from_le_bytes(y);
+    let mut s_rem = WOTS_SIGMA;
+    let mut v = [0u8; WOTS_LEN];
+
+    for (c, dst) in v.iter_mut().enumerate() {
+        if c == WOTS_LEN - 1 {
+            assert!(r == U160::ZERO && s_rem <= usize::from(WOTS_STEPS));
+            *dst = u8::try_from(s_rem).unwrap();
+            break;
+        }
+        let max_d = s_rem.min(usize::from(WOTS_STEPS));
+        let mut chosen = None;
+        for d in 0..=max_d {
+            let cnt = row[s_rem - d];
+            if r.lt(cnt) {
+                chosen = Some(d);
+                break;
+            }
+            r = r.checked_sub(cnt);
+        }
+        let d = chosen.expect("HC16 rank within slice bound");
+        *dst = u8::try_from(d).unwrap();
+        s_rem -= d;
+
+        // Peel row m -> row m - 1 in ascending s = 0..=s_rem (zero mul/div, no overflow/underflow).
+        let mut prev = U160::ZERO;
+        for s in 0..=s_rem {
+            let old = row[s];
+            let acc = if s >= WOTS_W { old.checked_add(row[s - WOTS_W]) } else { old };
+            row[s] = acc.checked_sub(prev);
+            prev = old;
+        }
+    }
     v
 }
 
@@ -149,7 +256,7 @@ fn extract_fors_indices(x: &[u8; 32]) -> [u16; FORS_K] {
 }
 
 /// Fold `nodes[..width]` in adjacent ordered pairs under `tag` and `layer`, promoting any
-/// trailing unpaired node unchanged (`H_COMMIT_NODE` 18 -> 1 and `WOTS_OTK_NODE` 34 -> 1).
+/// trailing unpaired node unchanged (`H_COMMIT_NODE` 18 -> 1 and `WOTS_OTK_NODE` 44 -> 1).
 fn fold_odd_promote(p: &[u8; 32], tag: DomainTag, layer: u8, index: u64, nodes: &mut [[u8; N]], mut width: usize) -> [u8; N] {
     let mut b56 = [0u8; 56];
     let mut h = 0u8;
@@ -274,17 +381,17 @@ impl fmt::Display for StreamVerifyError {
 
 impl Error for StreamVerifyError {}
 
-/// Zero-copy borrowed reference to an 8,712-byte `BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14` signature.
+/// Zero-copy borrowed reference to a 9,712-byte `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14` signature.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ImprintRef<'a>(&'a [u8; IMPRINT_LEN]);
 
 impl<'a> ImprintRef<'a> {
-    /// Borrow a fixed-length 8,712-byte imprint array.
+    /// Borrow a fixed-length 9,712-byte imprint array.
     pub const fn from_bytes(bytes: &'a [u8; IMPRINT_LEN]) -> Self {
         Self(bytes)
     }
 
-    /// Borrow the underlying 8,712-byte imprint array.
+    /// Borrow the underlying 9,712-byte imprint array.
     pub const fn as_bytes(&self) -> &'a [u8; IMPRINT_LEN] {
         self.0
     }
@@ -322,7 +429,7 @@ impl fmt::Debug for ImprintRef<'_> {
     }
 }
 
-/// A publisher's self-certifying 40-byte `BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14` identifier and verifying key (`pk_seed || root`).
+/// A publisher's self-certifying 40-byte `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14` identifier and verifying key (`pk_seed || root`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SignetId([u8; SIGNET_ID_LEN]);
 
@@ -367,7 +474,7 @@ impl SignetId {
         keyed(kv, &buf)
     }
 
-    /// Verify an 8,712-byte imprint against `ctx` and an in-memory `message` slice (zero allocation).
+    /// Verify a 9,712-byte imprint against `ctx` and an in-memory `message` slice (zero allocation).
     #[must_use = "imprint verification result must be checked"]
     pub fn verify(&self, ctx: Context<'_>, message: &[u8], imprint: ImprintRef<'_>) -> Result<(), InvalidImprint> {
         let mut v = self.verifier(ctx, imprint);
@@ -396,12 +503,13 @@ impl SignetId {
         subset_in[32..64].copy_from_slice(mu);
         let x = keyed(kv, &subset_in);
 
+        let row43 = build_hc16_row43();
         let mut node = fors_verify(p, j, k_j, &x, imprint.fors());
         for layer in 0..HT_LAYERS {
             let h_l = if layer == HT_LAYERS - 1 { HT_TOP_HEIGHT } else { HT_LOW_HEIGHT };
             let shift = layer * HT_LOW_HEIGHT;
             let global_idx = j >> shift;
-            node = verify_layer(p, u8::try_from(layer).unwrap(), h_l, global_idx, &node, imprint.layer(layer));
+            node = verify_layer(p, u8::try_from(layer).unwrap(), h_l, global_idx, &node, imprint.layer(layer), &row43);
         }
 
         if constant_time_eq::constant_time_eq_n::<N>(&node, &root) { Ok(()) } else { Err(InvalidImprint) }
@@ -511,8 +619,8 @@ fn fors_verify(p: &[u8; 32], j: u64, k_j: &[u8; N], x: &[u8; 32], fors_sig: &[u8
     fold_odd_promote(p, DomainTag::HCommitNode, 0, j, &mut commit, 1 + FORS_K)
 }
 
-fn verify_layer(p: &[u8; 32], layer: u8, h_l: usize, global_idx: u64, val: &[u8; N], layer_sig: &[u8]) -> [u8; N] {
-    let digits = encode_wots(val);
+fn verify_layer(p: &[u8; 32], layer: u8, h_l: usize, global_idx: u64, val: &[u8; N], layer_sig: &[u8], row43: &[U160; HC16_S_LEN]) -> [u8; N] {
+    let digits = encode_wots_peel(val, row43);
     let mut b36 = [0u8; 36];
     let mut nodes = [[0u8; N]; WOTS_LEN];
 
@@ -528,7 +636,7 @@ fn verify_layer(p: &[u8; 32], layer: u8, h_l: usize, global_idx: u64, val: &[u8;
         nodes[c] = cur;
     }
 
-    // Fold 34 -> 17 -> 9 -> 5 -> 3 -> 2 -> 1 via `08 WOTS_OTK_NODE`.
+    // Fold 44 -> 22 -> 11 -> 6 -> 3 -> 2 -> 1 via `08 WOTS_OTK_NODE`.
     let mut cur = fold_odd_promote(p, DomainTag::WotsOtkNode, layer, global_idx, &mut nodes, WOTS_LEN);
 
     // Climb h_l Merkle levels via `09 NODE`.

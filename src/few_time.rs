@@ -30,14 +30,20 @@ pub(crate) fn h_commit(engine: &HashEngine, j: BottomAddr, k_j: &[u8; N], roots:
     nodes[1..].copy_from_slice(roots);
 
     let mut next = [[0u8; N]; COMMIT_LEAVES / 2];
+    let mut buf56 = [0u8; 56];
 
     let mut width = COMMIT_LEAVES;
     let mut h = 0u8;
     while width > 1 {
         let parents = width / 2;
-        let prefix = domain_prefix12(DomainTag::HCommitNode, 0, h, j_u64);
-        engine.hash_pairs_20(&prefix, 0, &nodes[..parents * 2], &mut next[..parents]);
-        nodes[..parents].copy_from_slice(&next[..parents]);
+        if parents == 1 {
+            write_56(&mut buf56, domain_header(DomainTag::HCommitNode, 0, h, j_u64, 0), &nodes[0], &nodes[1]);
+            nodes[0] = engine.hash_short_n(&buf56);
+        } else {
+            let prefix = domain_prefix12(DomainTag::HCommitNode, 0, h, j_u64);
+            engine.hash_pairs_20(&prefix, 0, &nodes[..parents * 2], &mut next[..parents]);
+            nodes[..parents].copy_from_slice(&next[..parents]);
+        }
         if (width & 1) == 1 {
             nodes[parents] = nodes[width - 1];
             width = parents + 1;
@@ -63,7 +69,6 @@ pub(crate) fn fors_sign(secret: &SecretKey, public: &PublicKey, j: BottomAddr, k
     let mut prf_hdrs = vec![[0u8; 16]; FORS_TREE_PAIRS];
     let mut pairs = vec![[0u8; PRF_PAIR_LEN]; FORS_TREE_PAIRS];
     let mut leaf_in = vec![[0u8; 36]; FORS_T];
-    let mut msgs56 = vec![[0u8; 56]; FORS_K * (FORS_FRONTIER_WIDTH / 2)];
     let mut cur = vec![[0u8; N]; FORS_T];
     let mut next = vec![[0u8; N]; FORS_T];
     let mut frontier = vec![[0u8; N]; FORS_K * FORS_FRONTIER_WIDTH];
@@ -118,23 +123,9 @@ pub(crate) fn fors_sign(secret: &SecretKey, public: &PublicKey, j: BottomAddr, k
             fors_out[sib_off..sib_off + N].copy_from_slice(&frontier[base + ((usize::from(x_r) >> h) ^ 1)]);
         }
         let total = FORS_K * parents;
-        let mut slot = 0usize;
-        for r in 0..FORS_K {
-            let base = r * width;
-            let base_u = (r * FORS_T) >> (h + 1);
-            for u in 0..parents {
-                write_56(
-                    &mut msgs56[slot],
-                    domain_header(DomainTag::Node, FORS_LAYER_BYTE, h_u8, j_u64, u32::try_from(base_u + u).unwrap()),
-                    &frontier[base + 2 * u],
-                    &frontier[base + 2 * u + 1],
-                );
-                slot += 1;
-            }
-        }
-        assert_eq!(slot, total);
         let eng = if total >= BULK_BATCH_MIN { &bulk } else { &core };
-        eng.hash_many_56(&msgs56[..total], &mut next[..total]);
+        let prefix = domain_prefix12(DomainTag::Node, FORS_LAYER_BYTE, h_u8, j_u64);
+        eng.hash_pairs_20(&prefix, 0, &frontier[..total * 2], &mut next[..total]);
         frontier[..total].copy_from_slice(&next[..total]);
         width = parents;
     }

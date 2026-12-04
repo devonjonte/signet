@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Planted-fault positive controls for Signet BLINCS-144 (BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14, PID = 0x57).
+"""Planted-fault positive controls for Signet BLINCS-144 (BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14, PID = 0x59).
 
 Runs all mutations inside a disposable temporary copy (sharing target/ for speed),
 so the main repository checkout is never modified even if interrupted.
@@ -15,17 +15,17 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CONTROLS = [
     (
-        "Winternitz checksum digit v_32 computed in encode_wots()",
+        "HC16 Phase-1 rank subtraction updates r160 in encode_wots()",
         "src/coding.rs",
-        "    v[32] = u8::try_from(checksum & 31).unwrap();",
-        "    v[32] = 0;",
-        "coding_winternitz_and_fors_indices_are_exact",
+        "            r160 = r160.checked_sub(cnt);",
+        "            let _ = cnt;",
+        "spec_section_6_1_and_6_3_domain_and_winternitz_kats",
     ),
     (
-        "Winternitz checksum digit v_33 computed in encode_wots()",
+        "HC16 final digit v[43] receives remaining sum s_rem in encode_wots()",
         "src/coding.rs",
-        "    v[33] = u8::try_from(checksum >> 5).unwrap();",
-        "    v[33] = 0;",
+        "    v[WOTS_LEN - 1] = u8::try_from(s_rem).unwrap();",
+        "    v[WOTS_LEN - 1] = 0;",
         "coding_winternitz_and_fors_indices_are_exact",
     ),
     (

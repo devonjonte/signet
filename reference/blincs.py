@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""BLINCS-144 (BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14, PID = 0x57) — pure-Python specification reference.
+"""BLINCS-144 (BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14, PID = 0x59) — pure-Python specification reference.
 
 NOT FOR PRODUCTION USE: pure Python, reads whole messages into RAM, and the CLI accepts test seeds
 on argv (never pass real signing seeds on command lines). Self-contained except reference/blake3.py.
 """
 
+import hashlib
 import hmac
 import sys
 
 import blake3
 
-SUITE_NAME = "BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14"
-PID = 0x57
+SUITE_NAME = "BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14"
+PID = 0x59
 MAX_CONTEXT_LEN = 255
 
 N = 20
@@ -30,12 +31,11 @@ HT_SHIFTS = (0, 7, 14, 21, 28)
 HYPER_BITS = 42
 HYPER_MASK = (1 << HYPER_BITS) - 1
 
-WOTS_W = 32
-WOTS_STEPS = 31
-WOTS_LEN1 = 32
-WOTS_LEN2 = 2
-WOTS_LEN = 34
-WOTS_PAIRS = 17
+WOTS_W = 16
+WOTS_STEPS = 15
+WOTS_LEN = 44
+WOTS_PAIRS = 22
+WOTS_SIGMA = 219
 
 FORS_K = 17
 FORS_A = 12
@@ -47,15 +47,15 @@ PRF_ROLE_WOTS = 0x01
 
 FORS_RECORD_LEN = N + FORS_A * N  # 260
 FORS_SECTION_LEN = FORS_K * FORS_RECORD_LEN  # 4420
-HT_LOW_LAYER_LEN = (WOTS_LEN + HT_LOW_HEIGHT) * N  # 820
-HT_TOP_LAYER_LEN = (WOTS_LEN + HT_TOP_HEIGHT) * N  # 960
-IMPRINT_LEN = SALT_LEN + N + FORS_SECTION_LEN + HT_LOW_LAYERS * HT_LOW_LAYER_LEN + HT_TOP_LAYER_LEN  # 8712
+HT_LOW_LAYER_LEN = (WOTS_LEN + HT_LOW_HEIGHT) * N  # 1020
+HT_TOP_LAYER_LEN = (WOTS_LEN + HT_TOP_HEIGHT) * N  # 1160
+IMPRINT_LEN = SALT_LEN + N + FORS_SECTION_LEN + HT_LOW_LAYERS * HT_LOW_LAYER_LEN + HT_TOP_LAYER_LEN  # 9712
 
 # Key-derivation contexts (`SPEC.md`, "Key-derivation contexts").
 CTX_CTX32 = "BLINCS-ctx32-v1"
-CTX_SECRET_SEED = "Signet BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14 2026-12-03 secret seed"
-CTX_PUBLIC_SEED = "Signet BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14 2026-12-03 public seed"
-CTX_GENERATE_SIGNET = "Signet BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14 2026-12-03 generate signet"
+CTX_SECRET_SEED = "Signet BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14 2026-12-04 secret seed"
+CTX_PUBLIC_SEED = "Signet BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14 2026-12-04 public seed"
+CTX_GENERATE_SIGNET = "Signet BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14 2026-12-04 generate signet"
 CTX_MIX = "Signet 2026-11-28 randomness: mix"
 CTX_NEXT_SEED = "Signet 2026-11-28 randomness: next seed"
 CTX_RUN_KEY = "Signet 2026-11-28 randomness: key of this run"
@@ -163,14 +163,40 @@ def h_commit_node_input(height, j, parent, left, right):
     return domain_header(TAG_H_COMMIT_NODE, 0, height, j, parent) + left + right
 
 
+def _build_hc16_table():
+    t = [[0] * (WOTS_SIGMA + 1) for _ in range(WOTS_LEN)]
+    t[0][0] = 1
+    for m in range(1, WOTS_LEN):
+        running = 0
+        for s in range(WOTS_SIGMA + 1):
+            running += t[m - 1][s]
+            if s >= WOTS_W:
+                running -= t[m - 1][s - WOTS_W]
+            t[m][s] = running
+    return t
+
+
+_HC16_T = _build_hc16_table()
+
+
 def encode_wots(y):
-    """Base-32 Winternitz encoding (`BLINCS144_SPEC.pdf` §3.2): 32 message digits + 2 checksum digits."""
+    """Hypercube constant-sum Winternitz unranking (`HC16`, `w = 16, len = 44, Sigma = 219`, `BLINCS144_SPEC.pdf` v2.0 §3.2)."""
     y = _check_len("y", y, N)
-    val = int.from_bytes(y, "little")
-    digits = [(val >> (5 * c)) & 31 for c in range(WOTS_LEN1)]
-    s = sum(WOTS_STEPS - d for d in digits)
-    digits.append(s & 31)
-    digits.append(s >> 5)
+    r = int.from_bytes(y, "little")
+    s_rem = WOTS_SIGMA
+    digits = []
+    for c in range(WOTS_LEN):
+        m = WOTS_LEN - 1 - c
+        for d in range(min(WOTS_STEPS, s_rem) + 1):
+            cnt = _HC16_T[m][s_rem - d]
+            if r < cnt:
+                digits.append(d)
+                s_rem -= d
+                break
+            r -= cnt
+        else:
+            raise RuntimeError("HC16 unranking out of range")
+    assert r == 0 and s_rem == 0 and sum(digits) == WOTS_SIGMA
     return digits
 
 
@@ -193,7 +219,7 @@ def chain(p_key, layer, chain_idx, global_idx, state, start, steps):
 
 
 def _fold_odd_promote(p_key, tag, layer, index, nodes):
-    """Binary fold promoting any trailing unpaired node unchanged (`WOTS_OTK_NODE` 34->1, `H_COMMIT_NODE` 18->1)."""
+    """Binary fold promoting any trailing unpaired node unchanged (`WOTS_OTK_NODE` 44->1, `H_COMMIT_NODE` 18->1)."""
     cur = list(nodes)
     h = 0
     while len(cur) > 1:
@@ -210,7 +236,7 @@ def _fold_odd_promote(p_key, tag, layer, index, nodes):
 
 
 def fold_wots_otk(p_key, layer, global_idx, endpoints):
-    """Fold 34 endpoints into 20-byte Winternitz public key (`34->17->9->5->3->2->1`)."""
+    """Fold 44 endpoints into 20-byte Winternitz public key (`44->22->11->6->3->2->1`)."""
     assert len(endpoints) == WOTS_LEN
     return _fold_odd_promote(p_key, TAG_WOTS_OTK_NODE, layer, global_idx, endpoints)
 
@@ -447,20 +473,20 @@ def check_spec_kat_vectors():
     kv0 = blake3.keyed_hash(P0, kdf_vk_input(B))
 
     cases = [
-        (1, prf_pair(S0, 0xFF, 0, J, g >> 1), bytes.fromhex("ee0582edd42ef5ec63b5e88aa766b1320cf4a048b217f56ddadda114d940007569a90b45fd11ee54")),
-        (2, prf_pair(S0, 1, 1, i, 5 >> 1), bytes.fromhex("54a01a63dbc637fec6b25ca6feb50140d3afbd0472ca33b220c7cb26a26c74a653ed970423898573")),
-        (3, blake3.keyed_hash(S0, prf_key_input(J))[:N], bytes.fromhex("5d7abce80189f770987b545f1101a827bea56f31")),
-        (4, blake3.keyed_hash(S0, kdf_salt_input(V, O, C)), bytes.fromhex("cae5ab324a5a4934600d9562c6be6d44e2a65fc009569805958dcfaa98bea03a")),
+        (1, prf_pair(S0, 0xFF, 0, J, g >> 1), bytes.fromhex("4ef08af2c5953d5e2d32f72466431533af2cdcc615253b7fc937fc7475f9e1dfde2dbd2cf118f18c")),
+        (2, prf_pair(S0, 1, 1, i, 5 >> 1), bytes.fromhex("73fafe7d17da2f07370a6903f38aae143c8dc6519e8cd19a1e9dd86e55ed4950b192d7a3a78badf2")),
+        (3, blake3.keyed_hash(S0, prf_key_input(J))[:N], bytes.fromhex("5209ea396926c42a207e149943ab96b20c5b776a")),
+        (4, blake3.keyed_hash(S0, kdf_salt_input(V, O, C)), bytes.fromhex("c53d43635e9a0e14d9720280dd35e154cfa7ba83f217ed59ac5b740c1ae1ea71")),
         (5, blake3.keyed_hash(O, M0), bytes.fromhex("d72e103564b6cd7b4e69775a58ce0035d4d032f059f0c877d9f4b69127d0d771")),
-        (6, kv0, bytes.fromhex("26e758906bec9211165b90bb6e0b02e81be32076670f148a23b96cf1ba013192")),
-        (7, blake3.keyed_hash(kv0, kdf_msg_input(O, C)), bytes.fromhex("cd39aa8c869c50917a36af8bb9798a53c81a388bd3d4cd30baf684ee38507478")),
-        (8, blake3.keyed_hash(kv0, h_subset_input(J, A, O)), bytes.fromhex("1af957bb4b34fcd63029fdfc41fd5774f8b9bfc1e7df965bcc185465a045552c")),
+        (6, kv0, bytes.fromhex("1fe97de0735d5dfa3791e85047e41ef0cbdbce77000152e35d6dcbe6c4ecfd0a")),
+        (7, blake3.keyed_hash(kv0, kdf_msg_input(O, C)), bytes.fromhex("514a6962a4275a3b917ebacc1808b54ca570d8811d7bbe57b2b8f56e5b8724a3")),
+        (8, blake3.keyed_hash(kv0, h_subset_input(J, A, O)), bytes.fromhex("76929c1b7ef06cb57a454b5ef726b82e19e20919abbfd6934cfb759b642924e9")),
         (9, blake3.keyed_hash(C, M0), bytes.fromhex("bdd08756e8c12cb3ba9bcd954d0afb8dedf363ff3d9c2dd8bd8973b73efde393")),
-        (10, blake3.keyed_hash(P0, fors_leaf_input(J, g, A))[:N], bytes.fromhex("ec2fab8412f669bb97b6d6147dc6f80c5746ce9b")),
-        (11, blake3.keyed_hash(P0, chain_step_input(1, 5, i, 9, A))[:N], bytes.fromhex("e52cccf90679c568a608bb613159756a74462475")),
-        (12, blake3.keyed_hash(P0, wots_otk_node_input(1, 5, i, 0, A, B))[:N], bytes.fromhex("20f314d13bb51376bfcaab8c9355bbe408913479")),
-        (13, blake3.keyed_hash(P0, node_input(0xFF, 2, J, g >> 3, A, B))[:N], bytes.fromhex("85fe329163488e74fcabc007268fe6d621519801")),
-        (14, blake3.keyed_hash(P0, h_commit_node_input(4, J, 0, A, B))[:N], bytes.fromhex("948a92fd069abecc96f81c9c23e9978b7be6d768")),
+        (10, blake3.keyed_hash(P0, fors_leaf_input(J, g, A))[:N], bytes.fromhex("d1397dd88d2f400b234ea9959f8c7142e5078a68")),
+        (11, blake3.keyed_hash(P0, chain_step_input(1, 5, i, 9, A))[:N], bytes.fromhex("623981f534c9d1cb5a248ae7b442496e38c36b62")),
+        (12, blake3.keyed_hash(P0, wots_otk_node_input(1, 5, i, 0, A, B))[:N], bytes.fromhex("1118e4592d88104d90565e47fff9a659f4a6e82f")),
+        (13, blake3.keyed_hash(P0, node_input(0xFF, 2, J, g >> 3, A, B))[:N], bytes.fromhex("7093a9294c65bc659bd4652c3f4c07e83b6b64c3")),
+        (14, blake3.keyed_hash(P0, h_commit_node_input(4, J, 0, A, B))[:N], bytes.fromhex("3dfd648f3ad778f579a1fe5ca0ba33948c0917fc")),
     ]
     for num, got, want in cases:
         if got != want:
@@ -483,13 +509,22 @@ def check_spec_kat_vectors():
         if got != want_hex:
             raise RuntimeError(f"Multi-chunk KAT len={length} mismatch: {got} != {want_hex}")
 
-    # Section 6.3 Winternitz encoding vectors
-    if encode_wots(b"\x00" * 20) != [0] * 32 + [0, 31]:
-        raise RuntimeError("Winternitz zero boundary mismatch")
-    if encode_wots(b"\xff" * 20) != [31] * 32 + [0, 0]:
-        raise RuntimeError("Winternitz ff boundary mismatch")
-    if encode_wots(A) != [0, 8, 0, 4, 16, 1, 16, 0, 5, 16, 1, 14, 0, 4, 4, 1, 10, 24, 2, 24, 16, 6, 24, 1, 15, 0, 4, 2, 1, 9, 12, 2, 14, 23]:
-        raise RuntimeError("Winternitz 00..13 endianness vector mismatch")
+    # Section 6.3 Hypercube Winternitz table spot-check & encoding vectors
+    row43_bytes = b"".join(_HC16_T[43][s].to_bytes(20, "little") for s in range(WOTS_SIGMA + 1))
+    if hashlib.sha256(row43_bytes).hexdigest() != "214e1e15c7f4e13504055b6113a46a189d7292673ce8543a300d9d5ae1f29cc9":
+        raise RuntimeError("HC16 Row-43 SHA-256 mismatch")
+    if encode_wots(b"\x00" * 20) != [0] * 29 + [9] + [15] * 14:
+        raise RuntimeError("HC16 zero boundary mismatch")
+    if encode_wots(b"\xff" * 20) != [
+        14, 0, 0, 3, 0, 4, 1, 3, 12, 1, 2, 10, 10, 0, 2, 5, 2, 1, 11, 9, 3, 4,
+        7, 11, 11, 9, 10, 15, 0, 10, 4, 6, 3, 1, 3, 0, 7, 5, 8, 2, 3, 4, 3, 0,
+    ]:
+        raise RuntimeError("HC16 ff boundary mismatch")
+    if encode_wots(A) != [
+        0, 5, 0, 0, 8, 4, 3, 3, 1, 14, 7, 13, 1, 0, 3, 5, 1, 8, 3, 2, 7, 13,
+        7, 0, 8, 9, 13, 4, 6, 2, 4, 10, 12, 9, 1, 13, 3, 4, 2, 4, 6, 0, 1, 0,
+    ]:
+        raise RuntimeError("HC16 00..13 endianness vector mismatch")
 
     # Section 6.2 KeyGen leaf 0 and leaf 1 check
     s_kat = bytes(range(0x00, 0x20))
@@ -497,9 +532,9 @@ def check_spec_kat_vectors():
     p_kat = pk_kat + (b"\x00" * 12)
     leaf0 = wots_leaf_pk(s_kat, p_kat, 4, 0)
     leaf1 = wots_leaf_pk(s_kat, p_kat, 4, 1)
-    if leaf0.hex() != "85df92362f0b87445dcb3c7fad946d08e6c03c43":
+    if leaf0.hex() != "31a65325da8d01608dbf073aefc0fe51fe7ceaba":
         raise RuntimeError(f"KeyGen leaf 0 mismatch: {leaf0.hex()}")
-    if leaf1.hex() != "b8381d292aefe9f8c9b43be8854ddbe77ad201bb":
+    if leaf1.hex() != "e19ec9b95c48b0100038fdd1c263fec9968395d9":
         raise RuntimeError(f"KeyGen leaf 1 mismatch: {leaf1.hex()}")
 
 

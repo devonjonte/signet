@@ -14,7 +14,7 @@ const SIGN_ACTIVE_CHAINS: usize = HT_LAYERS * WOTS_LEN;
 const _: () = {
     assert!(HT_TOP_LEAVES.is_multiple_of(WOTS_TILE_LEAVES));
     assert!(HT_LOW_LEAVES == WOTS_TILE_LEAVES);
-    assert!(SIGN_BULK_LEAVES == 513 && SIGN_ACTIVE_CHAINS == 170);
+    assert!(SIGN_BULK_LEAVES == 513 && SIGN_ACTIVE_CHAINS == 220);
 };
 
 struct WotsTileScratch {
@@ -29,7 +29,7 @@ struct WotsTileScratch {
 }
 
 impl WotsTileScratch {
-    /// Allocate one L2-resident (`~575 KiB`) scratch workspace reusable across `<= max_leaves` tiles.
+    /// Allocate one L2-resident (`~725 KiB`) scratch workspace reusable across `<= max_leaves` tiles.
     fn new(max_leaves: usize) -> Self {
         let max_pairs = max_leaves * WOTS_PAIRS;
         let max_chains = max_leaves * WOTS_LEN;
@@ -39,15 +39,16 @@ impl WotsTileScratch {
             chain_in: vec![[0u8; 36]; max_chains],
             states: vec![[0u8; N]; max_chains],
             msgs56: vec![[0u8; 56]; max_pairs],
-            hashed: vec![[0u8; N]; max_leaves * 8],
+            // Only odd-promotion levels (`h = 2`: 5 pairs/leaf, `h = 4`: 1 pair/leaf) stage through `hashed`.
+            hashed: vec![[0u8; N]; max_leaves * 5],
             buf_a: vec![[0u8; N]; max_pairs],
-            buf_b: vec![[0u8; N]; max_leaves * 9],
+            buf_b: vec![[0u8; N]; max_leaves * (WOTS_PAIRS / 2)],
         }
     }
 }
 
-/// Derive secret pairs, advance `31`-step Winternitz chains, and fold `WOTS_OTK_NODE` public keys
-/// for one L2-resident tile (`leaves.len() <= WOTS_TILE_LEAVES + 1`), leaving `sc.pairs[..n*17]`
+/// Derive secret pairs, advance `15`-step Winternitz chains, and fold `WOTS_OTK_NODE` public keys
+/// for one L2-resident tile (`leaves.len() <= WOTS_TILE_LEAVES + 1`), leaving `sc.pairs[..n*22]`
 /// populated for the caller to extract any active leaf's secret pairs before the next tile.
 fn compute_wots_tile(secret: &SecretKey, bulk: &HashEngine, leaves: &[(Layer, u64)], sc: &mut WotsTileScratch, out_pks: &mut [[u8; N]]) {
     let n_leaves = leaves.len();
@@ -85,15 +86,15 @@ struct FoldScratch<'a> {
     buf_b: &'a mut [[u8; N]],
 }
 
-/// Fold `leaves.len()` groups of 34 Winternitz endpoints into `leaves.len()` 20-byte public keys
+/// Fold `leaves.len()` groups of 44 Winternitz endpoints into `leaves.len()` 20-byte public keys
 /// using 6 SIMD-batched `08 WOTS_OTK_NODE` levels (`Packed<56>` direct loads) with odd-singleton
-/// promotion at `h = 1, 2, 3, 4` (`34 -> 17 -> 9 -> 5 -> 3 -> 2 -> 1`, `BLINCS144_SPEC.pdf` §3.2).
+/// promotion at `h = 2, 4` (`44 -> 22 -> 11 -> 6 -> 3 -> 2 -> 1`, `BLINCS144_SPEC.pdf` v2.0 §3.2).
 fn fold_wots_otk_bulk(engine: &HashEngine, leaves: &[(Layer, u64)], endpoints: &[[u8; N]], sc: &mut FoldScratch<'_>, out: &mut [[u8; N]]) {
     let n_leaves = leaves.len();
     assert_eq!(endpoints.len(), n_leaves * WOTS_LEN);
     assert_eq!(out.len(), n_leaves);
 
-    // h = 0: 34 -> 17 (17 calls/leaf, even) -> lands in `sc.buf_a[..n_leaves * 17]`.
+    // h = 0: 44 -> 22 (22 calls/leaf, even) -> lands directly in `sc.buf_a[..n_leaves * 22]`.
     let count0 = n_leaves * WOTS_PAIRS;
     let mut slot = 0usize;
     for (idx, &(layer, global_idx)) in leaves.iter().enumerate() {
@@ -112,7 +113,7 @@ fn fold_wots_otk_bulk(engine: &HashEngine, leaves: &[(Layer, u64)], endpoints: &
     assert_eq!(slot, count0);
     engine.hash_many_56(&sc.msgs56[..count0], &mut sc.buf_a[..count0]);
 
-    // h = 1..=5: 17 -> 9 -> 5 -> 3 -> 2 -> 1 (promoting trailing odd node unchanged at h = 1..=4).
+    // h = 1..=5: 22 -> 11 -> 6 -> 3 -> 2 -> 1 (promoting trailing odd node unchanged at h = 2, 4).
     let mut width = WOTS_PAIRS;
     let mut h = 1u8;
     let mut cur_is_a = true;
@@ -148,14 +149,17 @@ fn fold_wots_otk_bulk(engine: &HashEngine, leaves: &[(Layer, u64)], endpoints: &
                 }
             }
             assert_eq!(slot, total_hashes);
-            engine.hash_many_56(&sc.msgs56[..total_hashes], &mut sc.hashed[..total_hashes]);
-            for idx in 0..n_leaves {
-                let h_src = idx * parents;
-                let n_dst = idx * next_width;
-                next_buf[n_dst..n_dst + parents].copy_from_slice(&sc.hashed[h_src..h_src + parents]);
-                if has_odd {
+            if has_odd {
+                engine.hash_many_56(&sc.msgs56[..total_hashes], &mut sc.hashed[..total_hashes]);
+                for idx in 0..n_leaves {
+                    let h_src = idx * parents;
+                    let n_dst = idx * next_width;
+                    next_buf[n_dst..n_dst + parents].copy_from_slice(&sc.hashed[h_src..h_src + parents]);
                     next_buf[n_dst + parents] = cur_buf[idx * width + width - 1];
                 }
+            } else {
+                // Even levels (`h = 1`: 22 -> 11, `h = 3`: 6 -> 3) write directly into `next_buf`.
+                engine.hash_many_56(&sc.msgs56[..total_hashes], &mut next_buf[..total_hashes]);
             }
         }
 
@@ -166,19 +170,25 @@ fn fold_wots_otk_bulk(engine: &HashEngine, leaves: &[(Layer, u64)], endpoints: &
     assert_eq!(h, 6);
 }
 
-/// Zero-allocation stack-batched single-leaf `WOTS_OTK_NODE` fold (`34 -> 17 -> 9 -> 5 -> 3 -> 2 -> 1`).
+/// Zero-allocation stack-batched single-leaf `WOTS_OTK_NODE` fold (`44 -> 22 -> 11 -> 6 -> 3 -> 2 -> 1`).
 fn fold_wots_otk_single(engine: &HashEngine, layer: Layer, global_idx: u64, endpoints: &[[u8; N]; WOTS_LEN]) -> [u8; N] {
     let l_u8 = layer.as_u8();
     let mut nodes = *endpoints;
     let mut next = [[0u8; N]; WOTS_PAIRS];
+    let mut buf56 = [0u8; 56];
 
     let mut width = WOTS_LEN;
     let mut h = 0u8;
     while width > 1 {
         let parents = width / 2;
-        let prefix = domain_prefix12(DomainTag::WotsOtkNode, l_u8, h, global_idx);
-        engine.hash_pairs_20(&prefix, 0, &nodes[..parents * 2], &mut next[..parents]);
-        nodes[..parents].copy_from_slice(&next[..parents]);
+        if parents == 1 {
+            write_56(&mut buf56, domain_header(DomainTag::WotsOtkNode, l_u8, h, global_idx, 0), &nodes[0], &nodes[1]);
+            nodes[0] = engine.hash_short_n(&buf56);
+        } else {
+            let prefix = domain_prefix12(DomainTag::WotsOtkNode, l_u8, h, global_idx);
+            engine.hash_pairs_20(&prefix, 0, &nodes[..parents * 2], &mut next[..parents]);
+            nodes[..parents].copy_from_slice(&next[..parents]);
+        }
         if (width & 1) == 1 {
             nodes[parents] = nodes[width - 1];
             width = parents + 1;
@@ -193,7 +203,7 @@ fn fold_wots_otk_single(engine: &HashEngine, layer: Layer, global_idx: u64, endp
 
 /// Build the `320 KiB` layer-4 internal-node Merkle cache (`16,383` internal 20-byte nodes stored
 /// in 1-indexed heap slots `[1..16384]`, with `cache[1] == root`) using `128`-leaf L2-resident SIMD
-/// tiling (`BLINCS144_SPEC.pdf` §4.1 & §4.4: `18,104,319` compressions exact, zero `Drop`).
+/// tiling (`BLINCS144_SPEC.pdf` v2.0 §4.1 & §4.4: `11,894,783` compressions exact, zero `Drop`).
 pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u8; N]]> {
     let bulk = public.engine(Dispatch::Bulk);
     let core = public.engine(Dispatch::OnCore);
@@ -237,8 +247,8 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u
     cache
 }
 
-/// Produce a complete 8,712-byte `BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14` signature using L2-resident
-/// SIMD bulk waves (`69,632`-leaf FORS forest + `513`-leaf tiled lower-HT/sibling waves + `170`-chain
+/// Produce a complete 9,712-byte `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14` signature using L2-resident
+/// SIMD bulk waves (`69,632`-leaf FORS forest + `513`-leaf tiled lower-HT/sibling waves + `220`-chain
 /// active wave + `320 KiB` cached layer-4 internal nodes).
 pub(crate) fn sign_superwave(
     secret: &SecretKey,
@@ -268,12 +278,11 @@ pub(crate) fn sign_superwave(
     let top_sib_leaf = top_local ^ 1;
 
     // 3–5. Process all 4 * 128 lower-HT leaves + layer-4 height-0 sibling in 4 L2-resident tiles
-    //      (`<= 129` leaves / `~575 KiB` working set, keeping buffers inside L2 and below OS mmap
-    //      large-allocation thresholds), saving only each layer's active leaf's 17 secret pairs.
+    //      (`<= 129` leaves / `~725 KiB` working set), saving only each layer's active leaf's 22 secret pairs.
     let mut sc = WotsTileScratch::new(WOTS_TILE_LEAVES + 1);
     let mut tile_ids = Vec::with_capacity(WOTS_TILE_LEAVES + 1);
     let mut leaf_pks = vec![[0u8; N]; SIGN_BULK_LEAVES];
-    let mut active_pairs = vec![[0u8; PRF_PAIR_LEN]; HT_LAYERS * WOTS_PAIRS];
+    let mut active_pairs = [[0u8; PRF_PAIR_LEN]; HT_LAYERS * WOTS_PAIRS];
 
     for layer in Layer::LOWER {
         let li = layer.index();
@@ -294,10 +303,10 @@ pub(crate) fn sign_superwave(
     }
     let top_sib0 = leaf_pks[SIGN_BULK_LEAVES - 1];
 
-    // 6. Fold the 4 lower height-7 subtrees in lockstep, writing their 7 siblings and collecting val_1..val_4.
-    let mut low_cur = vec![[0u8; N]; HT_LOW_LAYERS * HT_LOW_LEAVES];
-    low_cur.copy_from_slice(&leaf_pks[..HT_LOW_LAYERS * HT_LOW_LEAVES]);
-    let mut low_next = vec![[0u8; N]; HT_LOW_LAYERS * (HT_LOW_LEAVES / 2)];
+    // 6. Fold the 4 lower height-7 subtrees in lockstep (reusing `leaf_pks[..512]` and `sc.buf_b[..256]`),
+    //    writing their 7 siblings and collecting val_1..val_4.
+    let low_cur = &mut leaf_pks[..HT_LOW_LAYERS * HT_LOW_LEAVES];
+    let low_next = &mut sc.buf_b[..HT_LOW_LAYERS * (HT_LOW_LEAVES / 2)];
     let mut width = HT_LOW_LEAVES;
 
     for h in 0..HT_LOW_HEIGHT {
@@ -338,14 +347,15 @@ pub(crate) fn sign_superwave(
 
     let targets: [[u8; N]; HT_LAYERS] = [val0, low_cur[0], low_cur[1], low_cur[2], low_cur[3]];
 
-    // 7. Derive layer-4 active leaf's 17 secret pairs, then advance ALL 5 * 34 = 170 active chains in one wave.
+    // 7. Derive layer-4 active leaf's 22 secret pairs, then advance ALL 5 * 44 = 220 active chains in one wave,
+    //    reusing `sc.chain_in` and `sc.states` without extra heap allocations.
     let mut top_active_pairs = [[0u8; PRF_PAIR_LEN]; WOTS_PAIRS];
     secret.derive_wots_secret_pairs_one(Layer::TOP, coords[Layer::TOP.index()].0, &mut top_active_pairs);
     active_pairs[Layer::TOP.index() * WOTS_PAIRS..].copy_from_slice(&top_active_pairs);
 
-    let mut active_in = vec![[0u8; 36]; SIGN_ACTIVE_CHAINS];
-    let mut active_steps = vec![0u32; SIGN_ACTIVE_CHAINS];
-    let mut active_out = vec![[0u8; N]; SIGN_ACTIVE_CHAINS];
+    let active_in = &mut sc.chain_in[..SIGN_ACTIVE_CHAINS];
+    let mut active_steps = [0u32; SIGN_ACTIVE_CHAINS];
+    let active_out = &mut sc.states[..SIGN_ACTIVE_CHAINS];
 
     for layer in Layer::ALL {
         let li = layer.index();
@@ -361,7 +371,7 @@ pub(crate) fn sign_superwave(
             active_steps[idx] = u32::from(WOTS_STEPS - digits[c]);
         }
     }
-    bulk.hash_chains_varlen(&active_in, &active_steps, &mut active_out);
+    bulk.hash_chains_varlen(active_in, &active_steps, active_out);
 
     for layer in Layer::ALL {
         let li = layer.index();
@@ -383,16 +393,16 @@ pub(crate) fn sign_superwave(
     }
 }
 
-/// Zero-allocation stack verification of one hypertree layer (`BLINCS144_SPEC.pdf` §3.2, §3.3 & §4.1):
-/// encodes `val`, advances 34 variable-length chains from `31 - v_c` to `31`, folds the 34 endpoints
-/// via `WOTS_OTK_NODE`, and climbs `h_l` `NODE` levels to return `val_{l+1}`.
+/// Zero-allocation stack verification of one hypertree layer (`BLINCS144_SPEC.pdf` v2.0 §3.2, §3.3 & §4.1):
+/// unranks `val` into `S_{44, 16, 219}`, advances 44 variable-length chains from `15 - v_c` to `15`
+/// (`219` steps exact), folds the 44 endpoints via `WOTS_OTK_NODE`, and climbs `h_l` `NODE` levels.
 pub(crate) fn verify_layer(engine: &HashEngine, layer: Layer, j: BottomAddr, val: &[u8; N], layer_sig: &[u8]) -> [u8; N] {
     assert_eq!(layer_sig.len(), layer.wire_len());
     let (global_idx, tree, local) = j.layer_coords(layer);
     let l_u8 = layer.as_u8();
     let digits = encode_wots(val);
 
-    // 1. Advance all 34 variable-length Winternitz chains via native `hash_chains_varlen_36_trunc20`.
+    // 1. Advance all 44 variable-length Winternitz chains via native `hash_chains_varlen_36_trunc20`.
     let mut init36 = [[0u8; 36]; WOTS_LEN];
     let mut steps = [0u32; WOTS_LEN];
     let mut endpoints = [[0u8; N]; WOTS_LEN];

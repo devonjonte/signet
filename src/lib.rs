@@ -1,6 +1,6 @@
 //! Signet (BLINCS-144) — a Rust implementation of **BLINCS-144**
-//! (`BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14`, `PID = 0x57`), an alternative >= 144-bit stateless
-//! hash-based post-quantum signature algorithm on BLAKE3.
+//! (`BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14`, `PID = 0x59`), a >= 144-bit stateless
+//! hash-based post-quantum signature algorithm on BLAKE3 with deterministic Hypercube (`HC16`) WOTS.
 //!
 //! **Pre-1.0 experimental software (unsupported):** formats, context strings, and APIs may change
 //! incompatibly before 1.0, and no independent human cryptographic audit has been performed.
@@ -9,13 +9,14 @@
 //! security at up to 2⁴⁰ imprints per signet (do not imprint more than 2⁴⁰ things with one signet;
 //! see `SPEC.md` for bounds). Runs strictly on the calling thread (`blake3-servil-core`; no
 //! background worker threads) with 20-byte (`160`-bit, `5 × u32`) tree nodes, a 5-layer
-//! `(7, 7, 7, 7, 14)` base-32 Winternitz hypertree (`320 KiB` cached layer-4 internal Merkle
-//! nodes), and a `17 × 2¹²` FORS forest (`8,712`-byte fixed-length imprints).
+//! `(7, 7, 7, 7, 14)` Hypercube `HC16` Winternitz hypertree (`w = 16, len = 44, Sigma = 219`,
+//! `320 KiB` cached layer-4 internal Merkle nodes), and a `17 × 2¹²` FORS forest (`9,712`-byte
+//! fixed-length imprints).
 //! Supported platforms: Linux (`x86_64`, `aarch64`) and macOS (`x86_64`, `aarch64`).
 //!
 //! Because a cryptographic key is a transferable bearer authority rather than a person's handwritten
 //! signature, this API calls the secret a [`Signet`], its 40-byte self-certifying identifier a
-//! [`SignetId`] (which names which signet you mean and verifies its imprints), and the 8,712-byte
+//! [`SignetId`] (which names which signet you mean and verifies its imprints), and the 9,712-byte
 //! proof an [`Imprint`]. Pass a domain-separating [`Context`] (either a variable-length `0..=255` B
 //! label mapped via `BLAKE3_derive_key("BLINCS-ctx32-v1", ctx)`, with [`Context::EMPTY`] mapping to
 //! `0^32`, or a raw 32-byte normative `ctx32` via [`Context::from_ctx32`]) and the original message
@@ -256,18 +257,18 @@ pub(crate) fn compute_subset_digest(kv: &[u8; 32], j: BottomAddr, k_j: &[u8; N],
     keyed(kv, &input)
 }
 
-/// An 8,712-byte `BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14` imprint (proof produced by pressing a [`Signet`] onto a context and message).
+/// A 9,712-byte `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14` imprint (proof produced by pressing a [`Signet`] onto a context and message).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Imprint([u8; IMPRINT_LEN]);
 
 impl Imprint {
-    /// Wrap a raw 8,712-byte imprint array.
+    /// Wrap a raw 9,712-byte imprint array.
     #[must_use]
     pub fn from_bytes(bytes: &[u8; IMPRINT_LEN]) -> Self {
         Self(*bytes)
     }
 
-    /// Borrow the raw 8,712 imprint bytes.
+    /// Borrow the raw 9,712 imprint bytes.
     pub fn as_bytes(&self) -> &[u8; IMPRINT_LEN] {
         &self.0
     }
@@ -306,7 +307,7 @@ impl fmt::Debug for Imprint {
     }
 }
 
-/// A publisher's self-certifying 40-byte identifier and its complete `BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14`
+/// A publisher's self-certifying 40-byte identifier and its complete `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14`
 /// verifying key (`pk_seed || root`), caching `K_v = KDF_VK(P; root)` once per handle.
 ///
 /// Receiving a `SignetId` does not authenticate the sender: obtain the expected `SignetId` from a
@@ -415,7 +416,7 @@ impl SignetId {
     }
 }
 
-/// A `BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14` signet (bearer authority derived from a 32-byte master
+/// A `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14` signet (bearer authority derived from a 32-byte master
 /// seed, retaining the `320 KiB` cached layer-4 internal Merkle nodes in memory).
 pub struct Signet {
     seed: [u8; SEED_LEN],
