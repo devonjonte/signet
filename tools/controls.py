@@ -17,7 +17,7 @@ CONTROLS = [
     (
         "HC16 Phase-1 rank subtraction updates r160 in encode_wots()",
         "src/coding.rs",
-        "            r160 = r160.checked_sub(cnt);",
+        "            r160 = r160.sub_exact(cnt);",
         "            let _ = cnt;",
         "spec_section_6_1_and_6_3_domain_and_winternitz_kats",
     ),
