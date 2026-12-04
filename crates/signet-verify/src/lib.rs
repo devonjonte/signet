@@ -188,6 +188,7 @@ impl U160 {
 /// Compute `T[43, 0..=219]` in-place inside a 4,400-byte stack array (0 B ROM table) and verify
 /// the normative bijection invariant `T[44, 219] = sum_{d=0..15} T[43, 219 - d] >= 2^160`.
 fn fill_hc16_row43(row: &mut [U160; HC16_S_LEN]) {
+    row.fill(U160::ZERO);
     row[0] = U160::ONE;
     for m in 1..WOTS_LEN {
         let s_hi = (m * usize::from(WOTS_STEPS)).min(WOTS_SIGMA);
