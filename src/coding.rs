@@ -1,7 +1,8 @@
 //! Encoding and bit-extraction primitives for `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14` (`PID = 0x59`):
 //! - Deterministic Hypercube constant-sum Winternitz unranking (`HC16`: `w = 16, len = 44, Sigma = 219`,
 //!   `BLINCS144_SPEC.pdf` v2.0 §3.2) using a tiered `U160` / `u128` / `u64` DP table initialized once
-//!   on the heap (`~140 KiB`, zero binary ROM bloat, `< 1 KiB` stack, zero `u128` division).
+//!   on the heap (`~158 KiB`, zero binary ROM bloat, `< 8 KiB` one-time build stack, `< 1 KiB` query
+//!   stack, zero `u128` division).
 //! - LSB-first 12-bit FORS index extraction (`k = 17, a = 12`, `BLINCS144_SPEC.pdf` §3.1).
 
 use std::sync::OnceLock;
@@ -59,7 +60,7 @@ impl U160 {
     }
 
     #[inline]
-    fn checked_add(self, rhs: Self) -> Self {
+    fn add_exact(self, rhs: Self) -> Self {
         let (lo, carry) = self.lo.overflowing_add(rhs.lo);
         let (hi1, c1) = self.hi.overflowing_add(rhs.hi);
         let (hi, c2) = hi1.overflowing_add(u32::from(carry));
@@ -68,7 +69,15 @@ impl U160 {
     }
 
     #[inline]
-    fn checked_sub(self, rhs: Self) -> Self {
+    fn overflowing_add(self, rhs: Self) -> (Self, bool) {
+        let (lo, carry) = self.lo.overflowing_add(rhs.lo);
+        let (hi1, c1) = self.hi.overflowing_add(rhs.hi);
+        let (hi, c2) = hi1.overflowing_add(u32::from(carry));
+        (Self { lo, hi }, c1 || c2)
+    }
+
+    #[inline]
+    fn sub_exact(self, rhs: Self) -> Self {
         let (lo, borrow) = self.lo.overflowing_sub(rhs.lo);
         let (hi1, b1) = self.hi.overflowing_sub(rhs.hi);
         let (hi, b2) = hi1.overflowing_sub(u32::from(borrow));
@@ -92,7 +101,7 @@ impl Hc16Table {
         let mut rows_u128 = vec![[0u128; S_LEN]; U128_MAX_M - U128_MIN_M + 1].into_boxed_slice();
         let mut rows_u160 = vec![[U160::ZERO; S_LEN]; U160_MAX_M - U160_MIN_M + 1].into_boxed_slice();
 
-        // Heap-allocated 2-row scratch (`4.4 KiB` each) keeps stack usage `< 1 KiB`.
+        // Heap-allocated 2-row scratch (`~7 KiB` each) keeps runtime query stack `< 1 KiB`.
         let mut prev = vec![U160::ZERO; S_LEN];
         let mut cur = vec![U160::ZERO; S_LEN];
         prev[0] = U160::ONE;
@@ -100,9 +109,9 @@ impl Hc16Table {
         for m in 1..=U160_MAX_M {
             let mut running = U160::ZERO;
             for s in 0..S_LEN {
-                running = running.checked_add(prev[s]);
+                running = running.add_exact(prev[s]);
                 if s >= WOTS_W {
-                    running = running.checked_sub(prev[s - WOTS_W]);
+                    running = running.sub_exact(prev[s - WOTS_W]);
                 }
                 cur[s] = running;
             }
@@ -123,6 +132,18 @@ impl Hc16Table {
             }
             core::mem::swap(&mut prev, &mut cur);
         }
+
+        // Enforce the normative bijection invariant `T[44, 219] = sum_{d=0..15} T[43, 219 - d] >= 2^160`
+        // (carry out of 160 bits guarantees every 20-byte target `y in [0, 2^160)` unranks without panic).
+        let row43 = &rows_u160[U160_MAX_M - U160_MIN_M];
+        let mut acc = U160::ZERO;
+        let mut overflow_hi = 0u32;
+        for &cnt in &row43[WOTS_SIGMA - usize::from(WOTS_STEPS)..=WOTS_SIGMA] {
+            let (sum, carry) = acc.overflowing_add(cnt);
+            acc = sum;
+            overflow_hi += u32::from(carry);
+        }
+        assert!(overflow_hi > 0, "HC16 invariant T[44, 219] >= 2^160 violated");
 
         // Confirm `T[33, s] < 2^128` and `T[17, s] < 2^64` so tier narrowing is unconditionally lossless.
         for s in 0..S_LEN {
@@ -168,7 +189,7 @@ pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
                 chosen = Some(d);
                 break;
             }
-            r160 = r160.checked_sub(cnt);
+            r160 = r160.sub_exact(cnt);
         }
         let d = chosen.expect("HC16 rank within slice bound");
         *dst = u8::try_from(d).unwrap();

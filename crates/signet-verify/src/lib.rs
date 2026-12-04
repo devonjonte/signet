@@ -9,8 +9,9 @@
 //! `BLAKE3_derive_key("BLINCS-ctx32-v1", ctx)`, with [`Context::EMPTY`] mapping to `0^32`, or a
 //! raw 32-byte normative `ctx32` via [`Context::from_ctx32`]) using pure-Rust BLAKE3 (`blake3`
 //! with `default-features = false`, `features = ["pure"]`), zero static ROM tables (deriving the
-//! single 4,400-byte `T[43, 0..219]` Hypercube row in-place on the stack and peeling rows per
-//! `BLINCS144_SPEC.pdf` v2.0 §3.2), zero `std`, zero `alloc`, and zero `unsafe`.
+//! 4,400-byte `T[43, 0..219]` Hypercube row in-place on the stack — ~8.8 KiB peak with the
+//! working peel copy — and peeling rows per `BLINCS144_SPEC.pdf` v2.0 §3.2), zero `std`, zero
+//! `alloc`, and zero `unsafe`.
 //!
 //! Both one-shot slice verification ([`SignetId::verify`]) and single-pass incremental streaming
 //! verification ([`SignetId::verifier`] -> [`Verifier::update`] -> [`Verifier::finalize`]) are
@@ -150,7 +151,14 @@ impl U160 {
     }
 
     #[inline]
-    fn checked_add(self, rhs: Self) -> Self {
+    fn add_exact(self, rhs: Self) -> Self {
+        let (out, carry) = self.overflowing_add(rhs);
+        assert!(!carry, "U160 addition overflow");
+        out
+    }
+
+    #[inline]
+    fn overflowing_add(self, rhs: Self) -> (Self, bool) {
         let mut out = [0u32; 5];
         let mut carry = false;
         for (i, dst) in out.iter_mut().enumerate() {
@@ -159,12 +167,11 @@ impl U160 {
             *dst = s2;
             carry = c1 || c2;
         }
-        assert!(!carry, "U160 addition overflow");
-        Self(out)
+        (Self(out), carry)
     }
 
     #[inline]
-    fn checked_sub(self, rhs: Self) -> Self {
+    fn sub_exact(self, rhs: Self) -> Self {
         let mut out = [0u32; 5];
         let mut borrow = false;
         for (i, dst) in out.iter_mut().enumerate() {
@@ -178,26 +185,35 @@ impl U160 {
     }
 }
 
-/// Compute `T[43, 0..=219]` in-place inside a single 4,400-byte stack array (0 B ROM table).
+/// Compute `T[43, 0..=219]` in-place inside a 4,400-byte stack array (0 B ROM table) and verify
+/// the normative bijection invariant `T[44, 219] = sum_{d=0..15} T[43, 219 - d] >= 2^160`.
 fn build_hc16_row43() -> [U160; HC16_S_LEN] {
     let mut row = [U160::ZERO; HC16_S_LEN];
     row[0] = U160::ONE;
     for _m in 1..WOTS_LEN {
         let mut running = U160::ZERO;
         for &val in &row[HC16_S_LEN - WOTS_W..HC16_S_LEN] {
-            running = running.checked_add(val);
+            running = running.add_exact(val);
         }
         let mut s = HC16_S_LEN;
         while s > 0 {
             s -= 1;
             let old_s = row[s];
             row[s] = running;
-            running = running.checked_sub(old_s);
+            running = running.sub_exact(old_s);
             if s >= WOTS_W {
-                running = running.checked_add(row[s - WOTS_W]);
+                running = running.add_exact(row[s - WOTS_W]);
             }
         }
     }
+    let mut acc = U160::ZERO;
+    let mut overflow_hi = 0u32;
+    for &cnt in &row[WOTS_SIGMA - usize::from(WOTS_STEPS)..=WOTS_SIGMA] {
+        let (sum, carry) = acc.overflowing_add(cnt);
+        acc = sum;
+        overflow_hi += u32::from(carry);
+    }
+    assert!(overflow_hi > 0, "HC16 invariant T[44, 219] >= 2^160 violated");
     row
 }
 
@@ -222,7 +238,7 @@ fn encode_wots_peel(y: &[u8; N], row43: &[U160; HC16_S_LEN]) -> [u8; WOTS_LEN] {
                 chosen = Some(d);
                 break;
             }
-            r = r.checked_sub(cnt);
+            r = r.sub_exact(cnt);
         }
         let d = chosen.expect("HC16 rank within slice bound");
         *dst = u8::try_from(d).unwrap();
@@ -232,8 +248,8 @@ fn encode_wots_peel(y: &[u8; N], row43: &[U160; HC16_S_LEN]) -> [u8; WOTS_LEN] {
         let mut prev = U160::ZERO;
         for s in 0..=s_rem {
             let old = row[s];
-            let acc = if s >= WOTS_W { old.checked_add(row[s - WOTS_W]) } else { old };
-            row[s] = acc.checked_sub(prev);
+            let acc = if s >= WOTS_W { old.add_exact(row[s - WOTS_W]) } else { old };
+            row[s] = acc.sub_exact(prev);
             prev = old;
         }
     }
@@ -658,4 +674,54 @@ fn verify_layer(p: &[u8; 32], layer: u8, h_l: usize, global_idx: u64, val: &[u8;
         cur = keyed_n(p, &b56);
     }
     cur
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hc16_peel_matches_spec_section_6_3_vectors_and_bounds() {
+        let row43 = build_hc16_row43();
+        // Exact Row-43 tail entry T[43, 219] (`BLINCS144_SPEC.pdf` v2.0 §6.3)
+        let mut t43_219 = [0u8; N];
+        for (i, &word) in row43[WOTS_SIGMA].0.iter().enumerate() {
+            t43_219[i * 4..(i + 1) * 4].copy_from_slice(&word.to_le_bytes());
+        }
+        assert_eq!(t43_219, [0xf0, 0x03, 0x75, 0x19, 0xb4, 0x7a, 0x3a, 0x39, 0x68, 0x23, 0x95, 0xcb, 0xbe, 0xa0, 0x4b, 0x2a, 0x50, 0x91, 0x1b, 0x24]);
+
+        // Vector 1: y = 00..00 -> [0]*29 + [9] + [15]*14
+        let v_zero = encode_wots_peel(&[0x00u8; N], &row43);
+        let mut want_zero = [0u8; WOTS_LEN];
+        want_zero[29] = 9;
+        want_zero[30..].fill(15);
+        assert_eq!(v_zero, want_zero);
+
+        // Vector 2: y = ff..ff (2^160 - 1, exercises upper boundary of T[44, 219] >= 2^160)
+        let v_ff = encode_wots_peel(&[0xffu8; N], &row43);
+        assert_eq!(
+            v_ff,
+            [14, 0, 0, 3, 0, 4, 1, 3, 12, 1, 2, 10, 10, 0, 2, 5, 2, 1, 11, 9, 3, 4, 7, 11, 11, 9, 10, 15, 0, 10, 4, 6, 3, 1, 3, 0, 7, 5, 8, 2, 3, 4, 3, 0]
+        );
+
+        // Vector 3: non-palindromic A = 00 01 .. 13
+        let y_a: [u8; N] = core::array::from_fn(|i| u8::try_from(i).unwrap());
+        let v_a = encode_wots_peel(&y_a, &row43);
+        assert_eq!(
+            v_a,
+            [0, 5, 0, 0, 8, 4, 3, 3, 1, 14, 7, 13, 1, 0, 3, 5, 1, 8, 3, 2, 7, 13, 7, 0, 8, 9, 13, 4, 6, 2, 4, 10, 12, 9, 1, 13, 3, 4, 2, 4, 6, 0, 1, 0]
+        );
+
+        // Sum == 219 and digits in 0..=15 across 256 deterministic digests.
+        for idx in 0u32..256 {
+            let h = blake3::hash(&idx.to_le_bytes());
+            let y: [u8; N] = h.as_bytes()[..N].try_into().unwrap();
+            let digits = encode_wots_peel(&y, &row43);
+            let sum: usize = digits.iter().map(|&d| usize::from(d)).sum();
+            assert_eq!(sum, WOTS_SIGMA);
+            for &d in &digits {
+                assert!(d <= WOTS_STEPS);
+            }
+        }
+    }
 }

@@ -4,12 +4,17 @@ use crate::coding::encode_wots;
 use crate::engine::{BULK_BATCH_MIN, Dispatch, HashEngine};
 use crate::few_time::fors_sign;
 use crate::params::{
-    BottomAddr, DomainTag, FORS_SECTION_LEN, HT_LAYERS, HT_LOW_HEIGHT, HT_LOW_LAYERS, HT_LOW_LEAVES, HT_TOP_HEIGHT, HT_TOP_LEAVES, IMPRINT_LEN, Layer, N, PID,
+    BottomAddr, DomainTag, FORS_SECTION_LEN, HT_LAYERS, HT_LOW_HEIGHT, HT_LOW_LAYERS, HT_LOW_LEAVES, HT_TOP_HEIGHT, HT_TOP_LEAVES, IMPRINT_LEN, Layer, N,
     PRF_PAIR_LEN, PublicKey, SecretKey, WIRE_FORS_OFF, WIRE_HT_TOP_OFF, WIRE_KJ_OFF, WOTS_LEN, WOTS_PAIRS, WOTS_STEPS, domain_header, domain_prefix12,
     write_36, write_56,
 };
 
 const WOTS_TILE_LEAVES: usize = 128;
+pub(crate) const WOTS_SCRATCH_MAX_LEAVES: usize = WOTS_TILE_LEAVES + 1;
+pub(crate) const WOTS_SCRATCH_PAIRS: usize = WOTS_SCRATCH_MAX_LEAVES * WOTS_PAIRS;
+pub(crate) const WOTS_SCRATCH_CHAINS: usize = WOTS_SCRATCH_MAX_LEAVES * WOTS_LEN;
+pub(crate) const WOTS_SCRATCH_BUF_A: usize = WOTS_SCRATCH_PAIRS;
+pub(crate) const WOTS_SCRATCH_BUF_B: usize = WOTS_SCRATCH_MAX_LEAVES * (WOTS_PAIRS / 2);
 const SIGN_BULK_LEAVES: usize = HT_LOW_LAYERS * HT_LOW_LEAVES + 1;
 const SIGN_ACTIVE_CHAINS: usize = HT_LAYERS * WOTS_LEN;
 
@@ -17,6 +22,8 @@ const _: () = {
     assert!(HT_TOP_LEAVES.is_multiple_of(WOTS_TILE_LEAVES));
     assert!(HT_LOW_LEAVES == WOTS_TILE_LEAVES);
     assert!(SIGN_BULK_LEAVES == 513 && SIGN_ACTIVE_CHAINS == 220);
+    assert!(WOTS_SCRATCH_MAX_LEAVES == 129 && WOTS_SCRATCH_PAIRS == 2_838 && WOTS_SCRATCH_CHAINS == 5_676);
+    assert!(WOTS_SCRATCH_BUF_A == 2_838 && WOTS_SCRATCH_BUF_B == 1_419);
 };
 
 pub(crate) struct WotsTileScratch {
@@ -33,37 +40,36 @@ pub(crate) struct WotsTileScratch {
 }
 
 impl WotsTileScratch {
-    /// Allocate one L2-resident (`~735 KiB`) scratch workspace reusable across FORS, lower-HT,
-    /// active-chain, and KeyGen tiling (`<= WOTS_TILE_LEAVES + 1` leaves per tile).
-    fn new(max_leaves: usize) -> Self {
-        let max_pairs = max_leaves * WOTS_PAIRS;
-        let max_chains = max_leaves * WOTS_LEN;
+    /// Allocate one `~746 KiB` heap scratch workspace reusable across FORS, lower-HT,
+    /// active-chain, and KeyGen tiling (`<= WOTS_SCRATCH_MAX_LEAVES` leaves per tile).
+    fn new() -> Self {
         Self {
-            prf_hdrs: vec![[0u8; 16]; max_pairs],
-            pairs: vec![[0u8; PRF_PAIR_LEN]; max_pairs],
-            chain_in: vec![[0u8; 36]; max_chains],
-            states: vec![[0u8; N]; max_chains],
-            msgs56: vec![[0u8; 56]; max_pairs],
+            prf_hdrs: vec![[0u8; 16]; WOTS_SCRATCH_PAIRS],
+            pairs: vec![[0u8; PRF_PAIR_LEN]; WOTS_SCRATCH_PAIRS],
+            chain_in: vec![[0u8; 36]; WOTS_SCRATCH_CHAINS],
+            states: vec![[0u8; N]; WOTS_SCRATCH_CHAINS],
+            msgs56: vec![[0u8; 56]; WOTS_SCRATCH_PAIRS],
             // Only odd-promotion levels (`h = 2`: 5 pairs/leaf, `h = 4`: 1 pair/leaf) stage through `hashed`.
-            hashed: vec![[0u8; N]; max_leaves * 5],
-            buf_a: vec![[0u8; N]; max_pairs],
-            buf_b: vec![[0u8; N]; max_leaves * (WOTS_PAIRS / 2)],
-            tile_ids: Vec::with_capacity(max_leaves),
+            hashed: vec![[0u8; N]; WOTS_SCRATCH_MAX_LEAVES * 5],
+            buf_a: vec![[0u8; N]; WOTS_SCRATCH_BUF_A],
+            buf_b: vec![[0u8; N]; WOTS_SCRATCH_BUF_B],
+            tile_ids: Vec::with_capacity(WOTS_SCRATCH_MAX_LEAVES),
             leaf_pks: vec![[0u8; N]; SIGN_BULK_LEAVES],
         }
     }
 }
 
 thread_local! {
-    /// Per-thread reusable scratch (`take()` / `set()` -> re-entrant safe, zero `Drop`, zero
-    /// per-signature `malloc`/`mmap`/page-faults on warm signing and key generation).
+    /// Per-thread reusable scratch (`try_with` + `Cell::take()`/`set()` -> re-entrant safe,
+    /// teardown-safe during TLS destruction, zero `Drop`, zero warm heap allocations).
+    /// Retained until thread exit under Signet's crash-only no-zeroization policy (see `SECURITY.md`).
     static TILE_SCRATCH: Cell<Option<Box<WotsTileScratch>>> = const { Cell::new(None) };
 }
 
 fn with_tile_scratch<R>(f: impl FnOnce(&mut WotsTileScratch) -> R) -> R {
-    let mut sc = TILE_SCRATCH.with(|cell| cell.take()).unwrap_or_else(|| Box::new(WotsTileScratch::new(WOTS_TILE_LEAVES + 1)));
+    let mut sc = TILE_SCRATCH.try_with(Cell::take).ok().flatten().unwrap_or_else(|| Box::new(WotsTileScratch::new()));
     let res = f(&mut sc);
-    TILE_SCRATCH.with(|cell| cell.set(Some(sc)));
+    let _ = TILE_SCRATCH.try_with(|cell| cell.set(Some(sc)));
     res
 }
 
@@ -437,13 +443,10 @@ pub(crate) fn verify_layer(engine: &HashEngine, layer: Layer, j: BottomAddr, val
     // 2. Fold 44 endpoints -> Winternitz public key.
     let mut node = fold_wots_otk_single(engine, layer, global_idx, &endpoints);
 
-    // 3. Climb `h_l` Merkle levels via `09 NODE`, pre-filling constant header bytes once.
+    // 3. Climb `h_l` Merkle levels via `09 NODE`, pre-filling the constant 12-byte domain prefix once.
     let sibs = &layer_sig[WOTS_LEN * N..];
     let mut buf56 = [0u8; 56];
-    buf56[0] = PID;
-    buf56[1] = DomainTag::Node as u8;
-    buf56[2] = l_u8;
-    buf56[4..12].copy_from_slice(&tree.to_le_bytes());
+    buf56[..12].copy_from_slice(&domain_prefix12(DomainTag::Node, l_u8, 0, tree));
     for h in 0..layer.height() {
         buf56[3] = u8::try_from(h).unwrap();
         let u = u32::try_from(local >> (h + 1)).unwrap();

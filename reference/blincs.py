@@ -2,7 +2,8 @@
 """BLINCS-144 (BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14, PID = 0x59) — pure-Python specification reference.
 
 NOT FOR PRODUCTION USE: pure Python, reads whole messages into RAM, and the CLI accepts test seeds
-on argv (never pass real signing seeds on command lines). Self-contained except reference/blake3.py.
+on argv (never pass real signing seeds on command lines). Self-contained except reference/blake3.py
+and Python's standard library (`hashlib`, `hmac`, `sys`).
 """
 
 import hashlib

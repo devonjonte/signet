@@ -1,6 +1,6 @@
 use crate::coding::extract_fors_indices;
 use crate::engine::{BULK_BATCH_MIN, Dispatch, HashEngine};
-use crate::one_time::WotsTileScratch;
+use crate::one_time::{WOTS_SCRATCH_BUF_A, WOTS_SCRATCH_BUF_B, WOTS_SCRATCH_CHAINS, WOTS_SCRATCH_PAIRS, WotsTileScratch};
 use crate::params::{
     BottomAddr, DomainTag, FORS_A, FORS_K, FORS_LAYER_BYTE, FORS_RECORD_LEN, FORS_SECTION_LEN, FORS_T, N, PublicKey, SecretKey, domain_header, domain_prefix12,
     write_36, write_56,
@@ -19,6 +19,13 @@ const _: () = {
     assert!(FORS_T == (1usize << FORS_A));
     assert!(FORS_T == 4_096 && FORS_TREE_PAIRS == 2_048 && FORS_FRONTIER_WIDTH == 64);
     assert!(FORS_K * FORS_FRONTIER_WIDTH / 2 <= FORS_T);
+    // Compile-time capacity binding between `WotsTileScratch` and `fors_sign` slice borrows.
+    assert!(WOTS_SCRATCH_PAIRS >= FORS_TREE_PAIRS);
+    assert!(WOTS_SCRATCH_CHAINS >= FORS_T);
+    assert!(WOTS_SCRATCH_BUF_A >= FORS_T / 2);
+    assert!(WOTS_SCRATCH_BUF_B >= FORS_T / 4);
+    assert!(WOTS_SCRATCH_BUF_B >= FORS_K * FORS_FRONTIER_WIDTH);
+    assert!(WOTS_SCRATCH_BUF_A >= FORS_K * FORS_FRONTIER_WIDTH / 2);
 };
 
 /// Fold the 18-element commitment leaf array `(K_J, root_0, ..., root_16)` via 17 calls to

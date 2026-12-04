@@ -576,6 +576,21 @@ fn imprint_with_panics_on_mismatched_pass_bytes_of_equal_length() {
 fn concurrent_signing_threads_produce_identical_signatures() {
     let sk = Arc::new(Signet::from_seed(&[0x55u8; SEED_LEN]));
     let vk = sk.id();
+    // Sign twice sequentially on this thread (reusing thread-local scratch across FORS & WOTS)
+    // and assert byte-identical output on fresh threads (zero stale-scratch contamination).
+    let first = sk.imprint_with_draw(&[0xAAu8; 32], TEST_CTX, b"repeat-1");
+    let second = sk.imprint_with_draw(&[0xBBu8; 32], TEST_CTX, b"repeat-2");
+    let first_again = sk.imprint_with_draw(&[0xAAu8; 32], TEST_CTX, b"repeat-1");
+    assert_eq!(first, first_again);
+    let sk_clone = Arc::clone(&sk);
+    let (fresh1, fresh2) = thread::spawn(move || {
+        (sk_clone.imprint_with_draw(&[0xAAu8; 32], TEST_CTX, b"repeat-1"), sk_clone.imprint_with_draw(&[0xBBu8; 32], TEST_CTX, b"repeat-2"))
+    })
+    .join()
+    .unwrap();
+    assert_eq!(first, fresh1);
+    assert_eq!(second, fresh2);
+
     let expected: Vec<Imprint> = (0u8..8).map(|i| sk.imprint_with_draw(&[i; 32], TEST_CTX, &[i; 128])).collect();
 
     let handles: Vec<_> = (0u8..8)
@@ -1035,7 +1050,7 @@ fn hash_engine_primitives_match_reference_and_boundaries() {
         pair_children[2 * i] = left;
         pair_children[2 * i + 1] = right;
     }
-    for count in [0usize, 1, 2, 11, FORS_K, WOTS_LEN] {
+    for count in [0usize, 1, 2, 7, 8, 9, 11, 15, 16, FORS_K, 31, 32, 33, WOTS_LEN] {
         let mut out36_b = vec![[0u8; N]; count];
         let mut out36_c = vec![[0u8; N]; count];
         let mut out56_b = vec![[0u8; N]; count];
@@ -1089,9 +1104,11 @@ fn hash_engine_primitives_match_reference_and_boundaries() {
         write_36(&mut fixed_in[i], hdrs[i], &vals[i]);
     }
     let mut fixed_out = [[0u8; N]; WOTS_LEN];
-    bulk.hash_chains_fixed(&fixed_in, 5, &mut fixed_out);
-    for i in 0..WOTS_LEN {
-        assert_eq!(fixed_out[i], scalar_chain(hdrs[i], vals[i], 5));
+    for fixed_steps in [0u32, 1, 5, u32::from(WOTS_STEPS)] {
+        bulk.hash_chains_fixed(&fixed_in, fixed_steps, &mut fixed_out);
+        for i in 0..WOTS_LEN {
+            assert_eq!(fixed_out[i], scalar_chain(hdrs[i], vals[i], fixed_steps));
+        }
     }
     let mut single_fixed = [[0u8; N]; 1];
     core.hash_chains_fixed(&fixed_in[..1], 5, &mut single_fixed);
