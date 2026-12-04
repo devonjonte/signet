@@ -3,7 +3,9 @@
 Signet runs strictly single-threaded on the calling thread via crates.io **`blake3-servil-core = "=0.15.0"`** (`0.15.0+17c33b53947bc29db51a058ec5f9ff304021626b`, zero worker threads, zero background runtime).
 
 - **Live interactive multi-host trade-off map:** **[https://devonjonte.github.io/bench-sigs/](https://devonjonte.github.io/bench-sigs/)**
-- **Raw TSV samples and dual checksums (`SHA256SUMS` + `BLAKE3SUMS`):** [`devonjonte/bench-sigs` `results/2026-12-04-blincs-pid58-pid59/`](https://github.com/devonjonte/bench-sigs/tree/main/results/2026-12-04-blincs-pid58-pid59) (benchmarking `devonjonte/signet:blincs-pid58` commit `05933b60d3bb2a51e3bc5757239d26e6d02600cc` on `blake3-servil-core = "=0.15.0"`).
+- **Printable PDF benchmark report (with full BLAKE3 provenance appendix):** **[https://devonjonte.github.io/bench-sigs/bench-sigs-report.pdf](https://devonjonte.github.io/bench-sigs/bench-sigs-report.pdf)**
+- **Raw TSV samples, `PROVENANCE.json`, `SHA256SUMS` & `BLAKE3SUMS`:** [`devonjonte/bench-sigs` `results/2026-12-04-opt-bonsai-cortexm/`](https://github.com/devonjonte/bench-sigs/tree/main/results/2026-12-04-opt-bonsai-cortexm) (and [`devonjonte/bench-hashes:data` @ `d8ae8acc55bf`](https://github.com/devonjonte/bench-hashes/tree/d8ae8acc55bf81c8199485e6eb7014213668343d/2026-12-04/blincs-opt-bonsai-cortexm-7host)).
+- **Bare-metal Cortex-M (`thumbv7em-none-eabihf`, `opt-level="z"`, LTO, `--gc-sections`, 0 B `.data`/`.bss`):** `signet-verify` links to **15,499 B Flash** and **11,220 B peak stack**.
 
 ## Exact Zero-Variance BLAKE3 Compression Counts (`BLINCS_SPEC.pdf` §4.4)
 
@@ -34,34 +36,41 @@ Measured via [`devonjonte/bench-sigs`](https://github.com/devonjonte/bench-sigs)
 | **2× EPYC 7443** *(bare metal)* | Zen 3 · AVX2+AES-NI | **121.13 ms** (`-61.1%`) | **5.85 ms** (`-51.6%`) | **26.34 µs** (`-54.2%`) | **236.51 µs** (`-11.6%`) | **16.13 ms** (`-27.7%`) |
 | **AmpereOne (VM)** *(Linux VM)* | ARM64 · NEON+Crypto | **322.78 ms** (`-60.9%`) | **15.77 ms** (`-50.6%`) | **59.27 µs** (`-59.5%`) | **735.16 µs** (`-10.4%`) | **53.10 ms** (`-23.5%`) |
 
-### Comparison Against `BLINCS-144-0x59`, `SLH-DSA-128s`, `ML-DSA-44`, and `FAEST-EM-128s` (Same Run)
+### Comparison Against Modern Hash-Only & Lattice Schemes (2026-12-04, with `blake3-servil-core` pure-Rust HC16 verify opt)
 
-Cell order: `BLINCS-128-0x58` (`6,720 B`) / `BLINCS-144-0x59` (`9,712 B`) / `SLH-DSA-128s` (`7,856 B`) / `ML-DSA-44` (`mldsa-native`, `2,420 B` + `1,312 B` VK) / `ML-DSA-44 (VG)` (`pyca/verified-garbage`) / `FAEST-EM-128s` (`3,466 B`).
+With the pending pure-Rust `blake3-servil-core` small-batch dispatch + 1-block scalar fast path (`opt/hc16-verify-dispatch-and-1block`, `5fd97bca`), `BLINCS-128-0x58` Verify 64 B drops a further **`-7.0%`** on Ryzen 7 9700X (`13.81 → 12.85 µs`) and **`-8.4%`** on EPYC 9255 (`17.48 → 16.01 µs`), and `-0.4%` on Xeon Gold 6330 (`38.55 → 38.42 µs`):
 
-| Machine | Verify `64 B` | Sign `64 B` | Verify `1 MiB` | Sign `16 MiB` |
-|---|---|---|---|---|
-| **Apple M6** *(bare metal)* | 19.8 / 23.4 / 246.8 / 12.7 / **9.2 µs** / 1.49 ms | 3.47 / 4.94 / 246.35 ms / 38.2 / **29.3 µs** / 1.82 ms | **156.5** / 159.9 µs / 1.81 / 1.26 ms / 846.5 µs / 2.21 ms | **10.18** / 11.65 / 296.86 / 20.14 / 13.43 / 13.96 ms |
-| **Apple M4** *(bare metal)* | 22.3 / 26.4 / 280.9 / 13.9 / **10.5 µs** / 1.81 ms | 4.00 / 5.66 / 282.50 ms / 42.4 / **32.9 µs** / 2.20 ms | **177.3** / 180.4 µs / 1.97 / 1.34 ms / 965.2 µs / 2.63 ms | **12.07** / 13.74 / 338.69 / 21.28 / 15.32 / 15.63 ms |
-| **Ryzen 7 9700X** *(bare metal)* | 13.8 / 15.7 / 118.5 / 11.4 / **11.1 µs** / 1.12 ms | 1.34 / 1.73 / 77.13 ms / **37.0** / 38.7 µs / 1.34 ms | **74.0** / 76.5 µs / 1.72 / 1.48 / 1.36 / 2.56 ms | **4.27** / 4.66 / 128.23 / 23.50 / 21.64 / 24.42 ms |
-| **EPYC 9255** *(bare metal)* | 17.5 / 19.9 / 150.5 / 14.4 / **13.9 µs** / 1.41 ms | 1.68 / 2.16 / 97.55 ms / **46.7** / 48.9 µs / 1.68 ms | **92.5** / 94.7 µs / 2.18 / 1.86 / 1.71 / 3.23 ms | **5.31** / 5.81 / 161.90 / 29.67 / 27.26 / 30.76 ms |
-| **Xeon Gold 6330** *(bare metal)* | 38.6 / 46.7 / 372.8 / **33.0** / 34.8 µs / 3.72 ms | 5.83 / 7.50 / 219.05 ms / **115.8** / 128.7 µs / 4.50 ms | **297.2** / 305.2 µs / 6.32 / 3.75 / 4.36 / 7.30 ms | **18.55** / 20.25 / 409.61 / 59.63 / 68.89 / 61.53 ms |
-| **2× EPYC 7443** *(bare metal)* | 26.3 / 33.3 / 207.7 / **19.1** / **19.1 µs** / 2.44 ms | 5.85 / 7.18 / 136.69 ms / **64.2** / 65.3 µs / 3.04 ms | **236.5** / 242.8 µs / 2.82 / 1.98 / 2.09 / 4.41 ms | **16.13** / 17.41 / 220.37 / 31.45 / 33.11 / 34.14 ms |
-| **AmpereOne (VM)** *(Linux VM)* | 59.3 / 71.2 / 586.0 / 41.9 / **28.4 µs** / 5.60 ms | 15.77 / 19.39 / 590.09 ms / 126.4 / **93.1 µs** / 7.24 ms | **735.2** / 742.9 µs / 3.86 / 3.25 / 2.06 / 9.13 ms | 53.10 / 57.07 / 698.14 / 52.77 / **32.90 ms** / 64.90 ms |
+| Machine | `BLINCS-128-0x58` (6,720 B) Ver 64 B / Sign 64 B | `BLINCS-144-0x59` (9,712 B) Ver 64 B / Sign 64 B | `Bonsai Reg` (PR #14/#15, 7,812 B) Ver 64 B / Sign 64 B | `SLH-DSA-128f` (17,088 B) Ver 64 B / Sign 64 B | `SLH-DSA-128s` (7,856 B) Ver 64 B / Sign 64 B | `FN-DSA-512` (666 B) / `ML-DSA-44` (2,420 B) Ver 64 B |
+|---|---|---|---|---|---|---|
+| **Apple M6** *(bare metal)* | **19.7 µs** / **3.47 ms** | 23.4 µs / 4.94 ms | 34.7 µs / 18.42 ms | 713.5 µs / 11.87 ms | 246.8 µs / 246.35 ms | 11.8 / 12.7 µs (VG 9.2 µs) |
+| **Apple M4** *(bare metal)* | **22.3 µs** / **3.99 ms** | 26.5 µs / 5.64 ms | 40.1 µs / 19.87 ms | 826.5 µs / 13.82 ms | 280.9 µs / 282.50 ms | 14.6 / 13.9 µs (VG 10.5 µs) |
+| **Ryzen 7 9700X** *(Zen 5)* | **12.85 µs** / **1.35 ms** | 14.44 µs / 1.72 ms | 58.6 µs / 8.45 ms | 316.0 µs / 3.76 ms | 118.5 µs / 77.13 ms | 20.4 / 11.5 µs (VG 11.1 µs) |
+| **EPYC 9255** *(Zen 5)* | **16.01 µs** / **1.68 ms** | 18.18 µs / 2.14 ms | 73.4 µs / 10.64 ms | 396.2 µs / 4.72 ms | 150.5 µs / 97.55 ms | 25.7 / 14.4 µs (VG 13.9 µs) |
+| **Xeon Gold 6330** *(Ice Lake)* | **38.42 µs** / **5.84 ms** | 46.45 µs / 7.49 ms | 187.8 µs / 29.43 ms | 952.4 µs / 10.68 ms | 372.8 µs / 219.05 ms | 72.6 / 33.0 µs (VG 34.8 µs) |
+| **2× EPYC 7443** *(Zen 3)* | **26.34 µs** / **5.85 ms** | 33.24 µs / 7.19 ms | 97.2 µs / 13.38 ms | 551.5 µs / 6.68 ms | 207.7 µs / 136.69 ms | 34.9 / 19.2 µs (VG 19.1 µs) |
+| **AmpereOne (VM)** *(ARM64)* | **59.23 µs** / **15.76 ms** | 71.72 µs / 19.37 ms | 87.0 µs / 40.55 ms | 1.70 ms / 28.47 ms | 586.0 µs / 590.09 ms | 35.7 / 41.9 µs (VG 28.4 µs) |
 
 Summary takeaways:
-- **Against `BLINCS-128-0x56` (`w = 64`):** `BLINCS-128-0x58` (`HC16`) is **`-57.7%` to `-61.1%` faster KeyGen**, **`-47.2%` to `-51.6%` faster Sign 64 B**, and **`-50.4%` to `-59.5%` faster Verify 64 B** across all 7 machines at `+960 B` signature size (`6,720 B` vs `5,760 B`), with strictly zero timing variance on verification.
-- **Against hash-only `SLH-DSA-128s`:** `BLINCS-128-0x58` is **14.5% smaller** (`6,720 B` vs `7,856 B`), **7.9×–12.6× faster to verify** at `64 B`, **23.4×–71.0× faster to sign** at `64 B`, and **11.1×–23.3× faster to verify** at `1 MiB` across all 6 bare-metal machines.
-- **Against lattice `ML-DSA-44` and AES/VOLE `FAEST-EM-128s`:** `BLINCS-128-0x58` verifies `64 B` within **`1.17×–1.21×` of `mldsa-native`** on AVX-512 x86-64 (`13.8 µs` vs `11.4 µs` on Ryzen 7 9700X, `38.6 µs` vs `33.0 µs` on Xeon Gold 6330) while verifying **`75×–96×` faster than `FAEST-EM-128s`** and matching `FAEST-EM-128s` `64 B` signing on Zen 5 (`1.34 ms` on 9700X, `1.68 ms` on EPYC 9255). On large inputs, `BLINCS-128-0x58` is **#1 fastest to verify at `1 MiB` on all 7 machines** (`74.0 µs` on 9700X, `20.0×` faster than `mldsa-native`) and **#1 fastest to sign at `16 MiB` on all 6 bare-metal machines** (`4.27 ms` on 9700X, `10.18 ms` on Apple M6).
+- **Against `Bonsai` (latest PR #14/#15 `db950b52`):** `BLINCS-128-0x58` is **1,100 B smaller** (`6,752 B` vs `7,852 B` VK+Sig), signs 64 B **2.3×–6.3× faster** than Bonsai Regular (`2.9×–8.6×` faster than Custody), verifies 64 B **1.5×–4.9× faster**, verifies 1 MiB **1.6×–13.4× faster** (`73.0 µs` vs `977.2 µs` on Ryzen 7 9700X), and supports $2^{40}$ signatures (vs $2^{21}$/$2^{28}$).
+- **Against `SLH-DSA-128s` and `SLH-DSA-128f`:** `BLINCS-128-0x58` is **14.5% smaller than `128s`** and **60.7% smaller than `128f`**, signs 64 B **23×–71× faster than `128s`** and **1.14×–3.5× faster than `128f`**, and verifies 64 B **7.9×–12.6× faster than `128s`** and **21×–37× faster than `128f`**.
+- **Against lattice `FN-DSA-512` and `ML-DSA-44`:** On Ryzen 7 9700X (`12.85 µs`) and EPYC 9255 (`16.01 µs`), `BLINCS-128-0x58` verifies 64 B **faster than `FN-DSA-512`** (`20.4 / 25.7 µs`) and within **`1.11×–1.16×` of `ML-DSA-44`**. At 1 MiB, `BLINCS-128-0x58` is **#1 fastest verifier on all 7 machines** (`73.0 µs` on 9700X, **18.6× faster than ML-DSA-44 VG**).
 
 ## Reproducing
 
-Multi-contender comparison (`devonjonte/bench-sigs`):
+Multi-contender comparison (`devonjonte/bench-sigs` @ `b7316736e101e0efb255eade8114105a27132dda`):
 
 ```sh
 sh tools/fetch_deps.sh
 BENCH_SIGS_DEPS="$PWD/deps" cargo build --release --locked
 ./target/release/bench-sigs --self-test
-for c in signet signet144 slh_dsa_sha2_128s mldsa44 mldsa44_vg faest_em_128s; do
+for c in signet signet144 bonsai_regular bonsai_custody slh_dsa_sha2_128s slh_dsa_sha2_128f fndsa512 mldsa44 mldsa44_vg faest_em_128s; do
   ./target/release/bench-sigs --contender "$c" --when-quiet
 done
 ```
+
+### Appendix: Source Provenance (URLs, commits & BLAKE3 `git archive | b3sum` hashes)
+
+Full provenance table (all 10 contenders + supporting artifacts) lives in [`devonjonte/bench-sigs/results/2026-12-04-opt-bonsai-cortexm/PROVENANCE.json`](https://github.com/devonjonte/bench-sigs/blob/main/results/2026-12-04-opt-bonsai-cortexm/PROVENANCE.json) and the Appendix of [`bench-sigs-report.pdf`](https://devonjonte.github.io/bench-sigs/bench-sigs-report.pdf):
+- `BLINCS-128-0x58`: `devonjonte/signet` (`blincs-pid58`) @ `982d657311fdea47a0cd66d46df1190901cbbe8d` (`b3_tar = 4b8c13e9175b3114e8dbd0f1a43a4d87213578567daf88ccce1da95632c44181`)
+- `blake3-servil-core`: crates.io `0.15.0` (`17c33b53`) + optional pure-Rust `opt/hc16-verify-dispatch-and-1block` (`5fd97bca50d1de53824ae62e1ea7034d5b43d44a`, `b3_tar = 8bf3ce3dfe6e017fc522ef7c1fe8a1ed9b4f18df69f0876054f1b8e2ab9451c6`)
+- `valargroup/bonsai`: PR #14/#15 @ `db950b52933c726dc52ad6c4ae324eba922e8c7d` (`b3_tar = 94b4d0075f7757a353bd46c43ce3d9aead3b65dbb76b1b3ab55fc3ba9facc52a`)
