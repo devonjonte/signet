@@ -185,8 +185,7 @@ impl U128 {
 
 /// Compute `T[35, 0..=169]` in-place inside a 2,720-byte stack array (0 B ROM table) and verify
 /// the normative bijection invariant `T[36, 169] = sum_{d=0..15} T[35, 169 - d] >= 2^128`.
-fn build_hc16_row35() -> [U128; HC16_S_LEN] {
-    let mut row = [U128::ZERO; HC16_S_LEN];
+fn fill_hc16_row35(row: &mut [U128; HC16_S_LEN]) {
     row[0] = U128::ONE;
     for m in 1..WOTS_LEN {
         let s_hi = (m * usize::from(WOTS_STEPS)).min(WOTS_SIGMA);
@@ -214,12 +213,14 @@ fn build_hc16_row35() -> [U128; HC16_S_LEN] {
         overflow_hi += u32::from(carry);
     }
     assert!(overflow_hi > 0, "HC16 invariant T[36, 169] >= 2^128 violated");
-    row
 }
 
-/// Hypercube constant-sum unranking via 1-row inverse-recurrence peel (`BLINCS_SPEC.pdf` §3.2).
-fn encode_wots_peel(y: &[u8; N], row35: &[U128; HC16_S_LEN]) -> [u8; WOTS_LEN] {
-    let mut row = *row35;
+/// Hypercube constant-sum unranking via 1-row inverse-recurrence peel (`BLINCS_SPEC.pdf` §3.2)
+/// using a single 2,720-byte stack row (filled in-place, zero return-value copy).
+#[inline(never)]
+fn encode_wots_peel(y: &[u8; N]) -> [u8; WOTS_LEN] {
+    let mut row = [U128::ZERO; HC16_S_LEN];
+    fill_hc16_row35(&mut row);
     let mut r = U128::from_le_bytes(y);
     let mut s_rem = WOTS_SIGMA;
     let mut v = [0u8; WOTS_LEN];
@@ -455,12 +456,17 @@ impl SignetId {
         keyed(&self.0, &buf)
     }
 
-    /// Verify a 5,760-byte imprint against `ctx` and an in-memory `message` slice (zero allocation).
+    /// Verify a 6,720-byte imprint against `ctx` and an in-memory `message` slice (zero allocation).
     #[must_use = "imprint verification result must be checked"]
     pub fn verify(&self, ctx: Context<'_>, message: &[u8], imprint: ImprintRef<'_>) -> Result<(), InvalidImprint> {
-        let mut v = self.verifier(ctx, imprint);
-        v.update(message).map_err(|_| InvalidImprint)?;
-        v.finalize().map_err(|_| InvalidImprint)
+        let mu = self.hash_message_once(imprint.salt(), ctx, message);
+        self.verify_with_mu(&mu, imprint)
+    }
+
+    #[inline(never)]
+    fn hash_message_once(&self, salt: &[u8; SALT_LEN], ctx: Context<'_>, message: &[u8]) -> [u8; 32] {
+        let k_1 = self.derive_k1(salt, ctx);
+        keyed(&k_1, message)
     }
 
     /// Begin incremental, single-pass streaming verification of `imprint` under `ctx` (zero allocation).
@@ -469,6 +475,7 @@ impl SignetId {
         Verifier { id: *self, imprint, hasher: blake3::Hasher::new_keyed(&k_1), total_bytes: 0, overflowed: false }
     }
 
+    #[inline(never)]
     fn verify_with_mu(&self, mu: &[u8; 32], imprint: ImprintRef<'_>) -> Result<(), InvalidImprint> {
         let p = self.public_key();
         let root = self.root();
@@ -483,13 +490,13 @@ impl SignetId {
         subset_in[28..60].copy_from_slice(mu);
         let x = keyed(&self.0, &subset_in);
 
-        let row35 = build_hc16_row35();
         let mut node = fors_verify(&p, j, k_j, &x, imprint.fors());
         for layer in 0..HT_LAYERS {
             let h_l = if layer == HT_LAYERS - 1 { HT_TOP_HEIGHT } else { HT_LOW_HEIGHT };
             let shift = layer * HT_LOW_HEIGHT;
             let global_idx = j >> shift;
-            node = verify_layer(&p, u8::try_from(layer).unwrap(), h_l, global_idx, &node, imprint.layer(layer), &row35);
+            let digits = encode_wots_peel(&node);
+            node = verify_layer(&p, u8::try_from(layer).unwrap(), h_l, global_idx, &digits, imprint.layer(layer));
         }
 
         if constant_time_eq::constant_time_eq_16(&node, &root) { Ok(()) } else { Err(InvalidImprint) }
@@ -563,6 +570,7 @@ impl Verifier<'_> {
     }
 }
 
+#[inline(never)]
 fn fors_verify(p: &[u8; 32], j: u64, k_j: &[u8; N], x: &[u8; 32], fors_sig: &[u8; FORS_SECTION_LEN]) -> [u8; N] {
     let indices = extract_fors_indices(x);
     let mut commit = [[0u8; N]; 1 + FORS_K];
@@ -608,8 +616,8 @@ fn fors_verify(p: &[u8; 32], j: u64, k_j: &[u8; N], x: &[u8; 32], fors_sig: &[u8
     commit[0]
 }
 
-fn verify_layer(p: &[u8; 32], layer: u8, h_l: usize, global_idx: u64, val: &[u8; N], layer_sig: &[u8], row35: &[U128; HC16_S_LEN]) -> [u8; N] {
-    let digits = encode_wots_peel(val, row35);
+#[inline(never)]
+fn verify_layer(p: &[u8; 32], layer: u8, h_l: usize, global_idx: u64, digits: &[u8; WOTS_LEN], layer_sig: &[u8]) -> [u8; N] {
     let mut b32 = [0u8; 32];
     let mut nodes = [[0u8; N]; WOTS_LEN];
 
@@ -673,7 +681,8 @@ mod tests {
 
     #[test]
     fn hc16_peel_matches_spec_section_6_3_vectors_and_bounds() {
-        let row35 = build_hc16_row35();
+        let mut row35 = [U128::ZERO; HC16_S_LEN];
+        fill_hc16_row35(&mut row35);
         // Exact Row-35 tail entry T[35, 169] (`BLINCS_SPEC.pdf` §6.3)
         let mut t35_169 = [0u8; N];
         for (i, &word) in row35[WOTS_SIGMA].0.iter().enumerate() {
@@ -682,26 +691,26 @@ mod tests {
         assert_eq!(t35_169, [0x34, 0xd8, 0x71, 0xd3, 0x75, 0x55, 0xe2, 0x93, 0x20, 0xb2, 0x9c, 0x34, 0x68, 0xaf, 0x8a, 0x26]);
 
         // Vector 1: y = 00..00 -> [0]*24 + [4] + [15]*11
-        let v_zero = encode_wots_peel(&[0x00u8; N], &row35);
+        let v_zero = encode_wots_peel(&[0x00u8; N]);
         let mut want_zero = [0u8; WOTS_LEN];
         want_zero[24] = 4;
         want_zero[25..].fill(15);
         assert_eq!(v_zero, want_zero);
 
         // Vector 2: y = ff..ff (2^128 - 1, exercises upper boundary of T[36, 169] >= 2^128)
-        let v_ff = encode_wots_peel(&[0xffu8; N], &row35);
+        let v_ff = encode_wots_peel(&[0xffu8; N]);
         assert_eq!(v_ff, [14, 1, 7, 5, 2, 4, 1, 1, 1, 2, 1, 13, 8, 3, 8, 8, 1, 5, 6, 7, 1, 13, 3, 11, 0, 6, 1, 0, 1, 12, 8, 0, 10, 0, 0, 5]);
 
         // Vector 3: non-palindromic A = 00 01 .. 0f
         let y_a: [u8; N] = core::array::from_fn(|i| u8::try_from(i).unwrap());
-        let v_a = encode_wots_peel(&y_a, &row35);
+        let v_a = encode_wots_peel(&y_a);
         assert_eq!(v_a, [0, 3, 1, 2, 10, 14, 2, 10, 4, 1, 13, 7, 10, 1, 1, 0, 0, 4, 3, 7, 4, 11, 1, 4, 2, 6, 2, 3, 4, 1, 4, 13, 1, 12, 0, 8]);
 
         // Sum == 169 and digits in 0..=15 across 256 deterministic digests.
         for idx in 0u32..256 {
             let h = blake3::hash(&idx.to_le_bytes());
             let y: [u8; N] = h.as_bytes()[..N].try_into().unwrap();
-            let digits = encode_wots_peel(&y, &row35);
+            let digits = encode_wots_peel(&y);
             let sum: usize = digits.iter().map(|&d| usize::from(d)).sum();
             assert_eq!(sum, WOTS_SIGMA);
             for &d in &digits {
