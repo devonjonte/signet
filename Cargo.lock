@@ -123,8 +123,8 @@ dependencies = [
 [metadata]
 "hashset arrayvec 0.7.8 (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-ubkyi7e6lymsmdpxi4yoof5e3ca3bt777zkj5sdrq5tm6yxo7v5a.sha256-2p5wpjxarlhsj7pmzowcznvmimcyew6r6elumlqon4xrsm2fvvla"
 "hashset blake3 1.8.7 (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-enmc3jk6qwyntfeioc75wa5pqjnxkj7j4lt6ojzuiqeol5ddjoea.sha256-nwpekt6bd53jo7oiaoetv73datwthvvcn35oq2lfoo7kos5ke6xa"
-"hashset blake3-servil-core 0.14.0+e639307ba389f1531b964764405094269eee6373 (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-udvki3o4o5g3ghgidrwb77efig764aovirfxko6bezztvog7xuqq.sha256-aucmr4mopsnp5bwhpgdaq7r4su757q5fv3twvpicbdw7nkz7qy5q"
-"hashset blake3-servil-version 0.14.0+e639307ba389f1531b964764405094269eee6373 (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-35w25ix2znu3fi6nvtqlbojgwwkkz4yc3cycjmc6elnptkl3hpfq.sha256-oiugwqadq4d4bu2ebbmboilrx7fdr36jwjbs2eh2iajt6iluo5gq"
+"hashset blake3-servil-core 0.15.0+17c33b53947bc29db51a058ec5f9ff304021626b (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-zuexzub35dcnymolhfvwnbpmcldfggqlcm6stxxm5wwtnnzikmxa.sha256-i2wefg2ugr4aioinr66cdeix4wmncrs5n7ivqrkf4rkkfreagvfq"
+"hashset blake3-servil-version 0.15.0+17c33b53947bc29db51a058ec5f9ff304021626b (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-jip52fvgwavqe72xost7qcwh4nlglnlhxkzrrrbrecghhh5sbvoq.sha256-jrpjrrdttjmwa2le55xyx6wvnt5kcmepi65omt5salqmtjin2lnq"
 "hashset cc 1.11.3 (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-g326lo5rdbpo4k27nl2cc6nakouha46bcj5uuyzi23pg7dwi4u3a.sha256-alyoai5nwnudixhazjwn7qhsjidfkrdi2dufapquuccb3z437juq"
 "hashset cfg-if 1.0.5 (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-saxcuq22o3gkmnnpte46pfpfi6z3iyguzogg367koehspl7tmumq.sha256-jz3eqf23iwu2jbjw2z3pndmrqjygteicvkg2wvew34djateriyaa"
 "hashset constant_time_eq 0.4.2 (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-axu47zqzuoebrbvp7w7buskgkawg4ms3ahtqku5jkssp4q4r3bqq.sha256-hvjo75u42xtep37csyjjcyefhjbhswmsbf7iv44yadqqmdfo5knq"
