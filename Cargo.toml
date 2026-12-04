@@ -43,7 +43,7 @@ include = [
 ]
 
 [dependencies]
-blake3-servil-core = "=0.14.0"
+blake3-servil-core = { git = "https://github.com/servil-software-factory/BLAKE3", rev = "bc7fa8f8e7a9d8476821a68ad45804d1e05c76d1" }
 constant_time_eq = { version = "=0.4.2", default-features = false }
 getrandom = "=0.4.3"
 

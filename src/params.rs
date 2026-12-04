@@ -1,4 +1,4 @@
-use crate::engine::{Dispatch, HashEngine};
+use crate::engine::{Dispatch, HashEngine, tree_hasher};
 use blake3_servil_core::{Mode, convenience, initialize};
 
 /// Permanent suite identifier for this BLINCS-144 parameter set (`BLINCS144_SPEC.pdf`, `PID = 0x57`, `2^40` budget).
@@ -92,6 +92,7 @@ pub(crate) fn keyed(key: &[u8; 32], data: &[u8]) -> [u8; 32] {
     *convenience::hash_with(Mode::Keyed(key), data).as_bytes()
 }
 
+#[cfg(test)]
 #[inline]
 pub(crate) fn keyed_xof_40(key: &[u8; 32], data: &[u8]) -> [u8; PRF_PAIR_LEN] {
     let mut out = [0u8; PRF_PAIR_LEN];
@@ -129,6 +130,19 @@ pub(crate) enum DomainTag {
     Node = 0x09,
     HCommitNode = 0x0A,
     KdfVk = 0x0B,
+}
+
+/// Structured 12-byte domain prefix `D(tag, a, b, index) = PID || tag || a || b || le64(index)`
+/// for auto-incrementing Merkle pair-fold batches (`hash_pairs_20_trunc20`).
+#[inline]
+pub(crate) fn domain_prefix12(tag: DomainTag, a: u8, b: u8, index: u64) -> [u8; 12] {
+    let mut out = [0u8; 12];
+    out[0] = PID;
+    out[1] = tag as u8;
+    out[2] = a;
+    out[3] = b;
+    out[4..12].copy_from_slice(&index.to_le_bytes());
+    out
 }
 
 /// Structured 16-byte header `D(tag, a, b, index) || le32(word) = PID || tag || a || b || le64(index) || le32(word)`.
@@ -307,41 +321,43 @@ impl SecretKey {
     }
 
     /// Derive all `2,048` FORS secret pairs (`4,096` 20-byte leaf secrets) for FORS tree `tree_r`
-    /// (`0..17`) at `j` via `01 PRF_PAIR` (16 B -> 40 B XOF, 1 compression per pair).
-    pub(crate) fn derive_fors_tree_secret_pairs(&self, j: BottomAddr, tree_r: usize, out: &mut [[u8; PRF_PAIR_LEN]]) {
+    /// (`0..17`) at `j` via SIMD-batched `01 PRF_PAIR` (`hash_many_xof40`, 16 B -> 40 B XOF).
+    pub(crate) fn derive_fors_tree_secret_pairs(&self, j: BottomAddr, tree_r: usize, hdrs: &mut [[u8; 16]], out: &mut [[u8; PRF_PAIR_LEN]]) {
         assert!(tree_r < FORS_K);
         assert_eq!(out.len(), FORS_T / 2);
+        assert_eq!(hdrs.len(), FORS_T / 2);
         let start_pair = u32::try_from(tree_r * (FORS_T / 2)).unwrap();
         let j_u64 = j.as_u64();
-        for (offset, slot) in out.iter_mut().enumerate() {
+        for (offset, dst) in hdrs.iter_mut().enumerate() {
             let pair = start_pair + u32::try_from(offset).unwrap();
-            let hdr = domain_header(DomainTag::PrfPair, FORS_LAYER_BYTE, PRF_ROLE_FORS, j_u64, pair);
-            *slot = keyed_xof_40(&self.0, &hdr);
+            *dst = domain_header(DomainTag::PrfPair, FORS_LAYER_BYTE, PRF_ROLE_FORS, j_u64, pair);
         }
+        tree_hasher(&self.0, Dispatch::Bulk).hash_many_xof40(&*hdrs, out);
     }
 
-    /// Derive all `17` Winternitz secret pairs (`34` 20-byte chain starts) for one leaf via `01 PRF_PAIR`.
+    /// Derive all `17` Winternitz secret pairs (`34` 20-byte chain starts) for one leaf via on-core
+    /// SIMD `01 PRF_PAIR` (`hash_many_xof40`).
     pub(crate) fn derive_wots_secret_pairs_one(&self, layer: Layer, global_idx: u64, out: &mut [[u8; PRF_PAIR_LEN]; WOTS_PAIRS]) {
         let layer_u8 = layer.as_u8();
-        for (pair, slot) in out.iter_mut().enumerate() {
-            let hdr = domain_header(DomainTag::PrfPair, layer_u8, PRF_ROLE_WOTS, global_idx, u32::try_from(pair).unwrap());
-            *slot = keyed_xof_40(&self.0, &hdr);
-        }
+        let hdrs: [[u8; 16]; WOTS_PAIRS] =
+            core::array::from_fn(|pair| domain_header(DomainTag::PrfPair, layer_u8, PRF_ROLE_WOTS, global_idx, u32::try_from(pair).unwrap()));
+        tree_hasher(&self.0, Dispatch::OnCore).hash_many_xof40(&hdrs[..], out);
     }
 
-    /// Derive `leaves.len() * 17` Winternitz secret pairs (`40` B each) via `01 PRF_PAIR`.
-    pub(crate) fn derive_wots_secret_pairs_many(&self, leaves: &[(Layer, u64)], out: &mut [[u8; PRF_PAIR_LEN]]) {
+    /// Derive `leaves.len() * 17` Winternitz secret pairs (`40` B each) via bulk SIMD `01 PRF_PAIR`
+    /// (`hash_many_xof40`).
+    pub(crate) fn derive_wots_secret_pairs_many(&self, leaves: &[(Layer, u64)], hdrs: &mut [[u8; 16]], out: &mut [[u8; PRF_PAIR_LEN]]) {
         let total = leaves.len() * WOTS_PAIRS;
-        assert!(out.len() >= total);
+        assert!(hdrs.len() >= total && out.len() >= total);
         let mut slot = 0usize;
         for &(layer, global_idx) in leaves {
             let layer_u8 = layer.as_u8();
             for pair in 0..WOTS_PAIRS {
-                let hdr = domain_header(DomainTag::PrfPair, layer_u8, PRF_ROLE_WOTS, global_idx, u32::try_from(pair).unwrap());
-                out[slot] = keyed_xof_40(&self.0, &hdr);
+                hdrs[slot] = domain_header(DomainTag::PrfPair, layer_u8, PRF_ROLE_WOTS, global_idx, u32::try_from(pair).unwrap());
                 slot += 1;
             }
         }
+        tree_hasher(&self.0, Dispatch::Bulk).hash_many_xof40(&hdrs[..total], &mut out[..total]);
     }
 
     /// Derive the 20-byte FORS subset key `K_J` at bottom address `j` via `02 PRF_KEY`.

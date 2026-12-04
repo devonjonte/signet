@@ -6,12 +6,11 @@ use crate::engine::Dispatch;
 use crate::params::{
     BottomAddr, CTX_CTX32, CTX_GENERATE_SIGNET, CTX32_LEN, DomainTag, FORS_A, FORS_K, FORS_LAYER_BYTE, FORS_RECORD_LEN, FORS_T, HT_LAYERS, HT_LOW_HEIGHT,
     HT_TOP_HEIGHT, HYPER_BITS, IMPRINT_LEN, Layer, MAX_CONTEXT_LEN, N, PID, PRF_ROLE_FORS, PRF_ROLE_WOTS, PublicKey, SALT_LEN, SEED_LEN, SIGNET_ID_LEN,
-    SUITE_NAME, SecretKey, WIRE_FORS_OFF, WIRE_HT_OFF, WIRE_HT_TOP_OFF, WIRE_KJ_OFF, WOTS_LEN, WOTS_LEN1, WOTS_STEPS, derive_key, domain_header, ensure_init,
-    h_subset_input, kdf_msg_input, kdf_salt_input, kdf_vk_input, keyed, keyed_xof_40, write_36, write_56,
+    SUITE_NAME, SecretKey, WIRE_FORS_OFF, WIRE_HT_OFF, WIRE_HT_TOP_OFF, WIRE_KJ_OFF, WOTS_LEN, WOTS_LEN1, WOTS_STEPS, derive_key, domain_header,
+    domain_prefix12, ensure_init, h_subset_input, kdf_msg_input, kdf_salt_input, kdf_vk_input, keyed, keyed_xof_40, write_36, write_56,
 };
 use crate::randomness::{SEED_FILE_LEN, expand_pool, mix_pool, read_exact_seed, read_monotonic_clock, read_os_randomness};
 use crate::{Context, ContextTooLong, Imprint, InvalidImprint, Randomness, Signet, SignetId, VerifyError, compute_k1, compute_subset_digest, generate_seed};
-use blake3_servil_core::throughput::Block;
 use std::error::Error;
 use std::fs;
 use std::io::{self, Cursor, ErrorKind, Read, Write};
@@ -1029,48 +1028,51 @@ fn hash_engine_primitives_match_reference_and_boundaries() {
         assert_eq!(bulk.hash_short(&data), want);
     }
 
-    // 2. hash_many_with_n (36 B and 56 B) match scalar keyed hash across counts 0, 1, 2, 11, 17, 34.
+    // 2. hash_many_56, hash_pairs_20, and 1-step hash_chains_fixed match scalar keyed hash across counts 0, 1, 2, 11, 17, 34.
     let mut raw36 = [[0u8; 36]; WOTS_LEN];
     let mut raw56 = [[0u8; 56]; WOTS_LEN];
+    let mut pair_children = [[0u8; N]; WOTS_LEN * 2];
+    let pair_prefix = domain_prefix12(DomainTag::Node, 0xFF, 2, 0x1122_3344);
     for i in 0..WOTS_LEN {
         let hdr = domain_header(DomainTag::ForsLeaf, 0, 0, u64::try_from(i).unwrap(), u32::try_from(i).unwrap());
         let left: [u8; N] = core::array::from_fn(|j| u8::try_from((i * 31 + j * 17 + 1) & 0xff).unwrap());
         let right: [u8; N] = core::array::from_fn(|j| u8::try_from((i * 41 + j * 13 + 3) & 0xff).unwrap());
         write_36(&mut raw36[i], hdr, &left);
         write_56(&mut raw56[i], hdr, &left, &right);
+        pair_children[2 * i] = left;
+        pair_children[2 * i + 1] = right;
     }
-    let mut blocks = [Block([0xFFu8; 64]); WOTS_LEN];
-    let mut scratch = [[0u8; 32]; WOTS_LEN];
     for count in [0usize, 1, 2, 11, FORS_K, WOTS_LEN] {
         let mut out36_b = vec![[0u8; N]; count];
         let mut out36_c = vec![[0u8; N]; count];
         let mut out56_b = vec![[0u8; N]; count];
         let mut out56_c = vec![[0u8; N]; count];
-        for blk in &mut blocks[..count] {
-            blk.0.fill(0xFF);
-        }
-        bulk.hash_many_with_n(&mut blocks[..count], 36, &mut scratch, &mut out36_b, |i, dst| dst.copy_from_slice(&raw36[i]));
-        for blk in &mut blocks[..count] {
-            blk.0.fill(0xFF);
-        }
-        core.hash_many_with_n(&mut blocks[..count], 36, &mut scratch, &mut out36_c, |i, dst| dst.copy_from_slice(&raw36[i]));
-        for blk in &mut blocks[..count] {
-            blk.0.fill(0xFF);
-        }
-        bulk.hash_many_with_n(&mut blocks[..count], 56, &mut scratch, &mut out56_b, |i, dst| dst.copy_from_slice(&raw56[i]));
-        for blk in &mut blocks[..count] {
-            blk.0.fill(0xFF);
-        }
-        core.hash_many_with_n(&mut blocks[..count], 56, &mut scratch, &mut out56_c, |i, dst| dst.copy_from_slice(&raw56[i]));
+        let mut pairs_b = vec![[0u8; N]; count];
+        let mut pairs_c = vec![[0u8; N]; count];
+        bulk.hash_fors_leaves(&raw36[..count], &mut out36_b);
+        core.hash_fors_leaves(&raw36[..count], &mut out36_c);
+        bulk.hash_many_56(&raw56[..count], &mut out56_b);
+        core.hash_many_56(&raw56[..count], &mut out56_c);
+        bulk.hash_pairs_20(&pair_prefix, 13, &pair_children[..count * 2], &mut pairs_b);
+        core.hash_pairs_20(&pair_prefix, 13, &pair_children[..count * 2], &mut pairs_c);
         for i in 0..count {
             assert_eq!(out36_b[i], keyed(&p_key, &raw36[i])[..N]);
             assert_eq!(out36_c[i], keyed(&p_key, &raw36[i])[..N]);
             assert_eq!(out56_b[i], keyed(&p_key, &raw56[i])[..N]);
             assert_eq!(out56_c[i], keyed(&p_key, &raw56[i])[..N]);
+            let mut p56 = [0u8; 56];
+            write_56(
+                &mut p56,
+                domain_header(DomainTag::Node, 0xFF, 2, 0x1122_3344, 13 + u32::try_from(i).unwrap()),
+                &pair_children[2 * i],
+                &pair_children[2 * i + 1],
+            );
+            assert_eq!(pairs_b[i], keyed(&p_key, &p56)[..N]);
+            assert_eq!(pairs_c[i], keyed(&p_key, &p56)[..N]);
         }
     }
 
-    // 3. advance_chains_fixed and advance_chains_varlen match scalar chain stepping.
+    // 3. hash_chains_fixed and hash_chains_varlen match scalar chain stepping.
     let scalar_chain = |hdr: [u8; 16], val: [u8; N], steps: u32| -> [u8; N] {
         let mut cur = [0u8; 36];
         cur[..16].copy_from_slice(&hdr);
@@ -1086,31 +1088,68 @@ fn hash_engine_primitives_match_reference_and_boundaries() {
     };
 
     let mut hdrs = [[0u8; 16]; WOTS_LEN];
-    let mut prefixes = [[0u8; 12]; WOTS_LEN];
     let mut vals = [[0u8; N]; WOTS_LEN];
+    let mut fixed_in = [[0u8; 36]; WOTS_LEN];
     for i in 0..WOTS_LEN {
         hdrs[i] = domain_header(DomainTag::ChainStep, 0, u8::try_from(i).unwrap(), 7, 0);
-        prefixes[i] = hdrs[i][..12].try_into().unwrap();
         vals[i] = core::array::from_fn(|k| u8::try_from((i * 19 + k * 23 + 7) & 0xff).unwrap());
+        write_36(&mut fixed_in[i], hdrs[i], &vals[i]);
     }
-    let mut fixed_out = vals;
-    bulk.advance_chains_fixed(&prefixes, &mut fixed_out, 5, &mut blocks, &mut scratch);
+    let mut fixed_out = [[0u8; N]; WOTS_LEN];
+    bulk.hash_chains_fixed(&fixed_in, 5, &mut fixed_out);
     for i in 0..WOTS_LEN {
         assert_eq!(fixed_out[i], scalar_chain(hdrs[i], vals[i], 5));
     }
+    let mut single_fixed = [[0u8; N]; 1];
+    core.hash_chains_fixed(&fixed_in[..1], 5, &mut single_fixed);
+    assert_eq!(single_fixed[0], scalar_chain(hdrs[0], vals[0], 5));
 
-    let var_steps: [u32; WOTS_LEN] = core::array::from_fn(|i| u32::try_from((i * 7) % 13).unwrap());
+    let mut var_steps: [u32; WOTS_LEN] = core::array::from_fn(|i| u32::try_from((i * 7) % 13).unwrap());
+    var_steps[17] = 15; // Unique strict maximum -> exercises single-surviving-lane tail.
     assert_eq!(var_steps[0], 0);
     let mut var_hdrs = hdrs;
-    for (i, slot) in var_hdrs.iter_mut().enumerate() {
+    let mut var_in = [[0u8; 36]; WOTS_LEN];
+    for i in 0..WOTS_LEN {
         let start = u32::try_from(i % 9).unwrap();
-        slot[12..16].copy_from_slice(&start.to_le_bytes());
+        var_hdrs[i][12..16].copy_from_slice(&start.to_le_bytes());
+        write_36(&mut var_in[i], var_hdrs[i], &vals[i]);
     }
     let mut var_out = [[0u8; N]; WOTS_LEN];
-    core.advance_chains_varlen::<WOTS_LEN>(&var_hdrs, &vals, &var_steps, &mut var_out);
+    core.hash_chains_varlen(&var_in, &var_steps, &mut var_out);
     assert_eq!(var_out[0], vals[0]);
     for i in 0..WOTS_LEN {
         assert_eq!(var_out[i], scalar_chain(var_hdrs[i], vals[i], var_steps[i]));
+    }
+    let mut empty_out: [[u8; N]; 0] = [];
+    core.hash_chains_varlen(&[], &[], &mut empty_out);
+
+    // 4. SecretKey SIMD PRF_PAIR (hash_many_xof40) matches scalar keyed_xof_40 for OnCore and Bulk.
+    let s_raw: [u8; 32] = core::array::from_fn(|i| u8::try_from((i * 43 + 11) & 0xff).unwrap());
+    let sk_raw = SecretKey::from_raw(s_raw);
+    let mut one_pairs = [[0u8; 40]; 17];
+    sk_raw.derive_wots_secret_pairs_one(Layer::TOP, 99, &mut one_pairs);
+    for (p, got) in one_pairs.iter().enumerate() {
+        let hdr = domain_header(DomainTag::PrfPair, Layer::TOP.as_u8(), PRF_ROLE_WOTS, 99, u32::try_from(p).unwrap());
+        assert_eq!(*got, keyed_xof_40(&s_raw, &hdr));
+    }
+    let leaves = [(Layer::ALL[0], 11u64), (Layer::ALL[2], 77u64), (Layer::TOP, 1234u64)];
+    let mut many_hdrs = vec![[0u8; 16]; leaves.len() * 17];
+    let mut many_pairs = vec![[0u8; 40]; leaves.len() * 17];
+    sk_raw.derive_wots_secret_pairs_many(&leaves, &mut many_hdrs, &mut many_pairs);
+    for (li, &(layer, gidx)) in leaves.iter().enumerate() {
+        for p in 0..17 {
+            let hdr = domain_header(DomainTag::PrfPair, layer.as_u8(), PRF_ROLE_WOTS, gidx, u32::try_from(p).unwrap());
+            assert_eq!(many_pairs[li * 17 + p], keyed_xof_40(&s_raw, &hdr));
+        }
+    }
+    let mut fors_hdrs = vec![[0u8; 16]; FORS_T / 2];
+    let mut fors_pairs = vec![[0u8; 40]; FORS_T / 2];
+    let j_test = BottomAddr::from_word(0x123_4567);
+    sk_raw.derive_fors_tree_secret_pairs(j_test, 3, &mut fors_hdrs, &mut fors_pairs);
+    for idx in [0usize, 1, 15, 16, 17, 31, 32, 1023, 2047] {
+        let pair = u32::try_from(3 * (FORS_T / 2) + idx).unwrap();
+        let hdr = domain_header(DomainTag::PrfPair, FORS_LAYER_BYTE, PRF_ROLE_FORS, j_test.as_u64(), pair);
+        assert_eq!(fors_pairs[idx], keyed_xof_40(&s_raw, &hdr));
     }
     let _ = FORS_A;
 }
