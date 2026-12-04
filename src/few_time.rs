@@ -118,18 +118,21 @@ pub(crate) fn fors_sign(secret: &SecretKey, public: &PublicKey, j: BottomAddr, k
             fors_out[sib_off..sib_off + N].copy_from_slice(&frontier[base + ((usize::from(x_r) >> h) ^ 1)]);
         }
         let total = FORS_K * parents;
-        for (slot, dst) in msgs56[..total].iter_mut().enumerate() {
-            let r = slot / parents;
-            let u = slot % parents;
+        let mut slot = 0usize;
+        for r in 0..FORS_K {
             let base = r * width;
             let base_u = (r * FORS_T) >> (h + 1);
-            write_56(
-                dst,
-                domain_header(DomainTag::Node, FORS_LAYER_BYTE, h_u8, j_u64, u32::try_from(base_u + u).unwrap()),
-                &frontier[base + 2 * u],
-                &frontier[base + 2 * u + 1],
-            );
+            for u in 0..parents {
+                write_56(
+                    &mut msgs56[slot],
+                    domain_header(DomainTag::Node, FORS_LAYER_BYTE, h_u8, j_u64, u32::try_from(base_u + u).unwrap()),
+                    &frontier[base + 2 * u],
+                    &frontier[base + 2 * u + 1],
+                );
+                slot += 1;
+            }
         }
+        assert_eq!(slot, total);
         let eng = if total >= BULK_BATCH_MIN { &bulk } else { &core };
         eng.hash_many_56(&msgs56[..total], &mut next[..total]);
         frontier[..total].copy_from_slice(&next[..total]);

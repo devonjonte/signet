@@ -34,18 +34,21 @@ fn fold_wots_otk_bulk(engine: &HashEngine, leaves: &[(Layer, u64)], endpoints: &
 
     // h = 0: 34 -> 17 (17 calls/leaf, even) -> lands in `sc.buf_a[..n_leaves * 17]`.
     let count0 = n_leaves * WOTS_PAIRS;
-    for (slot, dst) in sc.msgs56[..count0].iter_mut().enumerate() {
-        let idx = slot / WOTS_PAIRS;
-        let u = slot % WOTS_PAIRS;
-        let (layer, global_idx) = leaves[idx];
+    let mut slot = 0usize;
+    for (idx, &(layer, global_idx)) in leaves.iter().enumerate() {
+        let l_u8 = layer.as_u8();
         let src = idx * WOTS_LEN;
-        write_56(
-            dst,
-            domain_header(DomainTag::WotsOtkNode, layer.as_u8(), 0, global_idx, u32::try_from(u).unwrap()),
-            &endpoints[src + 2 * u],
-            &endpoints[src + 2 * u + 1],
-        );
+        for u in 0..WOTS_PAIRS {
+            write_56(
+                &mut sc.msgs56[slot],
+                domain_header(DomainTag::WotsOtkNode, l_u8, 0, global_idx, u32::try_from(u).unwrap()),
+                &endpoints[src + 2 * u],
+                &endpoints[src + 2 * u + 1],
+            );
+            slot += 1;
+        }
     }
+    assert_eq!(slot, count0);
     engine.hash_many_56(&sc.msgs56[..count0], &mut sc.buf_a[..count0]);
 
     // h = 1..=5: 17 -> 9 -> 5 -> 3 -> 2 -> 1 (promoting trailing odd node unchanged at h = 1..=4).
@@ -69,18 +72,21 @@ fn fold_wots_otk_bulk(engine: &HashEngine, leaves: &[(Layer, u64)], endpoints: &
             }
             engine.hash_many_56(&sc.msgs56[..total_hashes], out);
         } else {
-            for (slot, dst) in sc.msgs56[..total_hashes].iter_mut().enumerate() {
-                let idx = slot / parents;
-                let u = slot % parents;
-                let (layer, global_idx) = leaves[idx];
+            let mut slot = 0usize;
+            for (idx, &(layer, global_idx)) in leaves.iter().enumerate() {
+                let l_u8 = layer.as_u8();
                 let src = idx * width;
-                write_56(
-                    dst,
-                    domain_header(DomainTag::WotsOtkNode, layer.as_u8(), h, global_idx, u32::try_from(u).unwrap()),
-                    &cur_buf[src + 2 * u],
-                    &cur_buf[src + 2 * u + 1],
-                );
+                for u in 0..parents {
+                    write_56(
+                        &mut sc.msgs56[slot],
+                        domain_header(DomainTag::WotsOtkNode, l_u8, h, global_idx, u32::try_from(u).unwrap()),
+                        &cur_buf[src + 2 * u],
+                        &cur_buf[src + 2 * u + 1],
+                    );
+                    slot += 1;
+                }
             }
+            assert_eq!(slot, total_hashes);
             engine.hash_many_56(&sc.msgs56[..total_hashes], &mut sc.hashed[..total_hashes]);
             for idx in 0..n_leaves {
                 let h_src = idx * parents;
@@ -294,19 +300,23 @@ pub(crate) fn sign_superwave(
             sig[sib_off..sib_off + N].copy_from_slice(sib);
         }
         let total = HT_LOW_LAYERS * parents;
-        for (slot, dst) in msgs56[..total].iter_mut().enumerate() {
-            let li = slot / parents;
-            let u = slot % parents;
-            let layer = Layer::LOWER[li];
+        let mut slot = 0usize;
+        for layer in Layer::LOWER {
+            let li = layer.index();
+            let l_u8 = layer.as_u8();
             let (_, tree, _) = coords[li];
             let base = li * width;
-            write_56(
-                dst,
-                domain_header(DomainTag::Node, layer.as_u8(), h_u8, tree, u32::try_from(u).unwrap()),
-                &low_cur[base + 2 * u],
-                &low_cur[base + 2 * u + 1],
-            );
+            for u in 0..parents {
+                write_56(
+                    &mut msgs56[slot],
+                    domain_header(DomainTag::Node, l_u8, h_u8, tree, u32::try_from(u).unwrap()),
+                    &low_cur[base + 2 * u],
+                    &low_cur[base + 2 * u + 1],
+                );
+                slot += 1;
+            }
         }
+        assert_eq!(slot, total);
         let eng = if total >= BULK_BATCH_MIN { &bulk } else { &core };
         eng.hash_many_56(&msgs56[..total], &mut low_next[..total]);
         low_cur[..total].copy_from_slice(&low_next[..total]);
