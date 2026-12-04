@@ -186,6 +186,7 @@ impl U128 {
 /// Compute `T[35, 0..=169]` in-place inside a 2,720-byte stack array (0 B ROM table) and verify
 /// the normative bijection invariant `T[36, 169] = sum_{d=0..15} T[35, 169 - d] >= 2^128`.
 fn fill_hc16_row35(row: &mut [U128; HC16_S_LEN]) {
+    row.fill(U128::ZERO);
     row[0] = U128::ONE;
     for m in 1..WOTS_LEN {
         let s_hi = (m * usize::from(WOTS_STEPS)).min(WOTS_SIGMA);
@@ -371,17 +372,17 @@ impl fmt::Display for StreamVerifyError {
 
 impl Error for StreamVerifyError {}
 
-/// Zero-copy borrowed reference to a 5,760-byte `BLINCS-BLAKE3-q40-7-7-7-7-14` signature.
+/// Zero-copy borrowed reference to a 6,720-byte `BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14` signature.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ImprintRef<'a>(&'a [u8; IMPRINT_LEN]);
 
 impl<'a> ImprintRef<'a> {
-    /// Borrow a fixed-length 5,760-byte imprint array.
+    /// Borrow a fixed-length 6,720-byte imprint array.
     pub const fn from_bytes(bytes: &'a [u8; IMPRINT_LEN]) -> Self {
         Self(bytes)
     }
 
-    /// Borrow the underlying 5,760-byte imprint array.
+    /// Borrow the underlying 6,720-byte imprint array.
     pub const fn as_bytes(&self) -> &'a [u8; IMPRINT_LEN] {
         self.0
     }
