@@ -2,7 +2,7 @@
 
 ## Status
 
-> **Pre-1.0 — Experimental & Unsupported.** Signet (`signet 0.1.0`, implementing `BLINCS-BLAKE3-q40-7-7-7-7-14`, `PID = 0x56`) is under active development. Its wire format, key-derivation contexts, and APIs may change incompatibly before 1.0, there is no support commitment, and **no independent human cryptographic audit has been performed**. Do not rely on Signet / BLINCS to protect high-value assets until independent review is complete.
+> **Pre-1.0 — Experimental & Unsupported.** Signet (`signet 0.1.0`, implementing **BLINCS-128-0x58** `BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14`, `PID = 0x58`) is under active development. Its wire format, key-derivation contexts, and APIs may change incompatibly before 1.0, there is no support commitment, and **no independent human cryptographic audit has been performed**. Do not rely on Signet / BLINCS-128-0x58 to protect high-value assets until independent review is complete.
 
 ## Reporting a vulnerability
 
@@ -14,25 +14,28 @@ Full mathematical and operational details are in [`SPEC.md`](SPEC.md) and [`DESI
 
 - **Per-key signing budget:** do not imprint more than $2^{40}$ things (1,099,511,627,776) with one signet. Signet does not enforce this limit across copies of a seed or across runs.
 - **Application domain separation (`Context`):** always pass a distinct, protocol-specific `Context` (`<= 255` B label mapped via `BLAKE3_derive_key("BLINCS-ctx32-v1", ctx)`, or raw 32-byte `Context::from_ctx32`) for each message purpose so imprints from one protocol cannot verify in another under the same `SignetId`. Note that `Context::EMPTY` maps to `0^32` (`Context::from_ctx32(&[0u8; 32])`).
-- **Repeatable streaming producer (`Signet::imprint_with`):** because BLINCS hedges `R = H_SALT(K_salt; M)` over the message before computing `mu = H_MSG(K_1; M)`, `imprint_with` invokes the producer closure twice. Callers must ensure both passes emit the exact same byte stream; differing lengths panic, while differing bytes of identical length unbind the hedged salt `R` from the signed message.
+- **Repeatable streaming producer (`Signet::imprint_with`):** because BLINCS-128-0x58 hedges `R = H_SALT(K_salt; M)` over the message before computing `mu = H_MSG(K_1; M)`, `imprint_with` invokes the producer closure twice and compares both byte lengths and an independent per-pass BLAKE3 digest, panicking fail-closed if the producer emits different bytes across passes (`BLINCS_SPEC.pdf` §5.4).
 - **Signet generation & seed entropy:** use `Signet::generate(&rng)` for new signets (mixing persisted local randomness with OS `getrandom(2)`). `Signet::from_seed` expands a 32-byte master seed into `(S, pk_seed)` with no entropy test; never pass passwords or low-entropy strings.
 - **Supported platforms:** Linux (`x86_64`, `aarch64`) and macOS (`x86_64`, `aarch64`) for the host `signet` crate, plus freestanding `wasm32-unknown-unknown` (and host targets) for the standalone `#![no_std]` `signet-verify` verifier crate.
-- **State file placement & durability:** provision a dedicated private 32-byte regular file (`0600` on Unix) inside a private directory on a local filesystem whose ancestor directories are writable only by the signing user or system administrator. `Randomness::create` stages the 32-byte file, `fsync`s it, publishes atomically via no-replace `hard_link`, and `fsync`s the parent directory. `Randomness::initialize` rejects symlinks, verifies regular-file type and `mode & 0o077 == 0` on the opened descriptor, reads exact length 32 bytes without touching invalid paths, derives independent `next_seed`, `run_key`, and `keygen_key` outputs, and rotates `next_seed` atomically via a `0600` sibling temp file + POSIX `rename` with no locks.
-- **Process forks and VM snapshots:** never reuse an inherited live `Randomness` handle across `fork()` (even in a single-threaded process) or after restoring a live VM snapshot, because cloned processes would share `(run_key, count)`. Re-initialize via `Randomness::initialize` in each child (calling `exec()` first in multithreaded POSIX processes, and ensuring genuinely fresh unshared OS entropy before initializing after VM snapshot restore).
-- **Memory retention (no zeroization):** `Signet` retains its 32-byte seed, derived `S`, and `256 KiB` cached layer-4 internal Merkle nodes; signing allocates transient local FORS/HT buffers (~1.5 MiB) freed on return. Neither Signet nor `blake3-servil-core` wipes secret key memory (`S`, `K_salt`, `seed`, or transient pair buffers) on drop or return (note: this differs from `BLINCS_SPEC.pdf` §4.1's advisory note to erase `K_salt`, following Signet's crash-only, zero-`Drop` contract). Verification uses only stack buffers with zero heap allocation.
-- **Pass the original message or stream directly:** call `imprint`/`imprint_with` and `verify`/`verify_with` on the full message so the entire input is hashed under BLINCS's per-signature keyed BLAKE3 `H_MSG(K_1; M)` rather than an unsalted pre-hash.
+- **State file placement & durability:** provision a dedicated private 32-byte regular file (`0600` on Unix) inside a private directory on a local filesystem whose ancestor directories are writable only by the signing user or system administrator.
+- **Process forks and VM snapshots:** never reuse an inherited live `Randomness` handle across `fork()` or after restoring a live VM snapshot; re-initialize via `Randomness::initialize` in each child.
+- **Memory retention (no zeroization):** `Signet` retains its 32-byte seed, derived `S`, and `256 KiB` cached layer-4 internal Merkle nodes; each signing or key-generation thread also retains a reusable `~508 KiB` heap scratch buffer (`TILE_SCRATCH`, which holds transient unrevealed FORS/Winternitz secrets from the most recent signing/keygen call on that thread) until the thread exits. Neither Signet nor `blake3-servil-core` wipes secret key memory on drop or return (preserving Signet's crash-only, zero-`Drop` contract). Verification never touches `TILE_SCRATCH` and uses only stack buffers with zero heap allocation (after one-time initialization of the public `~73.4 KiB` `HC16` binomial table).
+- **Pass the original message or stream directly:** call `imprint`/`imprint_with` and `verify`/`verify_with` on the full message so the entire input is hashed under BLINCS-128-0x58's per-signature keyed BLAKE3 `H_MSG(K_1; M)`.
 
 ## Timing and secret independence
 
-In Signet's Rust code, every branch and memory index during signing and verification depends only on public inputs or values reconstructible from the message, context, and imprint (`R`, `K_J`, `mu`, `J`, `X`, FORS indices, Merkle paths, and Winternitz digits). Secret values (`seed`, `S`, `K_salt`, `run_key`, `keygen_key`, `opt_rand`, and unrevealed FORS/Winternitz secrets) are only copied or hashed by `blake3-servil-core`, whose assembly kernels are proved branch- and address-independent of keys and inputs. Hardware timing guarantees (Arm `DIT`, Intel `DOITM`, and mitigation of frequency/prefetcher channels) remain the caller's or platform's responsibility; see [`QUALITY.md`](QUALITY.md).
+In Signet's Rust code, every branch and memory index during signing and verification depends only on public inputs or values reconstructible from the message, context, and imprint (`R`, `K_J`, `mu`, `J`, `X`, FORS indices, Merkle paths, and Hypercube Winternitz digits). Secret values (`seed`, `S`, `K_salt`, `run_key`, `keygen_key`, `opt_rand`, and unrevealed FORS/Winternitz secrets) are only copied or hashed by `blake3-servil-core`, whose assembly kernels are proved branch- and address-independent of keys and inputs.
 
 ## Verifying checked-in vectors
 
 Where this repository records digests, it records both SHA-256 and BLAKE3:
 
-- `test_vectors/reference-imprint-1.bin` (`5,760` bytes, `ctx = b"BLINCS-BLAKE3-q40-7-7-7-7-14 reference vector v1"`):
-  - SHA-256: `3bcd986a8fc85c0ffdd1fb7bb24a92b167b62793259fd5dc4d8e3f3163cc00dd`
-  - BLAKE3:  `7e01d66bf339fc6bc040de247ae32619d2ec5c198c56610eaefdfe5c3461fd9a`
-- `test_vectors/edge-vectors.json` (5 boundary vectors: empty/empty-ctx `0^32`, 1 B, 1,024 B + 255 B max context, 16,385 B + high 42-bit `J`, and raw normative `ctx32`):
-  - SHA-256: `7493f783240b061243d16a52c5d062ea939104c2bc910eaebe234a68bc8a0f8f`
-  - BLAKE3:  `09da82538bf883731791589fb1aebd16070baf0c2f6273b0405917ffe4ebb1dd`
+- `test_vectors/reference-imprint-1.bin` (`6,720` bytes, `ctx = b"BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14 reference vector v1"`):
+  - SHA-256: `91f4b7dd7d5f8611e14f5b4d63a150965027756aa886ac36e9a3d541a9d1dab2`
+  - BLAKE3:  `84d4ecd43cb15c4471a03435d4f8e3627ec45f277e8272f8d8d63779c3fdb77f`
+- `test_vectors/edge-vectors.json` (5 boundary vectors):
+  - SHA-256: `8c66867c06360639e16a230bc4c88990d0496211d349cd80c359c4e4a65a76e6`
+  - BLAKE3:  `308e553a7598c1b6e37bf027b5a5785bc9f931388905774a20b7613aecd56e5e`
+- `test_vectors/blincs_0x58_kat.json` (`BLINCS_SPEC.pdf` §6.2 end-to-end Vectors A, B, C):
+  - SHA-256: `74bbe247f8b4923deb8a1785d6e9463d386891cacfad9ee82439e0ad98b3788b`
+  - BLAKE3:  `eda4057a2e17541c0b2bd0e33e363040a3cfea5e79345e9b509bdeef4b217b6f`

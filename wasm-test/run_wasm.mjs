@@ -36,9 +36,9 @@ function loadAndRun(id, sig, ctx, msg, chunkSize, rawCtx32 = 0) {
   return verify_both(ctx.length, msg.length, chunkSize, rawCtx32);
 }
 
-const id = hexBytes("8e6e67ad8b7a7cc6570a99fcb64d937d5d3ac40c3427dd19d334a658fd9165e0");
+const id = hexBytes("20a2b4bec47cac007e7e394ea590af988f8fcd8a9acb9fb0a62536098fa6253d");
 const refSig = new Uint8Array(fs.readFileSync(path.join(ROOT, "test_vectors", "reference-imprint-1.bin")));
-const refCtx = new TextEncoder().encode("BLINCS-BLAKE3-q40-7-7-7-7-14 reference vector v1");
+const refCtx = new TextEncoder().encode("BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14 reference vector v1");
 const refMsg = new TextEncoder().encode("hello, BLINCS");
 
 if (loadAndRun(id, refSig, refCtx, refMsg, 7) !== 0) {
@@ -76,8 +76,8 @@ for (const v of edge) {
   if (rc !== 0) throw new Error(`WASM edge vector ${v.name} failed with code ${rc}`);
 }
 
-// All 3 official BLINCS_SPEC.pdf (john/spec-v2-kats) end-to-end KAT vectors (`vec_a`, `vec_b`, `vec_c`).
-const specKat = JSON.parse(fs.readFileSync(path.join(ROOT, "test_vectors", "blincs_0x56_kat.json"), "utf8"));
+// All 3 official BLINCS_SPEC.pdf (PID = 0x58) end-to-end KAT vectors (`vec_a`, `vec_b`, `vec_c`).
+const specKat = JSON.parse(fs.readFileSync(path.join(ROOT, "test_vectors", "blincs_0x58_kat.json"), "utf8"));
 const katId = hexBytes(specKat.keypair.v);
 for (const [name, vec] of Object.entries(specKat.end_to_end)) {
   const sig = hexBytes(vec.sig_hex);
@@ -87,12 +87,12 @@ for (const [name, vec] of Object.entries(specKat.end_to_end)) {
     throw new Error(`WASM spec KAT ${name} failed`);
   }
   const bad = sig.slice();
-  bad[5759] ^= 1;
+  bad[6719] ^= 1;
   if (loadAndRun(katId, bad, ctx32, msg, 137, 1) !== 1) {
     throw new Error(`WASM accepted tampered spec KAT ${name}`);
   }
 }
 
 console.log(
-  `WASM freestanding signet-verify PASSED: ${(wasmBytes.length / 1024).toFixed(1)} KiB .wasm, 0 imports, 9/9 vectors + 7 negative checks verified.`
+  `WASM freestanding signet-verify (BLINCS-128-0x58) PASSED: ${(wasmBytes.length / 1024).toFixed(1)} KiB .wasm, 0 imports, 9/9 vectors + 7 negative checks verified.`
 );

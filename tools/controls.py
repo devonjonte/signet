@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Planted-fault positive controls for Signet (BLINCS-BLAKE3-q40-7-7-7-7-14, PID = 0x56).
+"""Planted-fault positive controls for Signet BLINCS-128-0x58 (BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14, PID = 0x58).
 
 Runs all mutations inside a disposable temporary copy (sharing target/ for speed),
 so the main repository checkout is never modified even if interrupted.
@@ -15,17 +15,17 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CONTROLS = [
     (
-        "Winternitz checksum digit v_22 computed in encode_wots()",
+        "HC16 Phase-1 rank subtraction updates r128 in encode_wots()",
         "src/coding.rs",
-        "    v[22] = u8::try_from(checksum & 63).unwrap();",
-        "    v[22] = 0;",
-        "coding_winternitz_and_fors_indices_are_exact",
+        "            r128 -= cnt;",
+        "            let _ = cnt;",
+        "spec_section_6_1_and_6_3_domain_and_winternitz_kats",
     ),
     (
-        "Winternitz checksum digit v_23 computed in encode_wots()",
+        "HC16 final digit v[35] receives remaining sum s_rem in encode_wots()",
         "src/coding.rs",
-        "    v[23] = u8::try_from(checksum >> 6).unwrap();",
-        "    v[23] = 0;",
+        "    v[WOTS_LEN - 1] = u8::try_from(s_rem).unwrap();",
+        "    v[WOTS_LEN - 1] = 0;",
         "coding_winternitz_and_fors_indices_are_exact",
     ),
     (
@@ -101,9 +101,16 @@ CONTROLS = [
     (
         "imprint_with catches non-rewound producer emitting different lengths across passes",
         "src/lib.rs",
-        '        assert_eq!(salt_len, msg_len, "imprint_with producer emitted different byte lengths across passes");',
-        "        let _ = (salt_len, msg_len);",
+        '        assert_eq!(pass1.total_bytes, pass2.total_bytes, "imprint_with producer emitted different byte lengths across passes");',
+        "        let _ = (pass1.total_bytes, pass2.total_bytes);",
         "imprint_with_panics_on_mismatched_pass_lengths",
+    ),
+    (
+        "imprint_with catches producer emitting different bytes of equal length across passes (§5.4)",
+        "src/lib.rs",
+        '        assert_eq!(pass1.check, pass2.check, "imprint_with producer emitted different bytes across passes");',
+        "        let _ = (pass1.check, pass2.check);",
+        "imprint_with_panics_on_mismatched_pass_bytes_of_equal_length",
     ),
     (
         "Randomness::initialize rejects non-regular files (directories/symlinks)",

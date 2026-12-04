@@ -1,19 +1,20 @@
-//! Signet — a Rust implementation of the **BLINCS** (`BLINCS-BLAKE3-q40-7-7-7-7-14`, `PID = 0x56`)
-//! stateless hash-based post-quantum signature algorithm on BLAKE3.
+//! Signet — a Rust implementation of **BLINCS-128-0x58** (`BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14`,
+//! `PID = 0x58`), a stateless hash-based post-quantum signature algorithm on BLAKE3.
 //!
 //! **Pre-1.0 experimental software (unsupported):** formats, context strings, and APIs may change
 //! incompatibly before 1.0, and no independent human cryptographic audit has been performed.
 //!
 //! Designed for post-quantum use with a 128-bit classical security target at up to 2⁴⁰ imprints
 //! per signet (do not imprint more than 2⁴⁰ things with one signet; see `SPEC.md` for bounds).
-//! Runs strictly on the calling thread (`blake3-servil-core`; no background worker threads) with
-//! a 5-layer `(7, 7, 7, 7, 14)` base-64 Winternitz hypertree (`256 KiB` cached layer-4 internal
-//! Merkle nodes) and a `15 × 2¹²` FORS forest (`5,760`-byte fixed-length imprints).
+//! Runs strictly on the calling thread (`blake3-servil-core = "=0.15.0"`; no background worker
+//! threads) with a 5-layer `(7, 7, 7, 7, 14)` Hypercube `HC16` Winternitz hypertree (`w = 16`,
+//! `len = 36`, exact constant sum `Sigma = 169`, `256 KiB` cached layer-4 internal Merkle nodes)
+//! and a `15 × 2¹²` FORS forest (`6,720`-byte fixed-length imprints).
 //! Supported platforms: Linux (`x86_64`, `aarch64`) and macOS (`x86_64`, `aarch64`).
 //!
 //! Because a cryptographic key is a transferable bearer authority rather than a person's handwritten
 //! signature, this API calls the secret a [`Signet`], its 32-byte self-certifying identifier a
-//! [`SignetId`] (which names which signet you mean and verifies its imprints), and the 5,760-byte
+//! [`SignetId`] (which names which signet you mean and verifies its imprints), and the 6,720-byte
 //! proof an [`Imprint`]. Pass a domain-separating [`Context`] (either a variable-length `0..=255` B
 //! label mapped via `BLAKE3_derive_key("BLINCS-ctx32-v1", ctx)`, with [`Context::EMPTY`] mapping to
 //! `0^32`, or a raw 32-byte normative `ctx32` via [`Context::from_ctx32`]) and the original message
@@ -69,7 +70,7 @@ pub use content::Sink;
 pub use params::{CTX32_LEN, IMPRINT_LEN, MAX_CONTEXT_LEN, PID, SEED_LEN, SIGNET_ID_LEN, SUITE_NAME};
 pub use randomness::Randomness;
 
-use content::{hash_message_slice, hash_message_with};
+use content::{hash_message_slice, hash_message_with, hash_message_with_check};
 use engine::Dispatch;
 use few_time::fors_verify;
 use one_time::{build_top_cache, sign_superwave, verify_layer};
@@ -404,8 +405,8 @@ impl SignetId {
     }
 }
 
-/// A `BLINCS-BLAKE3-q40-7-7-7-7-14` signet (bearer authority derived from a 32-byte master seed,
-/// retaining the `256 KiB` cached layer-4 internal Merkle nodes in memory).
+/// A `BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14` (`PID = 0x58`) signet (bearer authority derived from
+/// a 32-byte master seed, retaining the `256 KiB` cached layer-4 internal Merkle nodes in memory).
 pub struct Signet {
     seed: [u8; SEED_LEN],
     secret_key: SecretKey,
@@ -503,12 +504,13 @@ impl Signet {
         ensure_init();
         let ctx32 = ctx.to_ctx32();
         let k_salt = self.secret_key.derive_salt_key(self.id.as_bytes(), opt_rand, &ctx32);
-        let (r, salt_len) = hash_message_with(&k_salt, &mut produce)?.expect("stream length exceeds u64::MAX");
-        let k_1 = compute_k1(self.id.as_bytes(), &r, &ctx32);
-        let (mu, msg_len) = hash_message_with(&k_1, &mut produce)?.expect("stream length exceeds u64::MAX");
-        assert_eq!(salt_len, msg_len, "imprint_with producer emitted different byte lengths across passes");
-        let imprint = self.build_imprint(&r, &mu);
-        assert!(self.id.verify_mu(&r, &mu, &imprint).is_ok(), "internal error: generated imprint failed self-verification");
+        let pass1 = hash_message_with_check(&k_salt, &mut produce)?.expect("stream length exceeds u64::MAX");
+        let k_1 = compute_k1(self.id.as_bytes(), &pass1.digest, &ctx32);
+        let pass2 = hash_message_with_check(&k_1, &mut produce)?.expect("stream length exceeds u64::MAX");
+        assert_eq!(pass1.total_bytes, pass2.total_bytes, "imprint_with producer emitted different byte lengths across passes");
+        assert_eq!(pass1.check, pass2.check, "imprint_with producer emitted different bytes across passes");
+        let imprint = self.build_imprint(&pass1.digest, &pass2.digest);
+        assert!(self.id.verify_mu(&pass1.digest, &pass2.digest, &imprint).is_ok(), "internal error: generated imprint failed self-verification");
         Ok(imprint)
     }
 

@@ -1,5 +1,5 @@
-//! Standalone `#![no_std]`, zero-allocation, zero-table verifier for
-//! **`BLINCS-BLAKE3-q40-7-7-7-7-14`** (`PID = 0x56`) signatures (`5,760` bytes).
+//! Standalone `#![no_std]`, zero-allocation, zero-ROM-table verifier for
+//! **`BLINCS-128-0x58`** (`BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14`, `PID = 0x58`) signatures (`6,720` bytes).
 //!
 //! **Pre-1.0 experimental software (unsupported):** wire formats, context strings, and APIs may
 //! change before 1.0, and no independent human cryptographic audit has been performed.
@@ -8,8 +8,10 @@
 //! [`Context`] (either a variable-length `0..=255` B label mapped via
 //! `BLAKE3_derive_key("BLINCS-ctx32-v1", ctx)`, with [`Context::EMPTY`] mapping to `0^32`, or a
 //! raw 32-byte normative `ctx32` via [`Context::from_ctx32`]) using pure-Rust BLAKE3 (`blake3`
-//! with `default-features = false`, `features = ["pure"]`), zero static coding lookup tables,
-//! zero `std`, zero `alloc`, and zero `unsafe`.
+//! with `default-features = false`, `features = ["pure"]`), zero static ROM tables (deriving the
+//! 2,720-byte `T[35, 0..169]` Hypercube row in-place on the stack — ~5.4 KiB peak with the
+//! working peel copy — and peeling rows per `BLINCS_SPEC.pdf` §3.2), zero `std`, zero `alloc`,
+//! and zero `unsafe`.
 //!
 //! Both one-shot slice verification ([`SignetId::verify`]) and single-pass incremental streaming
 //! verification ([`SignetId::verifier`] -> [`Verifier::update`] -> [`Verifier::finalize`]) are
@@ -22,16 +24,16 @@ use core::array::TryFromSliceError;
 use core::error::Error;
 use core::fmt;
 
-/// Permanent suite identifier (`BLINCS_SPEC.pdf`, `PID = 0x56`, `2^40` budget).
-pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q40-7-7-7-7-14";
-/// Single-byte protocol identifier (`PID = 0x56`).
-pub const PID: u8 = 0x56;
+/// Permanent suite identifier (`BLINCS_SPEC.pdf`, `PID = 0x58`, `2^40` budget).
+pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14";
+/// Single-byte protocol identifier (`PID = 0x58`).
+pub const PID: u8 = 0x58;
 /// Byte length of a [`SignetId`] wire encoding (`32` bytes: `pk_seed || root`).
 pub const SIGNET_ID_LEN: usize = 32;
 /// Byte length of the normative fixed-width application context (`ctx32`: `32` bytes).
 pub const CTX32_LEN: usize = 32;
-/// Byte length of a `BLINCS-BLAKE3-q40-7-7-7-7-14` signature (`5,760` bytes).
-pub const IMPRINT_LEN: usize = 5_760;
+/// Byte length of a `BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14` (`PID = 0x58`) signature (`6,720` bytes).
+pub const IMPRINT_LEN: usize = 6_720;
 /// Maximum byte length of a variable-length [`Context`] label (`255` bytes).
 pub const MAX_CONTEXT_LEN: usize = 255;
 
@@ -44,9 +46,11 @@ const HT_TOP_HEIGHT: usize = 14;
 const HYPER_BITS: usize = HT_LOW_LAYERS * HT_LOW_HEIGHT + HT_TOP_HEIGHT;
 const HYPER_MASK: u64 = (1u64 << HYPER_BITS) - 1;
 
-const WOTS_STEPS: u8 = 63;
-const WOTS_LEN1: usize = 22;
-const WOTS_LEN: usize = 24;
+const WOTS_W: usize = 16;
+const WOTS_STEPS: u8 = 15;
+const WOTS_LEN: usize = 36;
+const WOTS_SIGMA: usize = 169;
+const HC16_S_LEN: usize = WOTS_SIGMA + 1;
 
 const FORS_K: usize = 15;
 const FORS_A: usize = 12;
@@ -63,9 +67,10 @@ const WIRE_HT_OFF: usize = WIRE_FORS_OFF + FORS_SECTION_LEN;
 const WIRE_HT_TOP_OFF: usize = WIRE_HT_OFF + HT_LOW_LAYERS * HT_LOW_LAYER_LEN;
 
 const _: () = {
+    assert!(N == 16 && SIGNET_ID_LEN == 32 && WOTS_W == 16 && WOTS_LEN == 36 && WOTS_STEPS == 15 && WOTS_SIGMA == 169);
     assert!(HYPER_BITS == 42 && FORS_T == 4_096 && FORS_RECORD_LEN == 208 && FORS_SECTION_LEN == 3_120);
-    assert!(HT_LOW_LAYER_LEN == 496 && HT_TOP_LAYER_LEN == 608);
-    assert!(WIRE_KJ_OFF == 32 && WIRE_FORS_OFF == 48 && WIRE_HT_OFF == 3_168 && WIRE_HT_TOP_OFF == 5_152);
+    assert!(HT_LOW_LAYER_LEN == 688 && HT_TOP_LAYER_LEN == 800);
+    assert!(WIRE_KJ_OFF == 32 && WIRE_FORS_OFF == 48 && WIRE_HT_OFF == 3_168 && WIRE_HT_TOP_OFF == 5_920);
     assert!(WIRE_HT_TOP_OFF + HT_TOP_LAYER_LEN == IMPRINT_LEN);
 };
 
@@ -113,18 +118,139 @@ fn domain_header(tag: DomainTag, a: u8, b: u8, index: u64, word: u32) -> [u8; 16
     out
 }
 
-#[inline]
-fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
-    let val = u128::from_le_bytes(*y);
-    let mut v = [0u8; WOTS_LEN];
-    let mut checksum = 0u32;
-    for (c, slot) in v[..WOTS_LEN1].iter_mut().enumerate() {
-        let digit = u8::try_from((val >> (6 * c)) & 63).unwrap();
-        *slot = digit;
-        checksum += u32::from(WOTS_STEPS - digit);
+/// Exact 128-bit unsigned integer (`4 × u32`, 16 B, zero `u128` intrinsics for freestanding WASM).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct U128([u32; 4]);
+
+impl U128 {
+    const ZERO: Self = Self([0; 4]);
+    const ONE: Self = Self([1, 0, 0, 0]);
+
+    #[inline]
+    fn from_le_bytes(y: &[u8; N]) -> Self {
+        Self([
+            u32::from_le_bytes([y[0], y[1], y[2], y[3]]),
+            u32::from_le_bytes([y[4], y[5], y[6], y[7]]),
+            u32::from_le_bytes([y[8], y[9], y[10], y[11]]),
+            u32::from_le_bytes([y[12], y[13], y[14], y[15]]),
+        ])
     }
-    v[22] = u8::try_from(checksum & 63).unwrap();
-    v[23] = u8::try_from(checksum >> 6).unwrap();
+
+    #[inline]
+    fn lt(self, rhs: Self) -> bool {
+        let mut i = 4usize;
+        while i > 0 {
+            i -= 1;
+            if self.0[i] != rhs.0[i] {
+                return self.0[i] < rhs.0[i];
+            }
+        }
+        false
+    }
+
+    #[inline]
+    fn overflowing_add(self, rhs: Self) -> (Self, bool) {
+        let mut out = [0u32; 4];
+        let mut carry = false;
+        for (i, dst) in out.iter_mut().enumerate() {
+            let (s1, c1) = self.0[i].overflowing_add(rhs.0[i]);
+            let (s2, c2) = s1.overflowing_add(u32::from(carry));
+            *dst = s2;
+            carry = c1 || c2;
+        }
+        (Self(out), carry)
+    }
+
+    #[inline]
+    fn add_exact(self, rhs: Self) -> Self {
+        let (out, carry) = self.overflowing_add(rhs);
+        assert!(!carry, "U128 addition overflow");
+        out
+    }
+
+    #[inline]
+    fn sub_exact(self, rhs: Self) -> Self {
+        let mut out = [0u32; 4];
+        let mut borrow = false;
+        for (i, dst) in out.iter_mut().enumerate() {
+            let (d1, b1) = self.0[i].overflowing_sub(rhs.0[i]);
+            let (d2, b2) = d1.overflowing_sub(u32::from(borrow));
+            *dst = d2;
+            borrow = b1 || b2;
+        }
+        assert!(!borrow, "U128 subtraction underflow");
+        Self(out)
+    }
+}
+
+/// Compute `T[35, 0..=169]` in-place inside a 2,720-byte stack array (0 B ROM table) and verify
+/// the normative bijection invariant `T[36, 169] = sum_{d=0..15} T[35, 169 - d] >= 2^128`.
+fn build_hc16_row35() -> [U128; HC16_S_LEN] {
+    let mut row = [U128::ZERO; HC16_S_LEN];
+    row[0] = U128::ONE;
+    for _m in 1..WOTS_LEN {
+        let mut running = U128::ZERO;
+        for &val in &row[HC16_S_LEN - WOTS_W..HC16_S_LEN] {
+            running = running.add_exact(val);
+        }
+        let mut s = HC16_S_LEN;
+        while s > 0 {
+            s -= 1;
+            let old_s = row[s];
+            row[s] = running;
+            running = running.sub_exact(old_s);
+            if s >= WOTS_W {
+                running = running.add_exact(row[s - WOTS_W]);
+            }
+        }
+    }
+    let mut acc = U128::ZERO;
+    let mut overflow_hi = 0u32;
+    for &cnt in &row[WOTS_SIGMA - usize::from(WOTS_STEPS)..=WOTS_SIGMA] {
+        let (sum, carry) = acc.overflowing_add(cnt);
+        acc = sum;
+        overflow_hi += u32::from(carry);
+    }
+    assert!(overflow_hi > 0, "HC16 invariant T[36, 169] >= 2^128 violated");
+    row
+}
+
+/// Hypercube constant-sum unranking via 1-row inverse-recurrence peel (`BLINCS_SPEC.pdf` §3.2).
+fn encode_wots_peel(y: &[u8; N], row35: &[U128; HC16_S_LEN]) -> [u8; WOTS_LEN] {
+    let mut row = *row35;
+    let mut r = U128::from_le_bytes(y);
+    let mut s_rem = WOTS_SIGMA;
+    let mut v = [0u8; WOTS_LEN];
+
+    for (c, dst) in v.iter_mut().enumerate() {
+        if c == WOTS_LEN - 1 {
+            assert!(r == U128::ZERO && s_rem <= usize::from(WOTS_STEPS));
+            *dst = u8::try_from(s_rem).unwrap();
+            break;
+        }
+        let max_d = s_rem.min(usize::from(WOTS_STEPS));
+        let mut chosen = None;
+        for d in 0..=max_d {
+            let cnt = row[s_rem - d];
+            if r.lt(cnt) {
+                chosen = Some(d);
+                break;
+            }
+            r = r.sub_exact(cnt);
+        }
+        let d = chosen.expect("HC16 rank within slice bound");
+        *dst = u8::try_from(d).unwrap();
+        s_rem -= d;
+
+        // Peel row m -> row m - 1 in ascending s = 0..=s_rem (zero mul/div, no overflow/underflow).
+        let mut prev = U128::ZERO;
+        for s in 0..=s_rem {
+            let old = row[s];
+            let acc = if s >= WOTS_W { old.add_exact(row[s - WOTS_W]) } else { old };
+            row[s] = acc.sub_exact(prev);
+            prev = old;
+        }
+    }
     v
 }
 
@@ -355,12 +481,13 @@ impl SignetId {
         subset_in[28..60].copy_from_slice(mu);
         let x = keyed(&self.0, &subset_in);
 
+        let row35 = build_hc16_row35();
         let mut node = fors_verify(&p, j, k_j, &x, imprint.fors());
         for layer in 0..HT_LAYERS {
             let h_l = if layer == HT_LAYERS - 1 { HT_TOP_HEIGHT } else { HT_LOW_HEIGHT };
             let shift = layer * HT_LOW_HEIGHT;
             let global_idx = j >> shift;
-            node = verify_layer(&p, u8::try_from(layer).unwrap(), h_l, global_idx, &node, imprint.layer(layer));
+            node = verify_layer(&p, u8::try_from(layer).unwrap(), h_l, global_idx, &node, imprint.layer(layer), &row35);
         }
 
         if constant_time_eq::constant_time_eq_16(&node, &root) { Ok(()) } else { Err(InvalidImprint) }
@@ -479,8 +606,8 @@ fn fors_verify(p: &[u8; 32], j: u64, k_j: &[u8; N], x: &[u8; 32], fors_sig: &[u8
     commit[0]
 }
 
-fn verify_layer(p: &[u8; 32], layer: u8, h_l: usize, global_idx: u64, val: &[u8; N], layer_sig: &[u8]) -> [u8; N] {
-    let digits = encode_wots(val);
+fn verify_layer(p: &[u8; 32], layer: u8, h_l: usize, global_idx: u64, val: &[u8; N], layer_sig: &[u8], row35: &[U128; HC16_S_LEN]) -> [u8; N] {
+    let digits = encode_wots_peel(val, row35);
     let mut b32 = [0u8; 32];
     let mut nodes = [[0u8; N]; WOTS_LEN];
 
@@ -496,10 +623,11 @@ fn verify_layer(p: &[u8; 32], layer: u8, h_l: usize, global_idx: u64, val: &[u8;
         nodes[c] = cur;
     }
 
-    // Fold 24 -> 12 -> 6 -> 3 -> (1 + promote) -> 1 via `08 WOTS_OTK_NODE`.
+    // Fold 36 -> 18 -> 9 -> 5 -> 3 -> 2 -> 1 (odd promotion at h = 2, 3, 4) via `08 WOTS_OTK_NODE`.
     let mut b48 = [0u8; 48];
     let mut width = WOTS_LEN;
-    for h in 0..3u8 {
+    let mut h = 0u8;
+    while width > 1 {
         let parents = width / 2;
         for u in 0..parents {
             b48[..16].copy_from_slice(&domain_header(DomainTag::WotsOtkNode, layer, h, global_idx, u32::try_from(u).unwrap()));
@@ -507,18 +635,15 @@ fn verify_layer(p: &[u8; 32], layer: u8, h_l: usize, global_idx: u64, val: &[u8;
             b48[32..48].copy_from_slice(&nodes[2 * u + 1]);
             nodes[u] = keyed_n(p, &b48);
         }
-        width = parents;
+        if (width & 1) == 1 {
+            nodes[parents] = nodes[width - 1];
+            width = parents + 1;
+        } else {
+            width = parents;
+        }
+        h += 1;
     }
-    // h = 3: pair (0, 1) -> d0, promote node 2 unchanged.
-    b48[..16].copy_from_slice(&domain_header(DomainTag::WotsOtkNode, layer, 3, global_idx, 0));
-    b48[16..32].copy_from_slice(&nodes[0]);
-    b48[32..48].copy_from_slice(&nodes[1]);
-    let d0 = keyed_n(p, &b48);
-    // h = 4: pair (d0, promoted node 2) -> WOTS public key.
-    b48[..16].copy_from_slice(&domain_header(DomainTag::WotsOtkNode, layer, 4, global_idx, 0));
-    b48[16..32].copy_from_slice(&d0);
-    b48[32..48].copy_from_slice(&nodes[2]);
-    let mut cur = keyed_n(p, &b48);
+    let mut cur = nodes[0];
 
     // Climb h_l Merkle levels via `09 NODE`.
     let tree = global_idx >> h_l;
@@ -538,4 +663,48 @@ fn verify_layer(p: &[u8; 32], layer: u8, h_l: usize, global_idx: u64, val: &[u8;
         cur = keyed_n(p, &b48);
     }
     cur
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hc16_peel_matches_spec_section_6_3_vectors_and_bounds() {
+        let row35 = build_hc16_row35();
+        // Exact Row-35 tail entry T[35, 169] (`BLINCS_SPEC.pdf` §6.3)
+        let mut t35_169 = [0u8; N];
+        for (i, &word) in row35[WOTS_SIGMA].0.iter().enumerate() {
+            t35_169[i * 4..(i + 1) * 4].copy_from_slice(&word.to_le_bytes());
+        }
+        assert_eq!(t35_169, [0x34, 0xd8, 0x71, 0xd3, 0x75, 0x55, 0xe2, 0x93, 0x20, 0xb2, 0x9c, 0x34, 0x68, 0xaf, 0x8a, 0x26]);
+
+        // Vector 1: y = 00..00 -> [0]*24 + [4] + [15]*11
+        let v_zero = encode_wots_peel(&[0x00u8; N], &row35);
+        let mut want_zero = [0u8; WOTS_LEN];
+        want_zero[24] = 4;
+        want_zero[25..].fill(15);
+        assert_eq!(v_zero, want_zero);
+
+        // Vector 2: y = ff..ff (2^128 - 1, exercises upper boundary of T[36, 169] >= 2^128)
+        let v_ff = encode_wots_peel(&[0xffu8; N], &row35);
+        assert_eq!(v_ff, [14, 1, 7, 5, 2, 4, 1, 1, 1, 2, 1, 13, 8, 3, 8, 8, 1, 5, 6, 7, 1, 13, 3, 11, 0, 6, 1, 0, 1, 12, 8, 0, 10, 0, 0, 5]);
+
+        // Vector 3: non-palindromic A = 00 01 .. 0f
+        let y_a: [u8; N] = core::array::from_fn(|i| u8::try_from(i).unwrap());
+        let v_a = encode_wots_peel(&y_a, &row35);
+        assert_eq!(v_a, [0, 3, 1, 2, 10, 14, 2, 10, 4, 1, 13, 7, 10, 1, 1, 0, 0, 4, 3, 7, 4, 11, 1, 4, 2, 6, 2, 3, 4, 1, 4, 13, 1, 12, 0, 8]);
+
+        // Sum == 169 and digits in 0..=15 across 256 deterministic digests.
+        for idx in 0u32..256 {
+            let h = blake3::hash(&idx.to_le_bytes());
+            let y: [u8; N] = h.as_bytes()[..N].try_into().unwrap();
+            let digits = encode_wots_peel(&y, &row35);
+            let sum: usize = digits.iter().map(|&d| usize::from(d)).sum();
+            assert_eq!(sum, WOTS_SIGMA);
+            for &d in &digits {
+                assert!(d <= WOTS_STEPS);
+            }
+        }
+    }
 }

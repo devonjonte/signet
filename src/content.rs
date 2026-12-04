@@ -8,13 +8,15 @@ const SMALL_SLICE_LIMIT: usize = 16_384;
 
 struct SinkState {
     hasher: convenience::Hasher,
+    check_hasher: Option<Box<convenience::Hasher>>,
     total_bytes: u64,
     overflowed: bool,
 }
 
 impl SinkState {
-    fn new(key: &[u8; 32]) -> Self {
-        Self { hasher: convenience::Hasher::new(Mode::Keyed(key), None), total_bytes: 0, overflowed: false }
+    fn new(key: &[u8; 32], track_check_digest: bool) -> Self {
+        let check_hasher = if track_check_digest { Some(Box::new(convenience::Hasher::new(Mode::Plain, None))) } else { None };
+        Self { hasher: convenience::Hasher::new(Mode::Keyed(key), None), check_hasher, total_bytes: 0, overflowed: false }
     }
 
     fn push(&mut self, bytes: &[u8]) -> bool {
@@ -27,6 +29,9 @@ impl SinkState {
         };
         self.total_bytes = total;
         self.hasher.update(bytes);
+        if let Some(check) = &mut self.check_hasher {
+            check.update(bytes);
+        }
         true
     }
 }
@@ -97,16 +102,38 @@ pub(crate) fn hash_message_slice(key: &[u8; 32], message: &[u8]) -> [u8; 32] {
     }
 }
 
-/// Stream a raw message from `produce` under 32-byte key `key` (`H_SALT` or `H_MSG`).
+/// Stream a raw message from `produce` under 32-byte key `key` (`H_MSG`, single pass, no check digest).
 /// Returns `Ok(None)` if the sink overflowed `u64::MAX`, `Ok(Some((digest, total_bytes)))` on
 /// normal completion, or `Err(e)` if `produce` returned an error.
 pub(crate) fn hash_message_with<E>(key: &[u8; 32], mut produce: impl for<'s> FnMut(&mut Sink<'s>) -> Result<(), E>) -> Result<Option<([u8; 32], u64)>, E> {
     ensure_init();
-    let mut state = SinkState::new(key);
+    let mut state = SinkState::new(key, false);
     let mut sink = Sink(&mut state);
     produce(&mut sink)?;
     if state.overflowed {
         return Ok(None);
     }
     Ok(Some((*state.hasher.finalize().as_bytes(), state.total_bytes)))
+}
+
+pub(crate) struct StreamCheck {
+    pub(crate) digest: [u8; 32],
+    pub(crate) check: [u8; 32],
+    pub(crate) total_bytes: u64,
+}
+
+/// Stream a raw message from `produce` under 32-byte key `key` (`H_SALT` or `H_MSG` during signing),
+/// also computing an independent plain BLAKE3 digest of the streamed bytes so the two-pass signer
+/// can enforce §5.4 message immutability fail-closed across passes.
+pub(crate) fn hash_message_with_check<E>(key: &[u8; 32], mut produce: impl for<'s> FnMut(&mut Sink<'s>) -> Result<(), E>) -> Result<Option<StreamCheck>, E> {
+    ensure_init();
+    let mut state = SinkState::new(key, true);
+    let mut sink = Sink(&mut state);
+    produce(&mut sink)?;
+    if state.overflowed {
+        return Ok(None);
+    }
+    let digest = *state.hasher.finalize().as_bytes();
+    let check = *state.check_hasher.unwrap().finalize().as_bytes();
+    Ok(Some(StreamCheck { digest, check, total_bytes: state.total_bytes }))
 }

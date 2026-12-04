@@ -1,6 +1,6 @@
 // EDUCATIONAL / SPECIFICATION-CONFORMANCE REFERENCE ONLY — FOR READING, NOT PRODUCTION EXECUTION.
 //
-// BLINCS-BLAKE3-q40-7-7-7-7-14 (PID = 0x56) verifier.
+// BLINCS-128-0x58 (BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14, PID = 0x58) verifier.
 // Runs without dependencies under Node 24 native TypeScript type-stripping.
 
 import { readFileSync } from "node:fs";
@@ -79,12 +79,12 @@ const enc = new TextEncoder();
 export const derive = (ctx: string, m: Uint8Array): Uint8Array =>
   b3(toWords(b3(IV, DK_CTX, enc.encode(ctx)), 0, 32, 8), DK_MAT, m);
 
-// ---------------- BLINCS-BLAKE3-q40-7-7-7-7-14 (PID = 0x56) ----------------
-const PID = 0x56, N = 16, SALT_LEN = 32, SIG_LEN = 5760, MAX_CTX = 255;
+// ---------------- BLINCS-128-0x58 (BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14, PID = 0x58) ----------------
+const PID = 0x58, N = 16, SALT_LEN = 32, SIG_LEN = 6720, MAX_CTX = 255;
 const HT_HEIGHTS = [7, 7, 7, 7, 14] as const;
 const HT_SHIFTS = [0n, 7n, 14n, 21n, 28n] as const;
 const HYPER_MASK = (1n << 42n) - 1n;
-const WOTS_STEPS = 63, WOTS_LEN1 = 22, WOTS_LEN = 24;
+const WOTS_W = 16, WOTS_STEPS = 15, WOTS_LEN = 36, WOTS_SIGMA = 169;
 const FORS_K = 15, FORS_A = 12, FORS_T = 4096, FORS_LAYER = 0xff;
 
 const CTX_CTX32 = "BLINCS-ctx32-v1";
@@ -118,18 +118,40 @@ export function ctxToCtx32(ctx: Uint8Array): Uint8Array {
   return derive(CTX_CTX32, ctx);
 }
 
-function encodeWots(y: Uint8Array): number[] {
-  let val = 0n;
-  for (let i = 15; i >= 0; i--) val = (val << 8n) | BigInt(y[i]);
-  const v: number[] = [];
-  let sum = 0;
-  for (let c = 0; c < WOTS_LEN1; c++) {
-    const d = Number((val >> BigInt(6 * c)) & 63n);
-    v.push(d);
-    sum += WOTS_STEPS - d;
+const HC16_T: bigint[][] = (() => {
+  const t: bigint[][] = Array.from({ length: WOTS_LEN + 1 }, () => new Array<bigint>(WOTS_SIGMA + 1).fill(0n));
+  t[0][0] = 1n;
+  for (let c = 1; c <= WOTS_LEN; c++) {
+    let running = 0n;
+    const prev = t[c - 1], cur = t[c];
+    for (let s = 0; s <= WOTS_SIGMA; s++) {
+      running += prev[s];
+      if (s >= WOTS_W) running -= prev[s - WOTS_W];
+      cur[s] = running;
+    }
   }
-  v.push(sum & 63);
-  v.push(sum >> 6);
+  return t;
+})();
+
+function encodeWots(y: Uint8Array): number[] {
+  let r = 0n;
+  for (let i = 15; i >= 0; i--) r = (r << 8n) | BigInt(y[i]);
+  let sRem = WOTS_SIGMA;
+  const v: number[] = [];
+  for (let c = 0; c < WOTS_LEN; c++) {
+    const row = HC16_T[WOTS_LEN - 1 - c];
+    const maxD = Math.min(WOTS_STEPS, sRem);
+    let chosen = -1;
+    for (let d = 0; d <= maxD; d++) {
+      const cnt = row[sRem - d];
+      if (r < cnt) { chosen = d; break; }
+      r -= cnt;
+    }
+    if (chosen < 0) throw new Error("HC16 rank out of slice bound");
+    v.push(chosen);
+    sRem -= chosen;
+  }
+  if (r !== 0n || sRem !== 0) throw new Error("HC16 invariant failed");
   return v;
 }
 
@@ -143,15 +165,18 @@ function extractForsIndices(x: Uint8Array): number[] {
 
 function foldWotsOtk(pKey: Uint8Array, layer: number, globalIdx: bigint, ends: Uint8Array[]): Uint8Array {
   let cur = ends;
-  for (let h = 0; h < 3; h++) {
+  let h = 0;
+  while (cur.length > 1) {
+    const parents = cur.length >> 1;
     const nxt: Uint8Array[] = [];
-    for (let u = 0; u < cur.length / 2; u++) {
+    for (let u = 0; u < parents; u++) {
       nxt.push(shortHash(pKey, domainHeader(TAG_WOTS_OTK_NODE, layer, h, globalIdx, u), cat(cur[2 * u], cur[2 * u + 1])));
     }
+    if ((cur.length & 1) === 1) nxt.push(cur[cur.length - 1]);
     cur = nxt;
+    h++;
   }
-  const d0 = shortHash(pKey, domainHeader(TAG_WOTS_OTK_NODE, layer, 3, globalIdx, 0), cat(cur[0], cur[1]));
-  return shortHash(pKey, domainHeader(TAG_WOTS_OTK_NODE, layer, 4, globalIdx, 0), cat(d0, cur[2]));
+  return cur[0];
 }
 
 export function verifyCtx32(vk: Uint8Array, ctx32: Uint8Array, message: Uint8Array, sig: Uint8Array): boolean {

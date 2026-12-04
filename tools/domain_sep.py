@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static and dynamic domain-separation & prefix-uniqueness check for Signet (BLINCS-BLAKE3-q40-7-7-7-7-14, PID = 0x56)."""
+"""Static and dynamic domain-separation & prefix-uniqueness check for Signet BLINCS-128-0x58 (BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14, PID = 0x58)."""
 
 import os
 import re
@@ -225,9 +225,9 @@ def check_dynamic_reference():
     s_key = orig_derive(blincs.CTX_SECRET_SEED, seed)
     pk_seed = orig_derive(blincs.CTX_PUBLIC_SEED, seed)[:16]
     p_key = pk_seed + (b"\x00" * 16)
-    id_bytes = bytes.fromhex("8e6e67ad8b7a7cc6570a99fcb64d937d5d3ac40c3427dd19d334a658fd9165e0")
+    id_bytes = bytes.fromhex("20a2b4bec47cac007e7e394ea590af988f8fcd8a9acb9fb0a62536098fa6253d")
     imp_bytes = open(os.path.join(ROOT, "test_vectors", "reference-imprint-1.bin"), "rb").read()
-    ref_ctx = b"BLINCS-BLAKE3-q40-7-7-7-7-14 reference vector v1"
+    ref_ctx = b"BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14 reference vector v1"
 
     bucket = [ver_s_inputs, ver_v_inputs, ver_p_inputs]
 
