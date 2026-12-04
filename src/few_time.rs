@@ -8,13 +8,14 @@ use crate::params::{
 const COMMIT_LEAVES: usize = 1 + FORS_K;
 const FORS_TREE_PAIRS: usize = FORS_T / 2;
 /// Height at which per-tree FORS construction hands off its `64`-node frontier (`17 * 64 * 20 B = 21.8 KiB`,
-/// L1-resident) to a single cross-tree SIMD lockstep sweep (`544 -> 272 -> 136 -> 68 -> 34 -> 17`).
+/// L1-resident) to a single cross-tree SIMD lockstep sweep (`1088 -> 544 -> 272 -> 136 -> 68 -> 34 -> 17`).
 const FORS_SPLIT_HEIGHT: usize = 6;
 const FORS_FRONTIER_WIDTH: usize = FORS_T >> FORS_SPLIT_HEIGHT;
 
 const _: () = {
     assert!(COMMIT_LEAVES == 18);
     assert!(FORS_SPLIT_HEIGHT < FORS_A && FORS_SPLIT_HEIGHT.is_multiple_of(2));
+    assert!((FORS_A - FORS_SPLIT_HEIGHT).is_multiple_of(2) && FORS_A.is_multiple_of(2));
     assert!(FORS_T == (1usize << FORS_A));
     assert!(FORS_T == 4_096 && FORS_TREE_PAIRS == 2_048 && FORS_FRONTIER_WIDTH == 64);
     assert!(FORS_K * FORS_FRONTIER_WIDTH / 2 <= FORS_T);
