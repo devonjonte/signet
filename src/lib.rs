@@ -508,7 +508,7 @@ impl Signet {
         let k_1 = compute_k1(self.id.as_bytes(), &pass1.digest, &ctx32);
         let pass2 = hash_message_with_check(&k_1, &mut produce)?.expect("stream length exceeds u64::MAX");
         assert_eq!(pass1.total_bytes, pass2.total_bytes, "imprint_with producer emitted different byte lengths across passes");
-        assert_eq!(pass1.check, pass2.check, "imprint_with producer emitted different bytes across passes");
+        assert!(pass1.check == pass2.check, "imprint_with producer emitted different bytes across passes");
         let imprint = self.build_imprint(&pass1.digest, &pass2.digest);
         assert!(self.id.verify_mu(&pass1.digest, &pass2.digest, &imprint).is_ok(), "internal error: generated imprint failed self-verification");
         Ok(imprint)

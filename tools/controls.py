@@ -108,7 +108,7 @@ CONTROLS = [
     (
         "imprint_with catches producer emitting different bytes of equal length across passes (§5.4)",
         "src/lib.rs",
-        '        assert_eq!(pass1.check, pass2.check, "imprint_with producer emitted different bytes across passes");',
+        '        assert!(pass1.check == pass2.check, "imprint_with producer emitted different bytes across passes");',
         "        let _ = (pass1.check, pass2.check);",
         "imprint_with_panics_on_mismatched_pass_bytes_of_equal_length",
     ),
