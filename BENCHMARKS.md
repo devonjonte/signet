@@ -1,68 +1,54 @@
-# Benchmarks: BLINCS-144 (`BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14`, `PID = 0x57`)
+# Benchmarks — Signet BLINCS-144 v2.0 Hypercube (`PID = 0x59`)
 
-Signet runs strictly single-threaded on the calling thread via `blake3-servil-core` (`servil-software-factory/BLAKE3` `next` @ `bc7fa8f8e7a9d8476821a68ad45804d1e05c76d1`, zero worker threads, zero background runtime), using all five native `N = 20` SIMD kernels from PRs #618 and #619:
-- `hash_many_xof40` (`PRF_PAIR` `16 B -> 40 B` XOF)
-- `hash_chains_36_trunc20` (`31`-step WOTS bulk chains and `1`-step `FORS_LEAF`)
-- `hash_chains_varlen_36_trunc20` (LPT continuous-refill active and verification WOTS chains)
-- `hash_pairs_20_trunc20` (zero-copy Merkle pair folding: top cache, FORS heights `0..6`, single-leaf `WOTS_OTK_NODE`, `H_COMMIT_NODE`)
-- `hash_many_trunc20` (`Packed<56>` direct loads for bulk `WOTS_OTK_NODE`, upper FORS heights `6..12`, lower-HT heights `0..7`, `fors_verify`)
+Exact single-core measurements of **`BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14`** (`PID = 0x59`, `9,712`-byte imprints, `40`-byte `SignetId`, exact zero-variance `1,595` Verify compressions on 0–64 B messages) linked against crates.io **`blake3-servil-core = "=0.15.0"`** (`0.15.0+17c33b53947bc29db51a058ec5f9ff304021626b`), measured via [`devonjonte/bench-sigs`](https://github.com/devonjonte/bench-sigs) (`d56a26702ced`, `signet` @ `26514a9fcd0d878b9277cb4d377e31018e5278e9`).
 
-## Exact BLAKE3 Compression Counts (`BLINCS144_SPEC.pdf` §4.4)
+- **Interactive 7-host comparison map:** **[https://devonjonte.github.io/bench-sigs/](https://devonjonte.github.io/bench-sigs/)**
+- **Archived raw samples & probes (with `SHA256SUMS` + `BLAKE3SUMS`):** [`devonjonte/bench-hashes:data` @ `8289fdda61ab` (`2026-12-04/blincs144-pid59-hc16-7host`)](https://github.com/devonjonte/bench-hashes/tree/8289fdda61ab044ba636a95aadc580a8789da0c1/2026-12-04/blincs144-pid59-hc16-7host)
 
-| Operation | Exact formula (`c_M = c(\|M\|)`) | BLINCS-144 (`0x57`, `w=32`) | BLINCS-128 (`0x56`, `w=64`) | Ratio (`144 / 128`) |
-|---|---|---:|---:|---:|
-| `Signet::from_seed` (`KeyGen`, `320 KiB` cache) | `16,384 * 1,104 + 16,383` | `18,104,319` | `25,362,431` | **`0.714×`** (`-28.6%`) |
-| `Signet::imprint` (`64 B`, mean, `320 KiB` cache) | `742,467 + 3*c_M + sum_{l=0}^3 V_l` | `744,576` | `~951,000` | **`0.783×`** (`-21.7%`) |
-| `SignetId::verify` (`64 B`, mean, zero alloc) | `449 + c_M + sum_{l=0}^4 V_l` | `3,083` | `~4,147` | **`0.743×`** (`-25.7%`) |
+## 1. Exact BLAKE3 compression counts (`64 B` message)
 
-*(Signet caches `K_v = KDF_VK(P; root)` inside `SignetId`, saving 1 compression on Sign and Verify.)*
+| Operation | `PID = 0x57` (`w = 32`, mean) | **`PID = 0x59` (`HC16`, exact zero-variance)** | Change |
+|---|---:|---:|---:|
+| KeyGen (16,384 leaves + layer-4 cache) | `18,104,319` | **`11,894,783`** | **`-34.3%`** |
+| Sign (`64 B`, cached layer-4, core) | `741,493.5` | **`546,985`** | **`-26.2%`** |
+| Sign (`64 B`, including mandatory self-verify) | `744,576.1` | **`548,580`** | **`-26.3%`** |
+| Verify (`64 B`) | `3,082.6` | **`1,595`** | **`-48.3%`** |
+| Signature wire size / `VK + Sig` | `8,712 B` / `8,752 B` | **`9,712 B`** / **`9,752 B`** | `+1,000 B` |
 
-## Measured Single-Core Performance — 7 Hosts (`N = 20` Kernels, `bench-sigs`, `clocks`)
+## 2. 7-host single-core medians (`26514a9fcd0d` + `blake3-servil-core =0.15.0`)
 
-Measured on December 4, 2026 on `blincs144-pid57-n20` (`500b9a669ee9`) + `BLAKE3` `bc7fa8f8e7a9` via `devonjonte/bench-sigs` (`results/2026-12-04-blincs144/`, 4 alternating fresh-process layouts, 16-key pools, quiet-host load gating, self-verified before timing):
+Protocol: 4 alternating fresh-process layout-padded rounds × 8 timed batches × 120 ms per host on quiet hosts (`performance` governor on Linux; AC power, `lowpowermode 0` on Apple Silicon; `AmpereOne (VM)` shown separately for VM scope). Every signature includes mandatory pre-release self-verification.
 
-| Host | CPU / ISA | `KeyGen` | `Sign 64 B` | `Verify 64 B` | `Verify 1 MiB` | `Sign 16 MiB` |
+| Machine | Arch | KeyGen | Sign `64 B` | Sign `16 MiB` | Verify `64 B` | Verify `1 MiB` |
 |---|---|---:|---:|---:|---:|---:|
-| **Apple M6** *(bare metal)* | ARM64 SME2 + NEON | `122.62 ms` | `6.04 ms` | `40.2 µs` | **`176.1 µs`** | **`12.77 ms`** |
-| **Apple M4** *(bare metal)* | ARM64 SME + NEON | `138.52 ms` | `6.84 ms` | `44.8 µs` | **`197.0 µs`** | **`14.97 ms`** |
-| **Ryzen 7 9700X** *(bare metal)* | Zen 5 AVX-512 (5.45 GHz) | **`50.78 ms`** | **`2.35 ms`** | **`21.7 µs`** | **`81.0 µs`** | **`5.21 ms`** |
-| **EPYC 9255** *(bare metal)* | Zen 5 AVX-512 (4.33 GHz) | `63.23 ms` | `2.93 ms` | `27.4 µs` | **`101.7 µs`** | **`6.47 ms`** |
-| **Xeon Gold 6330** *(bare metal)* | Ice Lake AVX-512 (2.00 GHz) | `220.49 ms` | `10.14 ms` | `59.6 µs` | **`317.0 µs`** | **`22.45 ms`** |
-| **2× EPYC 7443** *(bare metal)* | Zen 3 AVX2 (3.87 GHz) | `226.26 ms` | `10.05 ms` | `48.7 µs` | **`258.2 µs`** | **`19.85 ms`** |
-| **AmpereOne (VM)** *(Linux VM)* | ARM64 NEON (no PMU) | `606.99 ms` | `26.08 ms` | `121.0 µs` | **`803.1 µs`** | `63.56 ms` |
+| **Apple M6** *(bare metal)* | ARM64 SME2+NEON | **`87.59 ms`** (`-28.6%` vs `0x57`) | **`4.94 ms`** (`-18.2%`) | **`11.65 ms`** (**#1**) | **`23.39 µs`** (`-41.8%`) | **`159.90 µs`** (**#1**) |
+| **Apple M4** *(bare metal)* | ARM64 SME+NEON | **`99.75 ms`** (`-28.0%` vs `0x57`) | **`5.66 ms`** (`-17.3%`) | **`13.74 ms`** (**#1**) | **`26.44 µs`** (`-41.0%`) | **`180.44 µs`** (**#1**) |
+| **Ryzen 7 9700X** *(bare metal)* | Zen 5 AVX-512 | **`34.44 ms`** (`-32.2%` vs `0x57`) | **`1.73 ms`** (`-26.4%`) | **`4.66 ms`** (**#1**) | **`15.71 µs`** (`-27.6%`) | **`76.45 µs`** (**#1**) |
+| **EPYC 9255** *(bare metal)* | Zen 5 AVX-512 | **`43.04 ms`** (`-31.9%` vs `0x57`) | **`2.16 ms`** (`-26.2%`) | **`5.81 ms`** (**#1**) | **`19.85 µs`** (`-27.6%`) | **`94.74 µs`** (**#1**) |
+| **Xeon Gold 6330** *(bare metal)* | Ice Lake AVX-512 | **`153.05 ms`** (`-30.6%` vs `0x57`) | **`7.50 ms`** (`-26.1%`) | **`20.25 ms`** (**#1**) | **`46.71 µs`** (`-21.7%`) | **`305.16 µs`** (**#1**) |
+| **2× EPYC 7443** *(bare metal)* | Zen 3 AVX2 | **`150.03 ms`** (`-33.7%` vs `0x57`) | **`7.18 ms`** (`-28.5%`) | **`17.41 ms`** (**#1**) | **`33.31 µs`** (`-31.6%`) | **`242.83 µs`** (**#1**) |
+| **AmpereOne (VM)** *(Linux VM)* | ARM64 NEON | **`403.71 ms`** (`-33.5%` vs `0x57`) | **`19.39 ms`** (`-25.6%`) | **`57.07 ms`** | **`71.19 µs`** (`-41.2%`) | **`742.93 µs`** (**#1**) |
 
-## Speedup from `N = 20` Kernels (`blake3-servil-core 0.14.0` → `BLAKE3 bc7fa8f8`)
+Cumulative speedup on the 5 Linux hosts relative to the initial `PID = 0x57` + `blake3-servil-core 0.14.0` baseline (`e2c494f9865b`):
+- **Ryzen 7 9700X:** KeyGen `-76.3%` (`4.2×`), Sign 64 B `-80.9%` (`5.2×`), Verify 64 B `-61.6%` (`2.6×`).
+- **EPYC 9255:** KeyGen `-76.3%` (`4.2×`), Sign 64 B `-80.9%` (`5.2×`), Verify 64 B `-58.5%` (`2.4×`).
+- **Xeon Gold 6330:** KeyGen `-71.0%` (`3.5×`), Sign 64 B `-73.2%` (`3.7×`), Verify 64 B `-62.1%` (`2.6×`).
+- **2× EPYC 7443:** KeyGen `-60.4%` (`2.5×`), Sign 64 B `-62.3%` (`2.7×`), Verify 64 B `-57.1%` (`2.3×`).
+- **AmpereOne (VM):** KeyGen `-58.1%` (`2.4×`), Sign 64 B `-59.1%` (`2.4×`), Verify 64 B `-59.7%` (`2.5×`).
 
-Comparing `blincs144-pid57` (`e2c494f9865b` on `0.14.0`, without `N = 20` kernels) against `blincs144-pid57-n20` (`500b9a669ee9` on `bc7fa8f8`):
+## 3. Verify `64 B` stage breakdown & optimization decisions (`x86-9700x`)
 
-| Host | `KeyGen` | `Sign 64 B` | `Verify 64 B` |
-|---|---:|---:|---:|
-| `x86-9700x` (Zen 5 AVX-512) | `145.10 → 50.78 ms` (**`-65.0%` faster**, `2.86×`) | `9.07 → 2.35 ms` (**`-74.1%` faster**, `3.86×`) | `40.9 → 21.7 µs` (**`-46.9%` faster**, `1.88×`) |
-| `x86-epyc-9255` (Zen 5 AVX-512) | `181.81 → 63.23 ms` (**`-65.2%` faster**, `2.88×`) | `11.31 → 2.93 ms` (**`-74.1%` faster**, `3.86×`) | `47.8 → 27.4 µs` (**`-42.7%` faster**, `1.74×`) |
-| `x86-icelake` (Ice Lake AVX-512) | `528.15 → 220.49 ms` (**`-58.3%` faster**, `2.40×`) | `27.99 → 10.14 ms` (**`-63.8%` faster**, `2.76×`) | `123.2 → 59.6 µs` (**`-51.6%` faster**, `2.07×`) |
-| `x86-avx2` (Zen 3 AVX2) | `378.40 → 226.26 ms` (**`-40.2%` faster**, `1.67×`) | `19.06 → 10.05 ms` (**`-47.3%` faster**, `1.90×`) | `77.7 → 48.7 µs` (**`-37.3%` faster**, `1.60×`) |
-| `arm-vm` (AmpereOne NEON) | `964.38 → 606.99 ms` (**`-37.1%` faster**, `1.59×`) | `47.43 → 26.08 ms` (**`-45.0%` faster**, `1.82×`) | `176.5 → 121.0 µs` (**`-31.4%` faster**, `1.46×`) |
+Measured over 20,000 iterations (`15,617.8 ns` mean on Ryzen 7 9700X, `5.5 GHz` Zen 5 AVX-512):
 
-## Apples-to-Apples vs BLINCS-128 (`PID = 0x56`, Same `BLAKE3 bc7fa8f8`)
+| Stage | Time | Share | Notes |
+|---|---:|---:|---|
+| `5 × encode_wots` (`HC16` unranking) | `518.9 ns` | `3.3%` | **`103.8 ns` / layer** via tiered `U160`/`u128`/`u64` linear `T` scan |
+| `5 × hash_chains_varlen` (`1,095` comps) | `5,621.4 ns` | `36.0%` | ~93% of theoretical AVX-512 x32 chain latency |
+| `5 × WOTS fold + header prep` (`215` comps) | `3,379.4 ns` | `21.6%` | `44 -> 22 -> 11 -> 6 -> 3 -> 2 -> 1` via `hash_pairs_20` |
+| `42 × serial HT NODE climb` (`42` comps) | `3,024.4 ns` | `19.4%` | `72.0 ns` / serial 56-byte BLAKE3 compression |
+| `fors_verify` (`238` comps) | `2,563.5 ns` | `16.4%` | `17`-wide `hash_fors_leaves` + `hash_many_56` + `h_commit` |
+| Preamble (`KDF_MSG`, `H_MSG`, `H_SUBSET`) | `510.2 ns` | `3.3%` | Fixed stack buffers |
 
-| Host | `KeyGen` (`0x56` → `0x57`) | `Sign 64 B` (`0x56` → `0x57`) | `Verify 64 B` (`0x56` → `0x57`) |
-|---|---:|---:|---:|
-| **Apple M6** | `161.34 → 122.62 ms` (**`-24.0%` faster**) | `6.66 → 6.04 ms` (**`-9.3%` faster**) | `48.1 → 40.2 µs` (**`-16.4%` faster**) |
-| **Apple M4** | `180.30 → 138.52 ms` (**`-23.2%` faster**) | `7.57 → 6.84 ms` (**`-9.6%` faster**) | `53.3 → 44.8 µs` (**`-15.9%` faster**) |
-| **Ryzen 7 9700X** | `68.48 → 50.78 ms` (**`-25.8%` faster**) | `2.77 → 2.35 ms` (**`-15.2%` faster**) | `27.8 → 21.7 µs` (**`-21.9%` faster**) |
-| **EPYC 9255** | `85.90 → 63.23 ms` (**`-26.4%` faster**) | `3.47 → 2.93 ms` (**`-15.6%` faster**) | `35.3 → 27.4 µs` (**`-22.4%` faster**) |
-| **Xeon Gold 6330** | `297.60 → 220.49 ms` (**`-25.9%` faster**) | `11.98 → 10.14 ms` (**`-15.4%` faster**) | `79.3 → 59.6 µs` (**`-24.8%` faster**) |
-| **2× EPYC 7443** | `311.61 → 226.26 ms` (**`-27.4%` faster**) | `12.10 → 10.05 ms` (**`-16.9%` faster**) | `57.5 → 48.7 µs` (**`-15.3%` faster**) |
-| **AmpereOne (VM)** | `826.20 → 606.99 ms` (**`-26.5%` faster**) | `31.91 → 26.08 ms` (**`-18.3%` faster**) | `146.5 → 121.0 µs` (**`-17.4%` faster**) |
-
-On Ryzen 7 9700X, hardware PMU cycle ratios (`0.740×` KeyGen, `0.823×` Sign 64 B, `0.779×` Verify 64 B, `IPC = 3.35` / `3.32` / `2.17`) closely track the exact `w = 32` vs `w = 64` compression ratios (`0.714×` / `0.783×` / `0.743×`).
-
-## Reproducing
-
-Run the standalone `clocks`-based single-core benchmark on a quiet measurement host:
-
-```sh
-cd bench && cargo run --release --locked
-```
-
-Or run the full 6-scheme comparison via [`devonjonte/bench-sigs`](https://github.com/devonjonte/bench-sigs).
+Optimization probes tested on quiet silicon (`x86-9700x` & `apple-m6`):
+- **Kept:** tiered `U160`/`u128`/`u64` `OnceLock` DP table (`103.8 ns`/unrank, zero ROM bloat, `iter().rev().enumerate()` + `s_rem == 0` early exit); unified teardown-safe per-thread `WotsTileScratch` (`~728 KiB`, zero warm Sign/KeyGen allocations, `-0.44%` Apple M6 Sign, `-0.29%` Apple M6 KeyGen); zero-copy `hash_pairs_20` upper FORS (`h = 6..12`); direct even-level writes in `WOTS_OTK_NODE` fold; direct `hash_short_n` on `parents == 1`; pre-filled `domain_prefix12` in `verify_layer`.
+- **Rejected:** 4-step branchless binary search over prefix-sum `Q` (`+8.42%` slower Verify 64 B on 9700X); fixed-15 parallel `Q` compare (`+6.76%` slower Verify 64 B); pre-filtering `v_c == 0` with `nz_pos`/`nz_out` scatter in `verify_layer` (`+0.61%` slower 9700X / `+0.28%` slower Apple M6, since `hash_chains_varlen_36_trunc20` already skips `steps == 0`).

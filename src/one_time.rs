@@ -40,7 +40,7 @@ pub(crate) struct WotsTileScratch {
 }
 
 impl WotsTileScratch {
-    /// Allocate one `~746 KiB` heap scratch workspace reusable across FORS, lower-HT,
+    /// Allocate one `~728 KiB` heap scratch workspace reusable across FORS, lower-HT,
     /// active-chain, and KeyGen tiling (`<= WOTS_SCRATCH_MAX_LEAVES` leaves per tile).
     fn new() -> Self {
         Self {
