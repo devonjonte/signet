@@ -73,7 +73,7 @@ CONTROLS = [
     (
         "H_COMMIT_NODE binds K_J as leaf 0 in h_commit()",
         "src/few_time.rs",
-        "    nodes[0] = *k_j;",
+        "    buf_a[0] = *k_j;",
         "    let _ = k_j;",
         "every_signature_region_is_checked",
     ),
