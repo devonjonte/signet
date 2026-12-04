@@ -1,12 +1,12 @@
-# BLINCS-144 (`BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14`, `PID = 0x59`) and Signet design rationale
+# BLINCS-144-0x59 (`BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14`, `PID = 0x59`) and Signet design rationale
 
-This document records why **`BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14` (`PID = 0x59`)** and this Signet variant are structured the way they are: the >= 144-bit classical security target, 20-byte (`5 × u32`) native word-aligned tree nodes, the `17 × 2^{12}` FORS + 5-layer `(7, 7, 7, 7, 14)` Hypercube constant-sum Winternitz (`HC16`, `w = 16, len = 44, Sigma = 219`, `9,712` bytes, zero checksum chains, zero grinding, zero-variance verification), single-compression 36/56-byte public tree domains, `K_v = KDF_VK(P; root)` derivation, hedged message randomization with single-pass verification, the lock-free state file, and crash-only engineering choices. For the normative byte-level specification, see [`SPEC.md`](SPEC.md) and [`BLINCS144_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/download/v2026.12/BLINCS144_SPEC.pdf) v2.0.
+This document records why **`BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14` (`PID = 0x59`)** and this Signet variant are structured the way they are: the >= 144-bit classical security target, 20-byte (`5 × u32`) native word-aligned tree nodes, the `17 × 2^{12}` FORS + 5-layer `(7, 7, 7, 7, 14)` Hypercube constant-sum Winternitz (`HC16`, `w = 16, len = 44, Sigma = 219`, `9,712` bytes, zero checksum chains, zero grinding, zero-variance verification), single-compression 36/56-byte public tree domains, `K_v = KDF_VK(P; root)` derivation, hedged message randomization with single-pass verification, the lock-free state file, and crash-only engineering choices. For the normative byte-level specification, see [`SPEC.md`](SPEC.md) and [`BLINCS144_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/download/v2026.12/BLINCS144_SPEC.pdf).
 
 ---
 
 ## 1. Goals and threat model
 
-BLINCS-144 v2.0 targets **at least 144-bit whole-scheme classical EU-CMA/SUF-CMA security** (`147.36`-bit direct ideal-compression bound and `147.36`-bit FORS occupancy floor) at up to $q_s = 2^{40}$ signatures per key pair while keeping every public tree and subset call inside a single 64-byte BLAKE3 compression:
+BLINCS-144-0x59 targets **at least 144-bit whole-scheme classical EU-CMA/SUF-CMA security** (`147.36`-bit direct ideal-compression bound and `147.36`-bit FORS occupancy floor) at up to $q_s = 2^{40}$ signatures per key pair while keeping every public tree and subset call inside a single 64-byte BLAKE3 compression:
 
 - **Pure BLAKE3 (`KEYED_HASH` + single-block 40-byte XOF for `PRF_PAIR` + `DERIVE_KEY`):** security rests strictly on BLAKE3 and this SPHINCS-family hash-based signature construction.
 - **Native 32-bit word alignment (`n = 20 B = 5 × u32`):** every public node, chain state, FORS secret, and subset key is 20 bytes (`160` bits); all public hashes (`36 B` for `FORS_LEAF`/`CHAIN_STEP`/`KDF_VK`, `56 B` for `WOTS_OTK_NODE`/`NODE`/`H_COMMIT_NODE`, `64 B` exact for `H_SUBSET`) execute in **1 BLAKE3 compression**.

@@ -114,7 +114,7 @@ struct FoldScratch<'a> {
 
 /// Fold `leaves.len()` groups of 44 Winternitz endpoints into `leaves.len()` 20-byte public keys
 /// using 6 SIMD-batched `08 WOTS_OTK_NODE` levels (`Packed<56>` direct loads) with odd-singleton
-/// promotion at `h = 2, 4` (`44 -> 22 -> 11 -> 6 -> 3 -> 2 -> 1`, `BLINCS144_SPEC.pdf` v2.0 §3.2).
+/// promotion at `h = 2, 4` (`44 -> 22 -> 11 -> 6 -> 3 -> 2 -> 1`, `BLINCS144_SPEC.pdf` (`PID = 0x59`) §3.2).
 fn fold_wots_otk_bulk(engine: &HashEngine, leaves: &[(Layer, u64)], endpoints: &[[u8; N]], sc: &mut FoldScratch<'_>, out: &mut [[u8; N]]) {
     let n_leaves = leaves.len();
     assert_eq!(endpoints.len(), n_leaves * WOTS_LEN);
@@ -229,7 +229,7 @@ fn fold_wots_otk_single(engine: &HashEngine, layer: Layer, global_idx: u64, endp
 
 /// Build the `320 KiB` layer-4 internal-node Merkle cache (`16,383` internal 20-byte nodes stored
 /// in 1-indexed heap slots `[1..16384]`, with `cache[1] == root`) using `128`-leaf L2-resident SIMD
-/// tiling (`BLINCS144_SPEC.pdf` v2.0 §4.1 & §4.4: `11,894,783` compressions exact, zero `Drop`).
+/// tiling (`BLINCS144_SPEC.pdf` (`PID = 0x59`) §4.1 & §4.4: `11,894,783` compressions exact, zero `Drop`).
 pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u8; N]]> {
     let bulk = public.engine(Dispatch::Bulk);
     let core = public.engine(Dispatch::OnCore);
@@ -419,7 +419,7 @@ pub(crate) fn sign_superwave(
     });
 }
 
-/// Zero-allocation stack verification of one hypertree layer (`BLINCS144_SPEC.pdf` v2.0 §3.2, §3.3 & §4.1):
+/// Zero-allocation stack verification of one hypertree layer (`BLINCS144_SPEC.pdf` (`PID = 0x59`) §3.2, §3.3 & §4.1):
 /// unranks `val` into `S_{44, 16, 219}`, advances non-zero chains from `15 - v_c` to `15`
 /// (`219` steps exact), folds the 44 endpoints via `WOTS_OTK_NODE`, and climbs `h_l` `NODE` levels.
 pub(crate) fn verify_layer(engine: &HashEngine, layer: Layer, j: BottomAddr, val: &[u8; N], layer_sig: &[u8]) -> [u8; N] {

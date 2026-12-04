@@ -10,7 +10,7 @@
 //! raw 32-byte normative `ctx32` via [`Context::from_ctx32`]) using pure-Rust BLAKE3 (`blake3`
 //! with `default-features = false`, `features = ["pure"]`), zero static ROM tables (deriving the
 //! 4,400-byte `T[43, 0..219]` Hypercube row in-place on the stack — ~8.8 KiB peak with the
-//! working peel copy — and peeling rows per `BLINCS144_SPEC.pdf` v2.0 §3.2), zero `std`, zero
+//! working peel copy — and peeling rows per `BLINCS144_SPEC.pdf` (`PID = 0x59`) §3.2), zero `std`, zero
 //! `alloc`, and zero `unsafe`.
 //!
 //! Both one-shot slice verification ([`SignetId::verify`]) and single-pass incremental streaming
@@ -24,7 +24,7 @@ use core::array::TryFromSliceError;
 use core::error::Error;
 use core::fmt;
 
-/// Permanent suite identifier (`BLINCS144_SPEC.pdf` v2.0, `PID = 0x59`, `2^40` budget).
+/// Permanent suite identifier (`BLINCS144_SPEC.pdf` (`PID = 0x59`), `PID = 0x59`, `2^40` budget).
 pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14";
 /// Single-byte protocol identifier (`PID = 0x59`).
 pub const PID: u8 = 0x59;
@@ -217,7 +217,7 @@ fn build_hc16_row43() -> [U160; HC16_S_LEN] {
     row
 }
 
-/// Hypercube constant-sum unranking via 1-row inverse-recurrence peel (`BLINCS144_SPEC.pdf` v2.0 §3.2).
+/// Hypercube constant-sum unranking via 1-row inverse-recurrence peel (`BLINCS144_SPEC.pdf` (`PID = 0x59`) §3.2).
 fn encode_wots_peel(y: &[u8; N], row43: &[U160; HC16_S_LEN]) -> [u8; WOTS_LEN] {
     let mut row = *row43;
     let mut r = U160::from_le_bytes(y);
@@ -683,7 +683,7 @@ mod tests {
     #[test]
     fn hc16_peel_matches_spec_section_6_3_vectors_and_bounds() {
         let row43 = build_hc16_row43();
-        // Exact Row-43 tail entry T[43, 219] (`BLINCS144_SPEC.pdf` v2.0 §6.3)
+        // Exact Row-43 tail entry T[43, 219] (`BLINCS144_SPEC.pdf` (`PID = 0x59`) §6.3)
         let mut t43_219 = [0u8; N];
         for (i, &word) in row43[WOTS_SIGMA].0.iter().enumerate() {
             t43_219[i * 4..(i + 1) * 4].copy_from_slice(&word.to_le_bytes());

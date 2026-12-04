@@ -1,6 +1,6 @@
 # Canonical `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14` (`BLINCS-144`, `PID = 0x59`) Test Vectors
 
-Canonical byte-for-byte test vectors for the **`BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14`** (`PID = 0x59`, Hypercube `HC16`) suite (`SPEC.md` / [`BLINCS144_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/download/v2026.12/BLINCS144_SPEC.pdf) v2.0, `9,712` bytes, `q_s = 2^40`). Every vector below is independently cross-verified by Rust (`signet` & `#![no_std]` `signet-verify`), freestanding `wasm32-unknown-unknown`, pure-Python [`reference/blincs.py`](../reference/blincs.py), and Node 24 TypeScript [`reference/blincs.ts`](../reference/blincs.ts).
+Canonical byte-for-byte test vectors for the **`BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14`** (`PID = 0x59`, Hypercube `HC16`) suite (`SPEC.md` / [`BLINCS144_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/download/v2026.12/BLINCS144_SPEC.pdf), `9,712` bytes, `q_s = 2^40`). Every vector below is independently cross-verified by Rust (`signet` & `#![no_std]` `signet-verify`), freestanding `wasm32-unknown-unknown`, pure-Python [`reference/blincs.py`](../reference/blincs.py), and Node 24 TypeScript [`reference/blincs.ts`](../reference/blincs.ts).
 
 ## Seed and SignetId
 
@@ -30,9 +30,9 @@ Canonical byte-for-byte test vectors for the **`BLINCS-BLAKE3-q40-160-hc16-7-7-7
 - `BLAKE3`: `b50c96430b2ed72141d94f3141162d3f570b10ac353b793484c2010bb16c27c7`
 - Five boundary vectors (`empty`, `one-byte-zero`, `chunk-1024`, `stream-16385-high-leaf`, `raw-ctx32`).
 
-## `blincs144_0x59_kat.json` (`BLINCS144_SPEC.pdf` v2.0 §6 conformance suite)
+## `blincs144_0x59_kat.json` (`BLINCS144_SPEC.pdf` (`PID = 0x59`) §6 conformance suite)
 
-- Normative spec: [`BLINCS144_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/download/v2026.12/BLINCS144_SPEC.pdf) (v2.0, release `v2026.12`, SHA-256 `d19b442fb47f1dabe53f238c379b59a937140beb0994b8c2ccbfa92e729a1764`, BLAKE3 `959ec23c2d5ef6816f5fe8af923e201c01d3cc870fcc16eb511bbf5c165119ba`)
+- Normative spec: [`BLINCS144_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/download/v2026.12/BLINCS144_SPEC.pdf) (release `v2026.12`, SHA-256 `d19b442fb47f1dabe53f238c379b59a937140beb0994b8c2ccbfa92e729a1764`, BLAKE3 `959ec23c2d5ef6816f5fe8af923e201c01d3cc870fcc16eb511bbf5c165119ba`)
 - `SHA-256`: `931719f0e18a04a8d716bad494cafe01547544249ed23f22ab85e69fd2e9a61d`
 - `BLAKE3`: `f261a58e9e2ebc05d318947fe34915bd74d479626533f49f9a642aca6bd14319`
 - Verifies `KeyGen_internal(S, pk_seed)` (`root = 801a50ed7744bcd85e967094bd3014c6c373635e`, `K_v = 9e4dc303899b7bcaff22bbb1da3c97aea1bf2b035cfca458f5edee183cbd98b0`), all 14 domain KAT outputs, multi-chunk `H_MSG` boundaries (`0/64/65/1024/1025` B), `CtxHash("example-context")`, HC16 Row-43 SHA-256 (`214e1e15...`) and all 3 Hypercube Winternitz vectors (including non-palindromic `00..13`), all 3 full 9,712-byte end-to-end signatures (`vec_a`, `vec_b`, `vec_c`) matching exact `BLAKE3-256` and `SHA-256` hashes from §6.2, and all 33 required negative rejection checks across `signet`, `#![no_std]` `signet-verify`, freestanding `wasm32-unknown-unknown`, `reference/blincs.py`, and `reference/blincs.ts`.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exact parameter, wire-layout, Hypercube slice cardinality, and zero-variance compression-count checker for
-BLINCS-144 (BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14, PID = 0x59) (`BLINCS144_SPEC.pdf` v2.0 §§1–4).
+BLINCS-144 (BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14, PID = 0x59) (`BLINCS144_SPEC.pdf` (`PID = 0x59`) §§1–4).
 
 Usage:
     python3 tools/optimize.py --check
@@ -32,7 +32,7 @@ def c_msg(m):
 
 
 def build_hc16_table():
-    """Exact bounded-composition DP T[m, s] for L = 44, w = 16, Sigma = 219 (`BLINCS144_SPEC.pdf` v2.0 §3.2)."""
+    """Exact bounded-composition DP T[m, s] for L = 44, w = 16, Sigma = 219 (`BLINCS144_SPEC.pdf` (`PID = 0x59`) §3.2)."""
     t = [[0] * (WOTS_SIGMA + 1) for _ in range(WOTS_LEN + 1)]
     t[0][0] = 1
     for m in range(1, WOTS_LEN + 1):
@@ -46,7 +46,7 @@ def build_hc16_table():
 
 
 def run_check():
-    # 1. Exact wire layout (`BLINCS144_SPEC.pdf` v2.0 §4.2: 9,712 bytes, zero padding bits).
+    # 1. Exact wire layout (`BLINCS144_SPEC.pdf` (`PID = 0x59`) §4.2: 9,712 bytes, zero padding bits).
     fors_bytes = FORS_K * (N + FORS_A * N)
     low_ht_bytes = 4 * (WOTS_LEN + 7) * N
     top_ht_bytes = (WOTS_LEN + 14) * N
@@ -54,7 +54,7 @@ def run_check():
     if (fors_bytes, low_ht_bytes, top_ht_bytes, sig_bytes) != (4420, 4080, 1160, 9712):
         raise RuntimeError(f"wire layout mismatch: {(fors_bytes, low_ht_bytes, top_ht_bytes, sig_bytes)}")
 
-    # 2. Exact Hypercube slice cardinality T[44, 219] > 2^160 and Row-43 SHA-256 (`BLINCS144_SPEC.pdf` v2.0 §3.2 & §6.3).
+    # 2. Exact Hypercube slice cardinality T[44, 219] > 2^160 and Row-43 SHA-256 (`BLINCS144_SPEC.pdf` (`PID = 0x59`) §3.2 & §6.3).
     t = build_hc16_table()
     if t[44][219] != 1_526_061_977_854_536_335_079_901_097_985_625_972_757_457_692_416:
         raise RuntimeError(f"unexpected T[44, 219] = {t[44][219]}")
@@ -65,7 +65,7 @@ def run_check():
     if row43_sha != "214e1e15c7f4e13504055b6113a46a189d7292673ce8543a300d9d5ae1f29cc9":
         raise RuntimeError(f"Row-43 SHA-256 mismatch: {row43_sha}")
 
-    # 3. Exact zero-variance BLAKE3 compression counts (`BLINCS144_SPEC.pdf` v2.0 §4.4).
+    # 3. Exact zero-variance BLAKE3 compression counts (`BLINCS144_SPEC.pdf` (`PID = 0x59`) §4.4).
     per_wots_leaf = WOTS_PAIRS + WOTS_LEN * WOTS_STEPS + (WOTS_LEN - 1)  # 22 + 660 + 43 = 725
     keygen_comps = (1 << 14) * per_wots_leaf + ((1 << 14) - 1)
     if keygen_comps != 11_894_783:
@@ -115,7 +115,7 @@ def run_check():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--check", action="store_true", help="verify exact BLINCS144_SPEC.pdf v2.0 parameters, wire layout, HC16 table, and compression counts")
+    ap.add_argument("--check", action="store_true", help="verify exact BLINCS144_SPEC.pdf (PID = 0x59) parameters, wire layout, HC16 table, and compression counts")
     args = ap.parse_args()
     if not args.check:
         ap.print_help()

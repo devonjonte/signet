@@ -1,7 +1,7 @@
 use crate::engine::{Dispatch, HashEngine, tree_hasher};
 use blake3_servil_core::{Mode, convenience, initialize};
 
-/// Permanent suite identifier for this BLINCS-144 parameter set (`BLINCS144_SPEC.pdf` v2.0, `PID = 0x59`, `2^40` budget).
+/// Permanent suite identifier for this BLINCS-144 parameter set (`BLINCS144_SPEC.pdf` (`PID = 0x59`), `PID = 0x59`, `2^40` budget).
 pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14";
 /// Single-byte protocol identifier (`PID = 0x59`) prefixed to every structured BLINCS-144 domain.
 pub const PID: u8 = 0x59;

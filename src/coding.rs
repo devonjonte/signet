@@ -1,6 +1,6 @@
 //! Encoding and bit-extraction primitives for `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14` (`PID = 0x59`):
 //! - Deterministic Hypercube constant-sum Winternitz unranking (`HC16`: `w = 16, len = 44, Sigma = 219`,
-//!   `BLINCS144_SPEC.pdf` v2.0 §3.2) using a tiered `U160` / `u128` / `u64` DP table initialized once
+//!   `BLINCS144_SPEC.pdf` (`PID = 0x59`) §3.2) using a tiered `U160` / `u128` / `u64` DP table initialized once
 //!   on the heap (`~158 KiB`, zero binary ROM bloat, `< 8 KiB` one-time build stack, `< 1 KiB` query
 //!   stack, zero `u128` division).
 //! - LSB-first 12-bit FORS index extraction (`k = 17, a = 12`, `BLINCS144_SPEC.pdf` §3.1).

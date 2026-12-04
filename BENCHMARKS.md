@@ -1,4 +1,4 @@
-# Benchmarks — Signet BLINCS-144 v2.0 Hypercube (`PID = 0x59`)
+# Benchmarks — Signet BLINCS-144-0x59
 
 Exact single-core measurements of **`BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14`** (`PID = 0x59`, `9,712`-byte imprints, `40`-byte `SignetId`, exact zero-variance `1,595` Verify compressions on 0–64 B messages) linked against crates.io **`blake3-servil-core = "=0.15.0"`** (`0.15.0+17c33b53947bc29db51a058ec5f9ff304021626b`), measured via [`devonjonte/bench-sigs`](https://github.com/devonjonte/bench-sigs) (`d56a26702ced`, `signet` @ `26514a9fcd0d878b9277cb4d377e31018e5278e9`).
 

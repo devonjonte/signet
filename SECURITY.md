@@ -2,7 +2,7 @@
 
 ## Status
 
-> **Pre-1.0 — Experimental & Unsupported.** Signet (`signet 0.1.0`, implementing **BLINCS-144 v2.0** `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14`, `PID = 0x59`) is under active development. Its wire format, key-derivation contexts, and APIs may change incompatibly before 1.0, there is no support commitment, and **no independent human cryptographic audit has been performed**. Do not rely on Signet / BLINCS-144 to protect high-value assets until independent review is complete.
+> **Pre-1.0 — Experimental & Unsupported.** Signet (`signet 0.1.0`, implementing **BLINCS-144-0x59** `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14`, `PID = 0x59`) is under active development. Its wire format, key-derivation contexts, and APIs may change incompatibly before 1.0, there is no support commitment, and **no independent human cryptographic audit has been performed**. Do not rely on Signet / BLINCS-144 to protect high-value assets until independent review is complete.
 
 ## Reporting a vulnerability
 
@@ -36,6 +36,6 @@ Where this repository records digests, it records both SHA-256 and BLAKE3:
 - `test_vectors/edge-vectors.json` (5 boundary vectors):
   - SHA-256: `649c534b39fcbb21efcb297ab40d450500bf9d0af9e91e2884e3773e88632cef`
   - BLAKE3:  `b50c96430b2ed72141d94f3141162d3f570b10ac353b793484c2010bb16c27c7`
-- `test_vectors/blincs144_0x59_kat.json` (`BLINCS144_SPEC.pdf` v2.0 §6.2 end-to-end Vectors A, B, C):
+- `test_vectors/blincs144_0x59_kat.json` (`BLINCS144_SPEC.pdf` (`PID = 0x59`) §6.2 end-to-end Vectors A, B, C):
   - SHA-256: `931719f0e18a04a8d716bad494cafe01547544249ed23f22ab85e69fd2e9a61d`
   - BLAKE3:  `f261a58e9e2ebc05d318947fe34915bd74d479626533f49f9a642aca6bd14319`
