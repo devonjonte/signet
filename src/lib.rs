@@ -254,18 +254,18 @@ pub(crate) fn compute_subset_digest(vk: &[u8; SIGNET_ID_LEN], j: BottomAddr, k_j
     keyed(vk, &input)
 }
 
-/// A 5,760-byte `BLINCS-BLAKE3-q40-7-7-7-7-14` imprint (proof produced by pressing a [`Signet`] onto a context and message).
+/// A 6,720-byte `BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14` imprint (proof produced by pressing a [`Signet`] onto a context and message).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Imprint([u8; IMPRINT_LEN]);
 
 impl Imprint {
-    /// Wrap a raw 5,760-byte imprint array.
+    /// Wrap a raw 6,720-byte imprint array.
     #[must_use]
     pub fn from_bytes(bytes: &[u8; IMPRINT_LEN]) -> Self {
         Self(*bytes)
     }
 
-    /// Borrow the raw 5,760 imprint bytes.
+    /// Borrow the raw 6,720 imprint bytes.
     pub fn as_bytes(&self) -> &[u8; IMPRINT_LEN] {
         &self.0
     }
@@ -304,7 +304,7 @@ impl fmt::Debug for Imprint {
     }
 }
 
-/// A publisher's self-certifying 32-byte identifier and its complete `BLINCS-BLAKE3-q40-7-7-7-7-14`
+/// A publisher's self-certifying 32-byte identifier and its complete `BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14`
 /// verifying key (`pk_seed || root`).
 ///
 /// Receiving a `SignetId` does not authenticate the sender: obtain the expected `SignetId` from a

@@ -188,12 +188,14 @@ impl U128 {
 fn build_hc16_row35() -> [U128; HC16_S_LEN] {
     let mut row = [U128::ZERO; HC16_S_LEN];
     row[0] = U128::ONE;
-    for _m in 1..WOTS_LEN {
+    for m in 1..WOTS_LEN {
+        let s_hi = (m * usize::from(WOTS_STEPS)).min(WOTS_SIGMA);
+        let win_lo = (s_hi + 1).saturating_sub(WOTS_W);
         let mut running = U128::ZERO;
-        for &val in &row[HC16_S_LEN - WOTS_W..HC16_S_LEN] {
+        for &val in &row[win_lo..=s_hi] {
             running = running.add_exact(val);
         }
-        let mut s = HC16_S_LEN;
+        let mut s = s_hi + 1;
         while s > 0 {
             s -= 1;
             let old_s = row[s];
