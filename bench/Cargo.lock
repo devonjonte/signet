@@ -4,18 +4,18 @@ version = 4
 
 [[package]]
 name = "blake3-servil-core"
-version = "0.13.0+2ad2359fe4811f3c4cd8d11d3fd25dac7e30e8df"
+version = "0.14.0+e639307ba389f1531b964764405094269eee6373"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bca9e3f552cef6f98aa61b2b24cb96b994260fc62fadef6bb1f2b730685f0f7c"
+checksum = "0504c8f18e7c9afe86c77986087e3c953fdfc3a5aee76abd0208edf6ab3f863b"
 dependencies = [
  "blake3-servil-version",
 ]
 
 [[package]]
 name = "blake3-servil-version"
-version = "0.13.0+2ad2359fe4811f3c4cd8d11d3fd25dac7e30e8df"
+version = "0.14.0+e639307ba389f1531b964764405094269eee6373"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "abae203947816a677e8d17532a06120aecc57bdf9bb7a2f82cfb674b31d33532"
+checksum = "72286b40038707c0d3440858172171bfca38efc9b2432d10fa40133f2174774d"
 
 [[package]]
 name = "cfg-if"

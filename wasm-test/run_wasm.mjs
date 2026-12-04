@@ -1,7 +1,7 @@
-// Execute the freestanding #![no_std] wasm32-unknown-unknown build of `signet-verify`
+// Execute the freestanding #![no_std] wasm32-unknown-unknown build of `signet-verify` (BLINCS-144, PID = 0x57)
 // under Node 24's native WebAssembly engine, verifying:
 //   1. Zero WASM imports (strictly freestanding: no WASI, no JS host imports, no allocator).
-//   2. All 6 official vectors (reference-imprint-1.bin + 5 edge-vectors.json including raw ctx32)
+//   2. All 9 vectors (reference-imprint-1.bin + 5 edge-vectors.json + 3 BLINCS144_SPEC.pdf §6.2 KATs)
 //      pass BOTH one-shot and chunked streaming verification inside WASM.
 //   3. Negative cases (tampered signature byte, wrong SignetId, wrong Context, 256-byte
 //      ContextTooLong) fail closed inside WASM.
@@ -36,10 +36,10 @@ function loadAndRun(id, sig, ctx, msg, chunkSize, rawCtx32 = 0) {
   return verify_both(ctx.length, msg.length, chunkSize, rawCtx32);
 }
 
-const id = hexBytes("8e6e67ad8b7a7cc6570a99fcb64d937d5d3ac40c3427dd19d334a658fd9165e0");
+const id = hexBytes("3cec5191754c1b8dda487055ab1e81472595a8b830b68cdf5d4120e991a296a136d8bf43c34c4f36");
 const refSig = new Uint8Array(fs.readFileSync(path.join(ROOT, "test_vectors", "reference-imprint-1.bin")));
-const refCtx = new TextEncoder().encode("BLINCS-BLAKE3-q40-7-7-7-7-14 reference vector v1");
-const refMsg = new TextEncoder().encode("hello, BLINCS");
+const refCtx = new TextEncoder().encode("BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14 reference vector v1");
+const refMsg = new TextEncoder().encode("hello, BLINCS-144");
 
 if (loadAndRun(id, refSig, refCtx, refMsg, 7) !== 0) {
   throw new Error("WASM reference vector failed");
@@ -47,11 +47,11 @@ if (loadAndRun(id, refSig, refCtx, refMsg, 7) !== 0) {
 
 // Negative checks in WASM: tampered imprint, wrong ID, wrong context, 256-byte ContextTooLong.
 const badSig = refSig.slice();
-badSig[3200] ^= 1;
+badSig[4472] ^= 1;
 if (loadAndRun(id, badSig, refCtx, refMsg, 7) !== 1) throw new Error("WASM accepted tampered sig");
 
 const badId = id.slice();
-badId[31] ^= 1;
+badId[39] ^= 1;
 if (loadAndRun(badId, refSig, refCtx, refMsg, 7) !== 1) throw new Error("WASM accepted wrong SignetId");
 
 if (loadAndRun(id, refSig, new Uint8Array(0), refMsg, 7) !== 1) throw new Error("WASM accepted wrong context");
@@ -76,8 +76,8 @@ for (const v of edge) {
   if (rc !== 0) throw new Error(`WASM edge vector ${v.name} failed with code ${rc}`);
 }
 
-// All 3 official BLINCS_SPEC.pdf (john/spec-v2-kats) end-to-end KAT vectors (`vec_a`, `vec_b`, `vec_c`).
-const specKat = JSON.parse(fs.readFileSync(path.join(ROOT, "test_vectors", "blincs_0x56_kat.json"), "utf8"));
+// All 3 official BLINCS144_SPEC.pdf §6.2 end-to-end KAT vectors (`vec_a`, `vec_b`, `vec_c`).
+const specKat = JSON.parse(fs.readFileSync(path.join(ROOT, "test_vectors", "blincs144_0x57_kat.json"), "utf8"));
 const katId = hexBytes(specKat.keypair.v);
 for (const [name, vec] of Object.entries(specKat.end_to_end)) {
   const sig = hexBytes(vec.sig_hex);
@@ -87,12 +87,12 @@ for (const [name, vec] of Object.entries(specKat.end_to_end)) {
     throw new Error(`WASM spec KAT ${name} failed`);
   }
   const bad = sig.slice();
-  bad[5759] ^= 1;
+  bad[8711] ^= 1;
   if (loadAndRun(katId, bad, ctx32, msg, 137, 1) !== 1) {
     throw new Error(`WASM accepted tampered spec KAT ${name}`);
   }
 }
 
 console.log(
-  `WASM freestanding signet-verify PASSED: ${(wasmBytes.length / 1024).toFixed(1)} KiB .wasm, 0 imports, 9/9 vectors + 7 negative checks verified.`
+  `WASM freestanding signet-verify (BLINCS-144) PASSED: ${(wasmBytes.length / 1024).toFixed(1)} KiB .wasm, 0 imports, 9/9 vectors + 7 negative checks verified.`
 );

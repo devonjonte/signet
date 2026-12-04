@@ -1,5 +1,5 @@
 //! Standalone `#![no_std]`, zero-allocation, zero-table verifier for
-//! **`BLINCS-BLAKE3-q40-7-7-7-7-14`** (`PID = 0x56`) signatures (`5,760` bytes).
+//! **`BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14`** (`BLINCS-144`, `PID = 0x57`) signatures (`8,712` bytes).
 //!
 //! **Pre-1.0 experimental software (unsupported):** wire formats, context strings, and APIs may
 //! change before 1.0, and no independent human cryptographic audit has been performed.
@@ -22,20 +22,20 @@ use core::array::TryFromSliceError;
 use core::error::Error;
 use core::fmt;
 
-/// Permanent suite identifier (`BLINCS_SPEC.pdf`, `PID = 0x56`, `2^40` budget).
-pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q40-7-7-7-7-14";
-/// Single-byte protocol identifier (`PID = 0x56`).
-pub const PID: u8 = 0x56;
-/// Byte length of a [`SignetId`] wire encoding (`32` bytes: `pk_seed || root`).
-pub const SIGNET_ID_LEN: usize = 32;
+/// Permanent suite identifier (`BLINCS144_SPEC.pdf`, `PID = 0x57`, `2^40` budget).
+pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14";
+/// Single-byte protocol identifier (`PID = 0x57`).
+pub const PID: u8 = 0x57;
+/// Byte length of a [`SignetId`] wire encoding (`40` bytes: `pk_seed || root`).
+pub const SIGNET_ID_LEN: usize = 40;
 /// Byte length of the normative fixed-width application context (`ctx32`: `32` bytes).
 pub const CTX32_LEN: usize = 32;
-/// Byte length of a `BLINCS-BLAKE3-q40-7-7-7-7-14` signature (`5,760` bytes).
-pub const IMPRINT_LEN: usize = 5_760;
+/// Byte length of a `BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14` signature (`8,712` bytes).
+pub const IMPRINT_LEN: usize = 8_712;
 /// Maximum byte length of a variable-length [`Context`] label (`255` bytes).
 pub const MAX_CONTEXT_LEN: usize = 255;
 
-const N: usize = 16;
+const N: usize = 20;
 const SALT_LEN: usize = 32;
 const HT_LAYERS: usize = 5;
 const HT_LOW_LAYERS: usize = 4;
@@ -44,11 +44,11 @@ const HT_TOP_HEIGHT: usize = 14;
 const HYPER_BITS: usize = HT_LOW_LAYERS * HT_LOW_HEIGHT + HT_TOP_HEIGHT;
 const HYPER_MASK: u64 = (1u64 << HYPER_BITS) - 1;
 
-const WOTS_STEPS: u8 = 63;
-const WOTS_LEN1: usize = 22;
-const WOTS_LEN: usize = 24;
+const WOTS_STEPS: u8 = 31;
+const WOTS_LEN1: usize = 32;
+const WOTS_LEN: usize = 34;
 
-const FORS_K: usize = 15;
+const FORS_K: usize = 17;
 const FORS_A: usize = 12;
 const FORS_T: usize = 1 << FORS_A;
 const FORS_LAYER_BYTE: u8 = 0xFF;
@@ -63,13 +63,14 @@ const WIRE_HT_OFF: usize = WIRE_FORS_OFF + FORS_SECTION_LEN;
 const WIRE_HT_TOP_OFF: usize = WIRE_HT_OFF + HT_LOW_LAYERS * HT_LOW_LAYER_LEN;
 
 const _: () = {
-    assert!(HYPER_BITS == 42 && FORS_T == 4_096 && FORS_RECORD_LEN == 208 && FORS_SECTION_LEN == 3_120);
-    assert!(HT_LOW_LAYER_LEN == 496 && HT_TOP_LAYER_LEN == 608);
-    assert!(WIRE_KJ_OFF == 32 && WIRE_FORS_OFF == 48 && WIRE_HT_OFF == 3_168 && WIRE_HT_TOP_OFF == 5_152);
+    assert!(N == 20 && SIGNET_ID_LEN == 40 && WOTS_LEN1 == 32 && WOTS_LEN == 34 && WOTS_STEPS == 31);
+    assert!(HYPER_BITS == 42 && FORS_K == 17 && FORS_T == 4_096 && FORS_RECORD_LEN == 260 && FORS_SECTION_LEN == 4_420);
+    assert!(HT_LOW_LAYER_LEN == 820 && HT_TOP_LAYER_LEN == 960);
+    assert!(WIRE_KJ_OFF == 32 && WIRE_FORS_OFF == 52 && WIRE_HT_OFF == 4_472 && WIRE_HT_TOP_OFF == 7_752);
     assert!(WIRE_HT_TOP_OFF + HT_TOP_LAYER_LEN == IMPRINT_LEN);
 };
 
-// Public verifier variable-length context KDF (`BLINCS_SPEC.pdf` §1).
+// Public verifier variable-length context KDF (`BLINCS144_SPEC.pdf` §1).
 const CTX_CTX32: &str = "BLINCS-ctx32-v1";
 
 #[derive(Clone, Copy)]
@@ -82,6 +83,7 @@ enum DomainTag {
     WotsOtkNode = 0x08,
     Node = 0x09,
     HCommitNode = 0x0A,
+    KdfVk = 0x0B,
 }
 
 #[inline]
@@ -115,23 +117,26 @@ fn domain_header(tag: DomainTag, a: u8, b: u8, index: u64, word: u32) -> [u8; 16
 
 #[inline]
 fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
-    let val = u128::from_le_bytes(*y);
     let mut v = [0u8; WOTS_LEN];
     let mut checksum = 0u32;
-    for (c, slot) in v[..WOTS_LEN1].iter_mut().enumerate() {
-        let digit = u8::try_from((val >> (6 * c)) & 63).unwrap();
-        *slot = digit;
-        checksum += u32::from(WOTS_STEPS - digit);
+    for chunk_idx in 0..4usize {
+        let base = chunk_idx * 5;
+        let word = u64::from_le_bytes([y[base], y[base + 1], y[base + 2], y[base + 3], y[base + 4], 0, 0, 0]);
+        for j in 0..8usize {
+            let digit = u8::try_from((word >> (5 * j)) & 31).unwrap();
+            v[chunk_idx * 8 + j] = digit;
+            checksum += u32::from(WOTS_STEPS - digit);
+        }
     }
-    v[22] = u8::try_from(checksum & 63).unwrap();
-    v[23] = u8::try_from(checksum >> 6).unwrap();
+    v[32] = u8::try_from(checksum & 31).unwrap();
+    v[33] = u8::try_from(checksum >> 5).unwrap();
     v
 }
 
 #[inline]
 fn extract_fors_indices(x: &[u8; 32]) -> [u16; FORS_K] {
     let mut out = [0u16; FORS_K];
-    for pair in 0..7 {
+    for pair in 0..8usize {
         let base = pair * 3;
         let b0 = u16::from(x[base]);
         let b1 = u16::from(x[base + 1]);
@@ -139,8 +144,32 @@ fn extract_fors_indices(x: &[u8; 32]) -> [u16; FORS_K] {
         out[2 * pair] = b0 | ((b1 & 0x0F) << 8);
         out[2 * pair + 1] = (b1 >> 4) | (b2 << 4);
     }
-    out[14] = u16::from(x[21]) | ((u16::from(x[22]) & 0x0F) << 8);
+    out[16] = u16::from(x[24]) | ((u16::from(x[25]) & 0x0F) << 8);
     out
+}
+
+/// Fold `nodes[..width]` in adjacent ordered pairs under `tag` and `layer`, promoting any
+/// trailing unpaired node unchanged (`H_COMMIT_NODE` 18 -> 1 and `WOTS_OTK_NODE` 34 -> 1).
+fn fold_odd_promote(p: &[u8; 32], tag: DomainTag, layer: u8, index: u64, nodes: &mut [[u8; N]], mut width: usize) -> [u8; N] {
+    let mut b56 = [0u8; 56];
+    let mut h = 0u8;
+    while width > 1 {
+        let parents = width / 2;
+        for u in 0..parents {
+            b56[..16].copy_from_slice(&domain_header(tag, layer, h, index, u32::try_from(u).unwrap()));
+            b56[16..36].copy_from_slice(&nodes[2 * u]);
+            b56[36..56].copy_from_slice(&nodes[2 * u + 1]);
+            nodes[u] = keyed_n(p, &b56);
+        }
+        if (width & 1) == 1 {
+            nodes[parents] = nodes[width - 1];
+            width = parents + 1;
+        } else {
+            width = parents;
+        }
+        h += 1;
+    }
+    nodes[0]
 }
 
 /// Returned by [`Context::try_new`] when a variable-length context slice exceeds [`MAX_CONTEXT_LEN`] (`255`) bytes.
@@ -165,6 +194,9 @@ enum ContextKind<'a> {
 }
 
 /// Application domain-separation context (`0..=255` B label or raw 32-byte normative `ctx32`).
+///
+/// Applications using variable-length labels should not mix [`Context::new`] and
+/// [`Context::from_ctx32`] under the same key (`BLINCS144_SPEC.pdf` §1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Context<'a>(ContextKind<'a>);
 
@@ -186,7 +218,7 @@ impl<'a> Context<'a> {
         Ok(Self(ContextKind::Label(bytes)))
     }
 
-    /// Wrap a raw 32-byte normative BLINCS `ctx32` directly without hashing (`BLINCS_SPEC.pdf` §1).
+    /// Wrap a raw 32-byte normative BLINCS-144 `ctx32` directly without hashing (`BLINCS144_SPEC.pdf` §1).
     pub const fn from_ctx32(ctx32: &'a [u8; CTX32_LEN]) -> Self {
         Self(ContextKind::Raw32(ctx32))
     }
@@ -216,7 +248,7 @@ pub struct InvalidImprint;
 
 impl fmt::Display for InvalidImprint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("invalid BLINCS imprint")
+        f.write_str("invalid BLINCS-144 imprint")
     }
 }
 
@@ -235,24 +267,24 @@ impl fmt::Display for StreamVerifyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MessageTooLong => f.write_str("streamed message length exceeds u64::MAX bytes"),
-            Self::InvalidImprint => f.write_str("invalid BLINCS imprint"),
+            Self::InvalidImprint => f.write_str("invalid BLINCS-144 imprint"),
         }
     }
 }
 
 impl Error for StreamVerifyError {}
 
-/// Zero-copy borrowed reference to a 5,760-byte `BLINCS-BLAKE3-q40-7-7-7-7-14` signature.
+/// Zero-copy borrowed reference to an 8,712-byte `BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14` signature.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ImprintRef<'a>(&'a [u8; IMPRINT_LEN]);
 
 impl<'a> ImprintRef<'a> {
-    /// Borrow a fixed-length 5,760-byte imprint array.
+    /// Borrow a fixed-length 8,712-byte imprint array.
     pub const fn from_bytes(bytes: &'a [u8; IMPRINT_LEN]) -> Self {
         Self(bytes)
     }
 
-    /// Borrow the underlying 5,760-byte imprint array.
+    /// Borrow the underlying 8,712-byte imprint array.
     pub const fn as_bytes(&self) -> &'a [u8; IMPRINT_LEN] {
         self.0
     }
@@ -290,17 +322,17 @@ impl fmt::Debug for ImprintRef<'_> {
     }
 }
 
-/// A publisher's self-certifying 32-byte `BLINCS-BLAKE3-q40-7-7-7-7-14` identifier and verifying key (`pk_seed || root`).
+/// A publisher's self-certifying 40-byte `BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14` identifier and verifying key (`pk_seed || root`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SignetId([u8; SIGNET_ID_LEN]);
 
 impl SignetId {
-    /// Construct a `SignetId` from its 32-byte wire encoding (`pk_seed || root`).
+    /// Construct a `SignetId` from its 40-byte wire encoding (`pk_seed || root`).
     pub const fn from_bytes(bytes: &[u8; SIGNET_ID_LEN]) -> Self {
         Self(*bytes)
     }
 
-    /// Borrow the raw 32-byte wire encoding (`pk_seed || root`).
+    /// Borrow the raw 40-byte wire encoding (`pk_seed || root`).
     pub const fn as_bytes(&self) -> &[u8; SIGNET_ID_LEN] {
         &self.0
     }
@@ -317,17 +349,25 @@ impl SignetId {
         out
     }
 
-    fn derive_k1(&self, r: &[u8; SALT_LEN], ctx: Context<'_>) -> [u8; 32] {
+    fn derive_kv(&self, p: &[u8; 32]) -> [u8; 32] {
+        let mut buf = [0u8; 36];
+        buf[0] = PID;
+        buf[1] = DomainTag::KdfVk as u8;
+        buf[16..36].copy_from_slice(&self.0[N..]);
+        keyed(p, &buf)
+    }
+
+    fn derive_k1(kv: &[u8; 32], r: &[u8; SALT_LEN], ctx: Context<'_>) -> [u8; 32] {
         let ctx32 = ctx.to_ctx32();
         let mut buf = [0u8; 96];
         buf[0] = PID;
         buf[1] = DomainTag::KdfMsg as u8;
         buf[32..64].copy_from_slice(r);
         buf[64..96].copy_from_slice(&ctx32);
-        keyed(&self.0, &buf)
+        keyed(kv, &buf)
     }
 
-    /// Verify a 5,760-byte imprint against `ctx` and an in-memory `message` slice (zero allocation).
+    /// Verify an 8,712-byte imprint against `ctx` and an in-memory `message` slice (zero allocation).
     #[must_use = "imprint verification result must be checked"]
     pub fn verify(&self, ctx: Context<'_>, message: &[u8], imprint: ImprintRef<'_>) -> Result<(), InvalidImprint> {
         let mut v = self.verifier(ctx, imprint);
@@ -337,33 +377,34 @@ impl SignetId {
 
     /// Begin incremental, single-pass streaming verification of `imprint` under `ctx` (zero allocation).
     pub fn verifier<'a>(&self, ctx: Context<'_>, imprint: ImprintRef<'a>) -> Verifier<'a> {
-        let k_1 = self.derive_k1(imprint.salt(), ctx);
-        Verifier { id: *self, imprint, hasher: blake3::Hasher::new_keyed(&k_1), total_bytes: 0, overflowed: false }
+        let p = self.public_key();
+        let kv = self.derive_kv(&p);
+        let k_1 = Self::derive_k1(&kv, imprint.salt(), ctx);
+        Verifier { id: *self, p, kv, imprint, hasher: blake3::Hasher::new_keyed(&k_1), total_bytes: 0, overflowed: false }
     }
 
-    fn verify_with_mu(&self, mu: &[u8; 32], imprint: ImprintRef<'_>) -> Result<(), InvalidImprint> {
-        let p = self.public_key();
+    fn verify_with_mu(&self, p: &[u8; 32], kv: &[u8; 32], mu: &[u8; 32], imprint: ImprintRef<'_>) -> Result<(), InvalidImprint> {
         let root = self.root();
         let j = u64::from_le_bytes(mu[..8].try_into().unwrap()) & HYPER_MASK;
         let k_j = imprint.subset_key();
 
-        let mut subset_in = [0u8; 60];
+        let mut subset_in = [0u8; 64];
         subset_in[0] = PID;
         subset_in[1] = DomainTag::HSubset as u8;
         subset_in[4..12].copy_from_slice(&j.to_le_bytes());
-        subset_in[12..28].copy_from_slice(k_j);
-        subset_in[28..60].copy_from_slice(mu);
-        let x = keyed(&self.0, &subset_in);
+        subset_in[12..32].copy_from_slice(k_j);
+        subset_in[32..64].copy_from_slice(mu);
+        let x = keyed(kv, &subset_in);
 
-        let mut node = fors_verify(&p, j, k_j, &x, imprint.fors());
+        let mut node = fors_verify(p, j, k_j, &x, imprint.fors());
         for layer in 0..HT_LAYERS {
             let h_l = if layer == HT_LAYERS - 1 { HT_TOP_HEIGHT } else { HT_LOW_HEIGHT };
             let shift = layer * HT_LOW_HEIGHT;
             let global_idx = j >> shift;
-            node = verify_layer(&p, u8::try_from(layer).unwrap(), h_l, global_idx, &node, imprint.layer(layer));
+            node = verify_layer(p, u8::try_from(layer).unwrap(), h_l, global_idx, &node, imprint.layer(layer));
         }
 
-        if constant_time_eq::constant_time_eq_16(&node, &root) { Ok(()) } else { Err(InvalidImprint) }
+        if constant_time_eq::constant_time_eq_n::<N>(&node, &root) { Ok(()) } else { Err(InvalidImprint) }
     }
 }
 
@@ -389,6 +430,8 @@ impl fmt::Debug for SignetId {
 #[must_use = "imprint verification is not complete until finalize() succeeds"]
 pub struct Verifier<'a> {
     id: SignetId,
+    p: [u8; 32],
+    kv: [u8; 32],
     imprint: ImprintRef<'a>,
     hasher: blake3::Hasher,
     total_bytes: u64,
@@ -430,7 +473,7 @@ impl Verifier<'_> {
             return Err(StreamVerifyError::MessageTooLong);
         }
         let mu = *self.hasher.finalize().as_bytes();
-        self.id.verify_with_mu(&mu, self.imprint).map_err(|_| StreamVerifyError::InvalidImprint)
+        self.id.verify_with_mu(&self.p, &self.kv, &mu, self.imprint).map_err(|_| StreamVerifyError::InvalidImprint)
     }
 }
 
@@ -439,49 +482,38 @@ fn fors_verify(p: &[u8; 32], j: u64, k_j: &[u8; N], x: &[u8; 32], fors_sig: &[u8
     let mut commit = [[0u8; N]; 1 + FORS_K];
     commit[0] = *k_j;
 
-    let mut b32 = [0u8; 32];
-    let mut b48 = [0u8; 48];
+    let mut b36 = [0u8; 36];
+    let mut b56 = [0u8; 56];
     for (r, &x_r) in indices.iter().enumerate() {
-        let g = r * FORS_T + usize::from(x_r);
+        let g = u32::try_from(r).unwrap() * u32::try_from(FORS_T).unwrap() + u32::from(x_r);
         let rec_off = r * FORS_RECORD_LEN;
-        b32[..16].copy_from_slice(&domain_header(DomainTag::ForsLeaf, 0, 0, j, u32::try_from(g).unwrap()));
-        b32[16..32].copy_from_slice(&fors_sig[rec_off..rec_off + N]);
-        let mut cur = keyed_n(p, &b32);
+        b36[..16].copy_from_slice(&domain_header(DomainTag::ForsLeaf, 0, 0, j, g));
+        b36[16..36].copy_from_slice(&fors_sig[rec_off..rec_off + N]);
+        let mut cur = keyed_n(p, &b36);
 
         for h in 0..FORS_A {
             let sib_off = rec_off + N + h * N;
             let sib = &fors_sig[sib_off..sib_off + N];
-            let u = u32::try_from(g >> (h + 1)).unwrap();
-            b48[..16].copy_from_slice(&domain_header(DomainTag::Node, FORS_LAYER_BYTE, u8::try_from(h).unwrap(), j, u));
+            let u = g >> (h + 1);
+            b56[..16].copy_from_slice(&domain_header(DomainTag::Node, FORS_LAYER_BYTE, u8::try_from(h).unwrap(), j, u));
             if ((g >> h) & 1) == 0 {
-                b48[16..32].copy_from_slice(&cur);
-                b48[32..48].copy_from_slice(sib);
+                b56[16..36].copy_from_slice(&cur);
+                b56[36..56].copy_from_slice(sib);
             } else {
-                b48[16..32].copy_from_slice(sib);
-                b48[32..48].copy_from_slice(&cur);
+                b56[16..36].copy_from_slice(sib);
+                b56[36..56].copy_from_slice(&cur);
             }
-            cur = keyed_n(p, &b48);
+            cur = keyed_n(p, &b56);
         }
         commit[1 + r] = cur;
     }
 
-    let mut width = 1 + FORS_K;
-    for h in 0..4u8 {
-        let parents = width / 2;
-        for u in 0..parents {
-            b48[..16].copy_from_slice(&domain_header(DomainTag::HCommitNode, 0, h, j, u32::try_from(u).unwrap()));
-            b48[16..32].copy_from_slice(&commit[2 * u]);
-            b48[32..48].copy_from_slice(&commit[2 * u + 1]);
-            commit[u] = keyed_n(p, &b48);
-        }
-        width = parents;
-    }
-    commit[0]
+    fold_odd_promote(p, DomainTag::HCommitNode, 0, j, &mut commit, 1 + FORS_K)
 }
 
 fn verify_layer(p: &[u8; 32], layer: u8, h_l: usize, global_idx: u64, val: &[u8; N], layer_sig: &[u8]) -> [u8; N] {
     let digits = encode_wots(val);
-    let mut b32 = [0u8; 32];
+    let mut b36 = [0u8; 36];
     let mut nodes = [[0u8; N]; WOTS_LEN];
 
     for (c, &v_c) in digits.iter().enumerate() {
@@ -489,53 +521,33 @@ fn verify_layer(p: &[u8; 32], layer: u8, h_l: usize, global_idx: u64, val: &[u8;
         cur.copy_from_slice(&layer_sig[c * N..(c + 1) * N]);
         let start = WOTS_STEPS - v_c;
         for pos in start..WOTS_STEPS {
-            b32[..16].copy_from_slice(&domain_header(DomainTag::ChainStep, layer, u8::try_from(c).unwrap(), global_idx, u32::from(pos)));
-            b32[16..32].copy_from_slice(&cur);
-            cur = keyed_n(p, &b32);
+            b36[..16].copy_from_slice(&domain_header(DomainTag::ChainStep, layer, u8::try_from(c).unwrap(), global_idx, u32::from(pos)));
+            b36[16..36].copy_from_slice(&cur);
+            cur = keyed_n(p, &b36);
         }
         nodes[c] = cur;
     }
 
-    // Fold 24 -> 12 -> 6 -> 3 -> (1 + promote) -> 1 via `08 WOTS_OTK_NODE`.
-    let mut b48 = [0u8; 48];
-    let mut width = WOTS_LEN;
-    for h in 0..3u8 {
-        let parents = width / 2;
-        for u in 0..parents {
-            b48[..16].copy_from_slice(&domain_header(DomainTag::WotsOtkNode, layer, h, global_idx, u32::try_from(u).unwrap()));
-            b48[16..32].copy_from_slice(&nodes[2 * u]);
-            b48[32..48].copy_from_slice(&nodes[2 * u + 1]);
-            nodes[u] = keyed_n(p, &b48);
-        }
-        width = parents;
-    }
-    // h = 3: pair (0, 1) -> d0, promote node 2 unchanged.
-    b48[..16].copy_from_slice(&domain_header(DomainTag::WotsOtkNode, layer, 3, global_idx, 0));
-    b48[16..32].copy_from_slice(&nodes[0]);
-    b48[32..48].copy_from_slice(&nodes[1]);
-    let d0 = keyed_n(p, &b48);
-    // h = 4: pair (d0, promoted node 2) -> WOTS public key.
-    b48[..16].copy_from_slice(&domain_header(DomainTag::WotsOtkNode, layer, 4, global_idx, 0));
-    b48[16..32].copy_from_slice(&d0);
-    b48[32..48].copy_from_slice(&nodes[2]);
-    let mut cur = keyed_n(p, &b48);
+    // Fold 34 -> 17 -> 9 -> 5 -> 3 -> 2 -> 1 via `08 WOTS_OTK_NODE`.
+    let mut cur = fold_odd_promote(p, DomainTag::WotsOtkNode, layer, global_idx, &mut nodes, WOTS_LEN);
 
     // Climb h_l Merkle levels via `09 NODE`.
     let tree = global_idx >> h_l;
     let local = usize::try_from(global_idx & ((1u64 << h_l) - 1)).unwrap();
     let sibs = &layer_sig[WOTS_LEN * N..];
+    let mut b56 = [0u8; 56];
     for h in 0..h_l {
         let sib = &sibs[h * N..(h + 1) * N];
         let u = u32::try_from(local >> (h + 1)).unwrap();
-        b48[..16].copy_from_slice(&domain_header(DomainTag::Node, layer, u8::try_from(h).unwrap(), tree, u));
+        b56[..16].copy_from_slice(&domain_header(DomainTag::Node, layer, u8::try_from(h).unwrap(), tree, u));
         if ((local >> h) & 1) == 0 {
-            b48[16..32].copy_from_slice(&cur);
-            b48[32..48].copy_from_slice(sib);
+            b56[16..36].copy_from_slice(&cur);
+            b56[36..56].copy_from_slice(sib);
         } else {
-            b48[16..32].copy_from_slice(sib);
-            b48[32..48].copy_from_slice(&cur);
+            b56[16..36].copy_from_slice(sib);
+            b56[36..56].copy_from_slice(&cur);
         }
-        cur = keyed_n(p, &b48);
+        cur = keyed_n(p, &b56);
     }
     cur
 }

@@ -6,8 +6,8 @@ use std::io::{self, Cursor};
 use std::path::PathBuf;
 use std::process::Command;
 
-const INT_CTX: Context<'static> = Context::new(b"signet integration test v1");
-const REF_CTX: Context<'static> = Context::new(b"BLINCS-BLAKE3-q40-7-7-7-7-14 reference vector v1");
+const INT_CTX: Context<'static> = Context::new(b"signet-144 integration test v1");
+const REF_CTX: Context<'static> = Context::new(b"BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14 reference vector v1");
 
 fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("signet-int-{}-{tag}", std::process::id()));
@@ -125,7 +125,7 @@ fn reference_vector_verifies_via_public_api() {
     let sig = Imprint::try_from(raw.as_slice()).unwrap();
     let seed: [u8; SEED_LEN] = core::array::from_fn(|i| u8::try_from(i).unwrap());
     let expected_publisher = Signet::from_seed(&seed).id();
-    expected_publisher.verify(REF_CTX, b"hello, BLINCS", &sig).unwrap();
-    assert_eq!(expected_publisher.verify(REF_CTX, b"hello, blincs", &sig), Err(InvalidImprint));
-    assert_eq!(expected_publisher.verify(Context::EMPTY, b"hello, BLINCS", &sig), Err(InvalidImprint));
+    expected_publisher.verify(REF_CTX, b"hello, BLINCS-144", &sig).unwrap();
+    assert_eq!(expected_publisher.verify(REF_CTX, b"hello, blincs-144", &sig), Err(InvalidImprint));
+    assert_eq!(expected_publisher.verify(Context::EMPTY, b"hello, BLINCS-144", &sig), Err(InvalidImprint));
 }

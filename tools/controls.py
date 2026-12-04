@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Planted-fault positive controls for Signet (BLINCS-BLAKE3-q40-7-7-7-7-14, PID = 0x56).
+"""Planted-fault positive controls for Signet BLINCS-144 (BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14, PID = 0x57).
 
 Runs all mutations inside a disposable temporary copy (sharing target/ for speed),
 so the main repository checkout is never modified even if interrupted.
@@ -15,24 +15,24 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CONTROLS = [
     (
-        "Winternitz checksum digit v_22 computed in encode_wots()",
+        "Winternitz checksum digit v_32 computed in encode_wots()",
         "src/coding.rs",
-        "    v[22] = u8::try_from(checksum & 63).unwrap();",
-        "    v[22] = 0;",
+        "    v[32] = u8::try_from(checksum & 31).unwrap();",
+        "    v[32] = 0;",
         "coding_winternitz_and_fors_indices_are_exact",
     ),
     (
-        "Winternitz checksum digit v_23 computed in encode_wots()",
+        "Winternitz checksum digit v_33 computed in encode_wots()",
         "src/coding.rs",
-        "    v[23] = u8::try_from(checksum >> 6).unwrap();",
-        "    v[23] = 0;",
+        "    v[33] = u8::try_from(checksum >> 5).unwrap();",
+        "    v[33] = 0;",
         "coding_winternitz_and_fors_indices_are_exact",
     ),
     (
-        "FORS 12-bit index 14 extraction in extract_fors_indices()",
+        "FORS 12-bit index 16 extraction in extract_fors_indices()",
         "src/coding.rs",
-        "    out[14] = u16::from(x[21]) | ((u16::from(x[22]) & 0x0F) << 8);",
-        "    out[14] = 0;",
+        "    out[16] = u16::from(x[24]) | ((u16::from(x[25]) & 0x0F) << 8);",
+        "    out[16] = 0;",
         "coding_winternitz_and_fors_indices_are_exact",
     ),
     (
@@ -101,9 +101,16 @@ CONTROLS = [
     (
         "imprint_with catches non-rewound producer emitting different lengths across passes",
         "src/lib.rs",
-        '        assert_eq!(salt_len, msg_len, "imprint_with producer emitted different byte lengths across passes");',
-        "        let _ = (salt_len, msg_len);",
+        '        assert_eq!(pass1.total_bytes, pass2.total_bytes, "imprint_with producer emitted different byte lengths across passes");',
+        "        let _ = (pass1.total_bytes, pass2.total_bytes);",
         "imprint_with_panics_on_mismatched_pass_lengths",
+    ),
+    (
+        "imprint_with catches producer emitting different bytes of equal length across passes (§5.4)",
+        "src/lib.rs",
+        '        assert!(ct_eq_32(&pass1.check, &pass2.check), "imprint_with producer emitted different bytes across passes");',
+        "        let _ = (&pass1.check, &pass2.check);",
+        "imprint_with_panics_on_mismatched_pass_bytes_of_equal_length",
     ),
     (
         "Randomness::initialize rejects non-regular files (directories/symlinks)",
@@ -164,7 +171,7 @@ CONTROLS = [
     (
         "signet-verify top-root constant-time equality check",
         "crates/signet-verify/src/lib.rs",
-        "        if constant_time_eq::constant_time_eq_16(&node, &root) { Ok(()) } else { Err(InvalidImprint) }",
+        "        if constant_time_eq::constant_time_eq_n::<N>(&node, &root) { Ok(()) } else { Err(InvalidImprint) }",
         "        let _ = (node, root);\n        Ok(())",
         "reference_and_edge_vectors_verify_oneshot_and_streamed",
     ),

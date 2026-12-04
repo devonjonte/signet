@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static and dynamic domain-separation & prefix-uniqueness check for Signet (BLINCS-BLAKE3-q40-7-7-7-7-14, PID = 0x56)."""
+"""Static and dynamic domain-separation & prefix-uniqueness check for Signet BLINCS-144 (PID = 0x57)."""
 
 import os
 import re
@@ -9,10 +9,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_DIR = os.path.join(ROOT, "src")
 
 SECRET_TAGS = {"PrfPair", "PrfKey", "KdfSalt"}
-VERIFY_VK_TAGS = {"KdfMsg", "HSubset"}
-PUBLIC_P_TAGS = {"ForsLeaf", "ChainStep", "WotsOtkNode", "Node", "HCommitNode"}
-ALL_TAGS = SECRET_TAGS | VERIFY_VK_TAGS | PUBLIC_P_TAGS
-NON_SECRET_TAGS = VERIFY_VK_TAGS | PUBLIC_P_TAGS
+VERIFY_KV_TAGS = {"KdfMsg", "HSubset"}
+PUBLIC_TREE_TAGS = {"ForsLeaf", "ChainStep", "WotsOtkNode", "Node", "HCommitNode"}
+PUBLIC_VK_TAGS = {"KdfVk"}
+PUBLIC_P_TAGS = PUBLIC_TREE_TAGS | PUBLIC_VK_TAGS
+ALL_TAGS = SECRET_TAGS | VERIFY_KV_TAGS | PUBLIC_P_TAGS
 
 TAG_TO_SPEC = {
     "PrfPair": "PRF_PAIR",
@@ -25,6 +26,7 @@ TAG_TO_SPEC = {
     "WotsOtkNode": "WOTS_OTK_NODE",
     "Node": "NODE",
     "HCommitNode": "H_COMMIT_NODE",
+    "KdfVk": "KDF_VK",
 }
 
 
@@ -74,7 +76,7 @@ def parse_spec_domains(spec_text):
     m = re.search(r"## (?:\d+\.\s+)?Keyed BLAKE3 Domains(.*?)(?=\n## |\Z)", spec_text, re.S)
     if not m:
         return None, ["Keyed BLAKE3 Domains table not found in SPEC.md"]
-    rows = re.findall(r"^\|\s*`(S|v|P)`\s*\|\s*`0x([0-9A-Fa-f]{2})\s+([A-Z0-9_]+)`\s*\|", m.group(1), re.M)
+    rows = re.findall(r"^\|\s*`(S|K_v|P)`\s*\|\s*`0x([0-9A-Fa-f]{2})\s+([A-Z0-9_]+)`\s*\|", m.group(1), re.M)
     out = {}
     errs = []
     for role, tag_hex, name in rows:
@@ -88,8 +90,8 @@ def parse_spec_domains(spec_text):
 def tag_role(name):
     if name in SECRET_TAGS:
         return "S"
-    if name in VERIFY_VK_TAGS:
-        return "v"
+    if name in VERIFY_KV_TAGS:
+        return "K_v"
     return "P"
 
 
@@ -126,8 +128,8 @@ def check_static(params_src, spec_text, shipped_sources, verify_src=None):
     rust_domain_map = {}
     for name, raw_tag in kinds:
         tag = int(raw_tag, 0)
-        if not (1 <= tag <= 10):
-            errors.append(f"DomainTag::{name} tag 0x{tag:02x} outside 0x01..=0x0A")
+        if not (1 <= tag <= 11):
+            errors.append(f"DomainTag::{name} tag 0x{tag:02x} outside 0x01..=0x0B")
         if tag in rust_domain_map:
             errors.append(f"duplicate DomainTag tag 0x{tag:02x} for {name} and {rust_domain_map[tag]}")
         rust_domain_map[tag] = (TAG_TO_SPEC.get(name, name), tag_role(name))
@@ -156,8 +158,8 @@ def check_static(params_src, spec_text, shipped_sources, verify_src=None):
                 errors.append(f"signet-verify DomainTag {v_domains} != expected {want_v_domains}")
 
     # 3. Structural key-role boundary: SecretKey never exports a raw TreeHasher or key, and secret domain tags
-    # (PrfPair, PrfKey, KdfSalt) may appear ONLY inside src/params.rs, while public P tags appear only in
-    # algorithm modules outside src/params.rs.
+    # (PrfPair, PrfKey, KdfSalt) may appear ONLY inside src/params.rs, while public tree/chain P tags appear
+    # only in algorithm modules outside src/params.rs.
     sec_impl = re.search(r"impl\s+SecretKey\s*\{(.*?)\n\}", params_src, re.S)
     if not sec_impl or re.search(r"\bfn\s+hasher\b|->\s*TreeHasher\b", sec_impl.group(1)):
         errors.append("SecretKey must not expose a raw TreeHasher (use narrow secret-domain methods)")
@@ -168,8 +170,8 @@ def check_static(params_src, spec_text, shipped_sources, verify_src=None):
             used_tags.add(tag)
             if tag in SECRET_TAGS and rel != "src/params.rs":
                 errors.append(f"{rel}: secret tag DomainTag::{tag} used outside SecretKey in src/params.rs")
-            elif tag in PUBLIC_P_TAGS and rel == "src/params.rs":
-                errors.append(f"{rel}: public tag DomainTag::{tag} used inside src/params.rs")
+            elif tag in PUBLIC_TREE_TAGS and rel == "src/params.rs":
+                errors.append(f"{rel}: public tree tag DomainTag::{tag} used inside src/params.rs")
             elif tag not in ALL_TAGS:
                 errors.append(f"{rel}: unknown DomainTag::{tag}")
 
@@ -189,7 +191,7 @@ def self_test(params_src, spec_text, shipped_sources, verify_src):
     if not check_static(params_src, bad_spec, shipped_sources, verify_src):
         raise RuntimeError("self-test failed: SPEC.md context mismatch escaped")
 
-    bad_tag = params_src.replace("HCommitNode = 0x0A,", "HCommitNode = 0x09,", 1)
+    bad_tag = params_src.replace("KdfVk = 0x0B,", "KdfVk = 0x0A,", 1)
     tag_errs = check_static(bad_tag, spec_text, shipped_sources, verify_src)
     if not any("duplicate DomainTag tag" in e for e in tag_errs):
         raise RuntimeError(f"self-test failed: duplicate DomainTag tag escaped: {tag_errs}")
@@ -199,7 +201,7 @@ def self_test(params_src, spec_text, shipped_sources, verify_src):
     if not check_static(params_src, spec_text, bad_role, verify_src):
         raise RuntimeError("self-test failed: secret tag outside SecretKey escaped")
 
-    bad_verify = verify_src.replace("HCommitNode = 0x0A,", "HCommitNode = 0x09,", 1)
+    bad_verify = verify_src.replace("KdfVk = 0x0B,", "KdfVk = 0x0A,", 1)
     if not check_static(params_src, spec_text, shipped_sources, bad_verify):
         raise RuntimeError("self-test failed: signet-verify DomainTag mismatch escaped")
 
@@ -210,11 +212,12 @@ def check_dynamic_reference():
     import blincs
 
     orig_keyed = blake3.keyed_hash
+    orig_keyed_xof = blake3.keyed_hash_xof
     orig_derive = blake3.derive_key
 
     derived_ctxs = set()
     ver_s_inputs = []
-    ver_v_inputs = []
+    ver_kv_inputs = []
     ver_p_inputs = []
     fors_s_inputs = []
     fors_p_inputs = []
@@ -223,13 +226,14 @@ def check_dynamic_reference():
 
     seed = bytes(range(32))
     s_key = orig_derive(blincs.CTX_SECRET_SEED, seed)
-    pk_seed = orig_derive(blincs.CTX_PUBLIC_SEED, seed)[:16]
-    p_key = pk_seed + (b"\x00" * 16)
-    id_bytes = bytes.fromhex("8e6e67ad8b7a7cc6570a99fcb64d937d5d3ac40c3427dd19d334a658fd9165e0")
+    pk_seed = orig_derive(blincs.CTX_PUBLIC_SEED, seed)[: blincs.N]
+    p_key = pk_seed + (b"\x00" * (32 - blincs.N))
+    id_bytes = bytes.fromhex("3cec5191754c1b8dda487055ab1e81472595a8b830b68cdf5d4120e991a296a136d8bf43c34c4f36")
+    kv_key = orig_keyed(p_key, blincs.kdf_vk_input(id_bytes[blincs.N :]))
     imp_bytes = open(os.path.join(ROOT, "test_vectors", "reference-imprint-1.bin"), "rb").read()
-    ref_ctx = b"BLINCS-BLAKE3-q40-7-7-7-7-14 reference vector v1"
+    ref_ctx = b"BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14 reference vector v1"
 
-    bucket = [ver_s_inputs, ver_v_inputs, ver_p_inputs]
+    bucket = [ver_s_inputs, ver_kv_inputs, ver_p_inputs]
 
     def traced_derive(ctx, data):
         derived_ctxs.add(ctx)
@@ -238,25 +242,31 @@ def check_dynamic_reference():
     def traced_keyed(key, data):
         if key == s_key:
             bucket[0].append(data[:16])
-        elif key == id_bytes:
+        elif key == kv_key:
             bucket[1].append(data[:16])
         elif key == p_key:
             bucket[2].append(data[:16])
         return orig_keyed(key, data)
 
+    def traced_keyed_xof(key, data, out_len):
+        if key == s_key:
+            bucket[0].append(data[:16])
+        return orig_keyed_xof(key, data, out_len)
+
     blake3.derive_key = traced_derive
     blake3.keyed_hash = traced_keyed
+    blake3.keyed_hash_xof = traced_keyed_xof
     try:
         sid = blincs.SignetId(id_bytes)
-        if not sid.verify(ref_ctx, b"hello, BLINCS", imp_bytes):
+        if not sid.verify(ref_ctx, b"hello, BLINCS-144", imp_bytes):
             raise RuntimeError("reference verification failed")
 
         bucket[0], bucket[1], bucket[2] = fors_s_inputs, [], fors_p_inputs
         fors_leaves = []
         for g in range(0, 8, 2):
             pair = blincs.prf_pair(s_key, blincs.FORS_LAYER_BYTE, blincs.PRF_ROLE_FORS, 42, g >> 1)
-            fors_leaves.append(blake3.keyed_hash(p_key, blincs.fors_leaf_input(42, g, pair[:16]))[:16])
-            fors_leaves.append(blake3.keyed_hash(p_key, blincs.fors_leaf_input(42, g + 1, pair[16:]))[:16])
+            fors_leaves.append(blake3.keyed_hash(p_key, blincs.fors_leaf_input(42, g, pair[: blincs.N]))[: blincs.N])
+            fors_leaves.append(blake3.keyed_hash(p_key, blincs.fors_leaf_input(42, g + 1, pair[blincs.N :]))[: blincs.N])
         _ = blincs.merkle_tree(p_key, blincs.FORS_LAYER_BYTE, 42, fors_leaves)
 
         bucket[0], bucket[1], bucket[2] = wots_s_inputs, [], wots_p_inputs
@@ -265,9 +275,10 @@ def check_dynamic_reference():
     finally:
         blake3.derive_key = orig_derive
         blake3.keyed_hash = orig_keyed
+        blake3.keyed_hash_xof = orig_keyed_xof
 
-    if len(ver_s_inputs) != 0 or len(ver_v_inputs) != 2 or len(ver_p_inputs) == 0 or len(ver_p_inputs) != len(set(ver_p_inputs)):
-        raise RuntimeError(f"verify domain invariant failed: S={len(ver_s_inputs)} v={len(ver_v_inputs)} P={len(ver_p_inputs)} unique={len(set(ver_p_inputs))}")
+    if len(ver_s_inputs) != 0 or len(ver_kv_inputs) != 2 or len(ver_p_inputs) == 0 or len(ver_p_inputs) != len(set(ver_p_inputs)):
+        raise RuntimeError(f"verify domain invariant failed: S={len(ver_s_inputs)} K_v={len(ver_kv_inputs)} P={len(ver_p_inputs)} unique={len(set(ver_p_inputs))}")
     if len(fors_s_inputs) != 4 or len(set(fors_s_inputs)) != 4 or len(fors_p_inputs) != len(set(fors_p_inputs)):
         raise RuntimeError("FORS prefix uniqueness invariant failed")
     if len(wots_s_inputs) != 4 * blincs.WOTS_PAIRS or len(set(wots_s_inputs)) != 4 * blincs.WOTS_PAIRS or len(wots_p_inputs) != len(set(wots_p_inputs)):
@@ -296,7 +307,7 @@ def main():
     n_ver, n_fors, n_wots, n_ctx = check_dynamic_reference()
     print(
         f"domain_sep.py PASSED (self-test 5/5 caught; 8 CTX + {len(ALL_TAGS)} DomainTag SPEC-table exact match, SecretKey boundary & signet-verify parity; "
-        f"dynamic trace: {n_ver} unique verify P / 2 v / 0 S, {n_fors} FORS + {n_wots} WOTS/HT disjoint prefixes, {n_ctx} contexts)."
+        f"dynamic trace: {n_ver} unique verify P / 2 K_v / 0 S, {n_fors} FORS + {n_wots} WOTS/HT disjoint prefixes, {n_ctx} contexts)."
     )
     return 0
 

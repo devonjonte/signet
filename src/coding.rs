@@ -1,42 +1,46 @@
-//! Zero-table encoding and bit-extraction primitives for `BLINCS-BLAKE3-q40-7-7-7-7-14`:
-//! - Base-64 Winternitz encoding (`w = 64, len1 = 22, len2 = 2, len = 24`, `BLINCS_SPEC.pdf` §3.2).
-//! - LSB-first 12-bit FORS index extraction (`k = 15, a = 12`, `BLINCS_SPEC.pdf` §3.1).
+//! Zero-table encoding and bit-extraction primitives for `BLINCS-BLAKE3-q40-160-w32-7-7-7-7-14`:
+//! - Base-32 Winternitz encoding (`w = 32, len1 = 32, len2 = 2, len = 34`, `BLINCS144_SPEC.pdf` §3.2).
+//! - LSB-first 12-bit FORS index extraction (`k = 17, a = 12`, `BLINCS144_SPEC.pdf` §3.1).
 
 use crate::params::{FORS_A, FORS_K, N, WOTS_LEN, WOTS_LEN1, WOTS_STEPS};
 
 const _: () = {
-    assert!(N == 16 && WOTS_LEN1 == 22 && WOTS_LEN == 24 && WOTS_STEPS == 63);
-    assert!(FORS_K == 15 && FORS_A == 12 && FORS_K * FORS_A == 180);
+    assert!(N == 20 && WOTS_LEN1 == 32 && WOTS_LEN == 34 && WOTS_STEPS == 31);
+    assert!(FORS_K == 17 && FORS_A == 12 && FORS_K * FORS_A == 204);
 };
 
-/// Encode a 16-byte target `y` as 24 base-64 Winternitz digits `(v_0, ..., v_23)` (`BLINCS_SPEC.pdf` §3.2):
-/// - `v_0..v_21`: consecutive 6-bit LSB-first chunks of little-endian 128-bit `Y` (`v_21 in 0..=3`),
-/// - `s = sum_{c=0..=21} (63 - v_c) in [60, 1386]`,
-/// - `v_22 = s mod 64`, `v_23 = floor(s / 64) in [0, 21]`.
+/// Encode a 20-byte target `y` as 34 base-32 Winternitz digits `(v_0, ..., v_33)` (`BLINCS144_SPEC.pdf` §3.2):
+/// - `v_0..v_31`: consecutive 5-bit LSB-first chunks of little-endian 160-bit `Y` (`32 * 5 = 160` bits exact),
+/// - `s = sum_{c=0..=31} (31 - v_c) in [0, 992]`,
+/// - `v_32 = s mod 32`, `v_33 = floor(s / 32) in [0, 31]`.
 ///
-/// Signing releases `z_{63 - v_c}`; verification advances each chain by `v_c` steps from `63 - v_c`.
+/// Signing releases `z_{31 - v_c}`; verification advances each chain by `v_c` steps from `31 - v_c`.
 #[inline]
 pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
-    let val = u128::from_le_bytes(*y);
     let mut v = [0u8; WOTS_LEN];
     let mut checksum = 0u32;
-    for (c, slot) in v[..WOTS_LEN1].iter_mut().enumerate() {
-        let digit = u8::try_from((val >> (6 * c)) & 63).unwrap();
-        *slot = digit;
-        checksum += u32::from(WOTS_STEPS - digit);
+    // Every 5 bytes (40 bits) yields 8 exact 5-bit digits: 4 chunks * 5 bytes = 20 bytes = 32 digits.
+    for chunk_idx in 0..4usize {
+        let base = chunk_idx * 5;
+        let word = u64::from_le_bytes([y[base], y[base + 1], y[base + 2], y[base + 3], y[base + 4], 0, 0, 0]);
+        for j in 0..8usize {
+            let digit = u8::try_from((word >> (5 * j)) & 31).unwrap();
+            v[chunk_idx * 8 + j] = digit;
+            checksum += u32::from(WOTS_STEPS - digit);
+        }
     }
-    v[22] = u8::try_from(checksum & 63).unwrap();
-    v[23] = u8::try_from(checksum >> 6).unwrap();
+    v[32] = u8::try_from(checksum & 31).unwrap();
+    v[33] = u8::try_from(checksum >> 5).unwrap();
     v
 }
 
-/// Extract `k = 15` 12-bit FORS leaf indices `(x_0, ..., x_14)` in `[0, 4096)` from the first
-/// `180` LSB-first bits (`23` bytes, top 4 bits of byte 22 unused) of `x = H_SUBSET(...)`.
+/// Extract `k = 17` 12-bit FORS leaf indices `(x_0, ..., x_16)` in `[0, 4096)` from the first
+/// `204` LSB-first bits (`25.5` bytes; top 52 bits unused) of `x = H_SUBSET(...)`.
 #[inline]
 pub(crate) fn extract_fors_indices(x: &[u8; 32]) -> [u16; FORS_K] {
     let mut out = [0u16; FORS_K];
-    // Every pair of 12-bit indices occupies 3 bytes exactly (24 bits): 15 indices = 7 pairs + 1 odd.
-    for pair in 0..7 {
+    // Every pair of 12-bit indices occupies 3 bytes (24 bits): 17 indices = 8 pairs (24 B) + 1 odd (1.5 B).
+    for pair in 0..8usize {
         let base = pair * 3;
         let b0 = u16::from(x[base]);
         let b1 = u16::from(x[base + 1]);
@@ -44,6 +48,6 @@ pub(crate) fn extract_fors_indices(x: &[u8; 32]) -> [u16; FORS_K] {
         out[2 * pair] = b0 | ((b1 & 0x0F) << 8);
         out[2 * pair + 1] = (b1 >> 4) | (b2 << 4);
     }
-    out[14] = u16::from(x[21]) | ((u16::from(x[22]) & 0x0F) << 8);
+    out[16] = u16::from(x[24]) | ((u16::from(x[25]) & 0x0F) << 8);
     out
 }
