@@ -1,8 +1,10 @@
+use std::cell::Cell;
+
 use crate::coding::encode_wots;
 use crate::engine::{BULK_BATCH_MIN, Dispatch, HashEngine};
 use crate::few_time::fors_sign;
 use crate::params::{
-    BottomAddr, DomainTag, FORS_SECTION_LEN, HT_LAYERS, HT_LOW_HEIGHT, HT_LOW_LAYERS, HT_LOW_LEAVES, HT_TOP_HEIGHT, HT_TOP_LEAVES, IMPRINT_LEN, Layer, N,
+    BottomAddr, DomainTag, FORS_SECTION_LEN, HT_LAYERS, HT_LOW_HEIGHT, HT_LOW_LAYERS, HT_LOW_LEAVES, HT_TOP_HEIGHT, HT_TOP_LEAVES, IMPRINT_LEN, Layer, N, PID,
     PRF_PAIR_LEN, PublicKey, SecretKey, WIRE_FORS_OFF, WIRE_HT_TOP_OFF, WIRE_KJ_OFF, WOTS_LEN, WOTS_PAIRS, WOTS_STEPS, domain_header, domain_prefix12,
     write_36, write_56,
 };
@@ -17,19 +19,22 @@ const _: () = {
     assert!(SIGN_BULK_LEAVES == 513 && SIGN_ACTIVE_CHAINS == 220);
 };
 
-struct WotsTileScratch {
-    prf_hdrs: Vec<[u8; 16]>,
-    pairs: Vec<[u8; PRF_PAIR_LEN]>,
-    chain_in: Vec<[u8; 36]>,
-    states: Vec<[u8; N]>,
+pub(crate) struct WotsTileScratch {
+    pub(crate) prf_hdrs: Vec<[u8; 16]>,
+    pub(crate) pairs: Vec<[u8; PRF_PAIR_LEN]>,
+    pub(crate) chain_in: Vec<[u8; 36]>,
+    pub(crate) states: Vec<[u8; N]>,
     msgs56: Vec<[u8; 56]>,
     hashed: Vec<[u8; N]>,
-    buf_a: Vec<[u8; N]>,
-    buf_b: Vec<[u8; N]>,
+    pub(crate) buf_a: Vec<[u8; N]>,
+    pub(crate) buf_b: Vec<[u8; N]>,
+    tile_ids: Vec<(Layer, u64)>,
+    leaf_pks: Vec<[u8; N]>,
 }
 
 impl WotsTileScratch {
-    /// Allocate one L2-resident (`~725 KiB`) scratch workspace reusable across `<= max_leaves` tiles.
+    /// Allocate one L2-resident (`~735 KiB`) scratch workspace reusable across FORS, lower-HT,
+    /// active-chain, and KeyGen tiling (`<= WOTS_TILE_LEAVES + 1` leaves per tile).
     fn new(max_leaves: usize) -> Self {
         let max_pairs = max_leaves * WOTS_PAIRS;
         let max_chains = max_leaves * WOTS_LEN;
@@ -43,8 +48,23 @@ impl WotsTileScratch {
             hashed: vec![[0u8; N]; max_leaves * 5],
             buf_a: vec![[0u8; N]; max_pairs],
             buf_b: vec![[0u8; N]; max_leaves * (WOTS_PAIRS / 2)],
+            tile_ids: Vec::with_capacity(max_leaves),
+            leaf_pks: vec![[0u8; N]; SIGN_BULK_LEAVES],
         }
     }
+}
+
+thread_local! {
+    /// Per-thread reusable scratch (`take()` / `set()` -> re-entrant safe, zero `Drop`, zero
+    /// per-signature `malloc`/`mmap`/page-faults on warm signing and key generation).
+    static TILE_SCRATCH: Cell<Option<Box<WotsTileScratch>>> = const { Cell::new(None) };
+}
+
+fn with_tile_scratch<R>(f: impl FnOnce(&mut WotsTileScratch) -> R) -> R {
+    let mut sc = TILE_SCRATCH.with(|cell| cell.take()).unwrap_or_else(|| Box::new(WotsTileScratch::new(WOTS_TILE_LEAVES + 1)));
+    let res = f(&mut sc);
+    TILE_SCRATCH.with(|cell| cell.set(Some(sc)));
+    res
 }
 
 /// Derive secret pairs, advance `15`-step Winternitz chains, and fold `WOTS_OTK_NODE` public keys
@@ -208,21 +228,22 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u
     let bulk = public.engine(Dispatch::Bulk);
     let core = public.engine(Dispatch::OnCore);
 
-    let mut sc = WotsTileScratch::new(WOTS_TILE_LEAVES);
-    let mut leaf_ids = Vec::with_capacity(WOTS_TILE_LEAVES);
     let mut leaves = vec![[0u8; N]; HT_TOP_LEAVES];
-
     let top_u8 = Layer::TOP.as_u8();
-    let mut leaf_base = 0usize;
-    while leaf_base < HT_TOP_LEAVES {
-        let leaf_end = leaf_base + WOTS_TILE_LEAVES;
-        leaf_ids.clear();
-        for l in leaf_base..leaf_end {
-            leaf_ids.push((Layer::TOP, u64::try_from(l).unwrap()));
+    with_tile_scratch(|sc| {
+        let mut leaf_ids = core::mem::take(&mut sc.tile_ids);
+        let mut leaf_base = 0usize;
+        while leaf_base < HT_TOP_LEAVES {
+            let leaf_end = leaf_base + WOTS_TILE_LEAVES;
+            leaf_ids.clear();
+            for l in leaf_base..leaf_end {
+                leaf_ids.push((Layer::TOP, u64::try_from(l).unwrap()));
+            }
+            compute_wots_tile(secret, &bulk, &leaf_ids, sc, &mut leaves[leaf_base..leaf_end]);
+            leaf_base = leaf_end;
         }
-        compute_wots_tile(secret, &bulk, &leaf_ids, &mut sc, &mut leaves[leaf_base..leaf_end]);
-        leaf_base = leaf_end;
-    }
+        sc.tile_ids = leaf_ids;
+    });
 
     // Fold height-14 Merkle tree directly into 1-indexed `cache[1..16384]` via `hash_pairs_20_trunc20`.
     let mut cache = vec![[0u8; N]; HT_TOP_LEAVES].into_boxed_slice();
@@ -247,9 +268,8 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u
     cache
 }
 
-/// Produce a complete 9,712-byte `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14` signature using L2-resident
-/// SIMD bulk waves (`69,632`-leaf FORS forest + `513`-leaf tiled lower-HT/sibling waves + `220`-chain
-/// active wave + `320 KiB` cached layer-4 internal nodes).
+/// Produce a complete 9,712-byte `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14` signature using a single
+/// thread-local L2-resident scratch workspace (zero per-call heap allocations on warm signing).
 pub(crate) fn sign_superwave(
     secret: &SecretKey,
     public: &PublicKey,
@@ -265,136 +285,136 @@ pub(crate) fn sign_superwave(
 
     sig[WIRE_KJ_OFF..WIRE_KJ_OFF + N].copy_from_slice(k_j);
 
-    // 1. Build the 17 FORS trees at J -> write `[52..4472)` and obtain `val_0`.
-    let fors_slice: &mut [u8; FORS_SECTION_LEN] = (&mut sig[WIRE_FORS_OFF..WIRE_FORS_OFF + FORS_SECTION_LEN]).try_into().unwrap();
-    let val0 = fors_sign(secret, public, j, k_j, x, fors_slice);
+    with_tile_scratch(|sc| {
+        // 1. Build the 17 FORS trees at J -> write `[52..4472)` and obtain `val_0`.
+        let fors_slice: &mut [u8; FORS_SECTION_LEN] = (&mut sig[WIRE_FORS_OFF..WIRE_FORS_OFF + FORS_SECTION_LEN]).try_into().unwrap();
+        let val0 = fors_sign(secret, public, j, k_j, x, sc, fors_slice);
 
-    // 2. Compute coordinates across all 5 hypertree layers.
-    let mut coords = [(0u64, 0u64, 0usize); HT_LAYERS];
-    for layer in Layer::ALL {
-        coords[layer.index()] = j.layer_coords(layer);
-    }
-    let (_, _, top_local) = coords[Layer::TOP.index()];
-    let top_sib_leaf = top_local ^ 1;
-
-    // 3–5. Process all 4 * 128 lower-HT leaves + layer-4 height-0 sibling in 4 L2-resident tiles
-    //      (`<= 129` leaves / `~725 KiB` working set), saving only each layer's active leaf's 22 secret pairs.
-    let mut sc = WotsTileScratch::new(WOTS_TILE_LEAVES + 1);
-    let mut tile_ids = Vec::with_capacity(WOTS_TILE_LEAVES + 1);
-    let mut leaf_pks = vec![[0u8; N]; SIGN_BULK_LEAVES];
-    let mut active_pairs = [[0u8; PRF_PAIR_LEN]; HT_LAYERS * WOTS_PAIRS];
-
-    for layer in Layer::LOWER {
-        let li = layer.index();
-        let (_, tree, local) = coords[li];
-        let base_idx = tree << HT_LOW_HEIGHT;
-        tile_ids.clear();
-        for k in 0..HT_LOW_LEAVES {
-            tile_ids.push((layer, base_idx + u64::try_from(k).unwrap()));
+        // 2. Compute coordinates across all 5 hypertree layers.
+        let mut coords = [(0u64, 0u64, 0usize); HT_LAYERS];
+        for layer in Layer::ALL {
+            coords[layer.index()] = j.layer_coords(layer);
         }
-        let is_last_lower = li == HT_LOW_LAYERS - 1;
-        if is_last_lower {
-            tile_ids.push((Layer::TOP, u64::try_from(top_sib_leaf).unwrap()));
-        }
-        let pk_start = li * HT_LOW_LEAVES;
-        let pk_end = pk_start + tile_ids.len();
-        compute_wots_tile(secret, &bulk, &tile_ids, &mut sc, &mut leaf_pks[pk_start..pk_end]);
-        active_pairs[li * WOTS_PAIRS..(li + 1) * WOTS_PAIRS].copy_from_slice(&sc.pairs[local * WOTS_PAIRS..(local + 1) * WOTS_PAIRS]);
-    }
-    let top_sib0 = leaf_pks[SIGN_BULK_LEAVES - 1];
+        let (_, _, top_local) = coords[Layer::TOP.index()];
+        let top_sib_leaf = top_local ^ 1;
 
-    // 6. Fold the 4 lower height-7 subtrees in lockstep (reusing `leaf_pks[..512]` and `sc.buf_b[..256]`),
-    //    writing their 7 siblings and collecting val_1..val_4.
-    let low_cur = &mut leaf_pks[..HT_LOW_LAYERS * HT_LOW_LEAVES];
-    let low_next = &mut sc.buf_b[..HT_LOW_LAYERS * (HT_LOW_LEAVES / 2)];
-    let mut width = HT_LOW_LEAVES;
+        // 3–5. Process all 4 * 128 lower-HT leaves + layer-4 height-0 sibling in 4 L2-resident tiles.
+        let mut tile_ids = core::mem::take(&mut sc.tile_ids);
+        let mut leaf_pks = core::mem::take(&mut sc.leaf_pks);
+        let mut active_pairs = [[0u8; PRF_PAIR_LEN]; HT_LAYERS * WOTS_PAIRS];
 
-    for h in 0..HT_LOW_HEIGHT {
-        let h_u8 = u8::try_from(h).unwrap();
-        let parents = width / 2;
         for layer in Layer::LOWER {
             let li = layer.index();
-            let (_, _, local) = coords[li];
-            let base = li * width;
-            let sib = &low_cur[base + ((local >> h) ^ 1)];
-            let sib_off = layer.wire_offset() + WOTS_LEN * N + h * N;
-            sig[sib_off..sib_off + N].copy_from_slice(sib);
+            let (_, tree, local) = coords[li];
+            let base_idx = tree << HT_LOW_HEIGHT;
+            tile_ids.clear();
+            for k in 0..HT_LOW_LEAVES {
+                tile_ids.push((layer, base_idx + u64::try_from(k).unwrap()));
+            }
+            let is_last_lower = li == HT_LOW_LAYERS - 1;
+            if is_last_lower {
+                tile_ids.push((Layer::TOP, u64::try_from(top_sib_leaf).unwrap()));
+            }
+            let pk_start = li * HT_LOW_LEAVES;
+            let pk_end = pk_start + tile_ids.len();
+            compute_wots_tile(secret, &bulk, &tile_ids, sc, &mut leaf_pks[pk_start..pk_end]);
+            active_pairs[li * WOTS_PAIRS..(li + 1) * WOTS_PAIRS].copy_from_slice(&sc.pairs[local * WOTS_PAIRS..(local + 1) * WOTS_PAIRS]);
         }
-        let total = HT_LOW_LAYERS * parents;
-        let mut slot = 0usize;
-        for layer in Layer::LOWER {
+        let top_sib0 = leaf_pks[SIGN_BULK_LEAVES - 1];
+
+        // 6. Fold the 4 lower height-7 subtrees in lockstep (reusing `leaf_pks[..512]` and `sc.buf_b[..256]`).
+        let low_cur = &mut leaf_pks[..HT_LOW_LAYERS * HT_LOW_LEAVES];
+        let low_next = &mut sc.buf_b[..HT_LOW_LAYERS * (HT_LOW_LEAVES / 2)];
+        let mut width = HT_LOW_LEAVES;
+
+        for h in 0..HT_LOW_HEIGHT {
+            let h_u8 = u8::try_from(h).unwrap();
+            let parents = width / 2;
+            for layer in Layer::LOWER {
+                let li = layer.index();
+                let (_, _, local) = coords[li];
+                let base = li * width;
+                let sib = &low_cur[base + ((local >> h) ^ 1)];
+                let sib_off = layer.wire_offset() + WOTS_LEN * N + h * N;
+                sig[sib_off..sib_off + N].copy_from_slice(sib);
+            }
+            let total = HT_LOW_LAYERS * parents;
+            let mut slot = 0usize;
+            for layer in Layer::LOWER {
+                let li = layer.index();
+                let l_u8 = layer.as_u8();
+                let (_, tree, _) = coords[li];
+                let base = li * width;
+                for u in 0..parents {
+                    write_56(
+                        &mut sc.msgs56[slot],
+                        domain_header(DomainTag::Node, l_u8, h_u8, tree, u32::try_from(u).unwrap()),
+                        &low_cur[base + 2 * u],
+                        &low_cur[base + 2 * u + 1],
+                    );
+                    slot += 1;
+                }
+            }
+            assert_eq!(slot, total);
+            let eng = if total >= BULK_BATCH_MIN { &bulk } else { &core };
+            eng.hash_many_56(&sc.msgs56[..total], &mut low_next[..total]);
+            low_cur[..total].copy_from_slice(&low_next[..total]);
+            width = parents;
+        }
+        assert_eq!(width, 1);
+
+        let targets: [[u8; N]; HT_LAYERS] = [val0, low_cur[0], low_cur[1], low_cur[2], low_cur[3]];
+        sc.tile_ids = tile_ids;
+        sc.leaf_pks = leaf_pks;
+
+        // 7. Derive layer-4 active leaf's 22 secret pairs, then advance ALL 5 * 44 = 220 active chains in one wave.
+        let mut top_active_pairs = [[0u8; PRF_PAIR_LEN]; WOTS_PAIRS];
+        secret.derive_wots_secret_pairs_one(Layer::TOP, coords[Layer::TOP.index()].0, &mut top_active_pairs);
+        active_pairs[Layer::TOP.index() * WOTS_PAIRS..].copy_from_slice(&top_active_pairs);
+
+        let active_in = &mut sc.chain_in[..SIGN_ACTIVE_CHAINS];
+        let mut active_steps = [0u32; SIGN_ACTIVE_CHAINS];
+        let active_out = &mut sc.states[..SIGN_ACTIVE_CHAINS];
+
+        for layer in Layer::ALL {
             let li = layer.index();
+            let (global_idx, _, _) = coords[li];
+            let digits = encode_wots(&targets[li]);
+            let pair_slice = &active_pairs[li * WOTS_PAIRS..(li + 1) * WOTS_PAIRS];
             let l_u8 = layer.as_u8();
-            let (_, tree, _) = coords[li];
-            let base = li * width;
-            for u in 0..parents {
-                write_56(
-                    &mut sc.msgs56[slot],
-                    domain_header(DomainTag::Node, l_u8, h_u8, tree, u32::try_from(u).unwrap()),
-                    &low_cur[base + 2 * u],
-                    &low_cur[base + 2 * u + 1],
-                );
-                slot += 1;
+            for c in 0..WOTS_LEN {
+                let idx = li * WOTS_LEN + c;
+                let half = (c & 1) * N;
+                let s: &[u8; N] = pair_slice[c >> 1][half..half + N].try_into().unwrap();
+                write_36(&mut active_in[idx], domain_header(DomainTag::ChainStep, l_u8, u8::try_from(c).unwrap(), global_idx, 0), s);
+                active_steps[idx] = u32::from(WOTS_STEPS - digits[c]);
             }
         }
-        assert_eq!(slot, total);
-        let eng = if total >= BULK_BATCH_MIN { &bulk } else { &core };
-        eng.hash_many_56(&sc.msgs56[..total], &mut low_next[..total]);
-        low_cur[..total].copy_from_slice(&low_next[..total]);
-        width = parents;
-    }
-    assert_eq!(width, 1);
+        bulk.hash_chains_varlen(active_in, &active_steps, active_out);
 
-    let targets: [[u8; N]; HT_LAYERS] = [val0, low_cur[0], low_cur[1], low_cur[2], low_cur[3]];
-
-    // 7. Derive layer-4 active leaf's 22 secret pairs, then advance ALL 5 * 44 = 220 active chains in one wave,
-    //    reusing `sc.chain_in` and `sc.states` without extra heap allocations.
-    let mut top_active_pairs = [[0u8; PRF_PAIR_LEN]; WOTS_PAIRS];
-    secret.derive_wots_secret_pairs_one(Layer::TOP, coords[Layer::TOP.index()].0, &mut top_active_pairs);
-    active_pairs[Layer::TOP.index() * WOTS_PAIRS..].copy_from_slice(&top_active_pairs);
-
-    let active_in = &mut sc.chain_in[..SIGN_ACTIVE_CHAINS];
-    let mut active_steps = [0u32; SIGN_ACTIVE_CHAINS];
-    let active_out = &mut sc.states[..SIGN_ACTIVE_CHAINS];
-
-    for layer in Layer::ALL {
-        let li = layer.index();
-        let (global_idx, _, _) = coords[li];
-        let digits = encode_wots(&targets[li]);
-        let pair_slice = &active_pairs[li * WOTS_PAIRS..(li + 1) * WOTS_PAIRS];
-        let l_u8 = layer.as_u8();
-        for c in 0..WOTS_LEN {
-            let idx = li * WOTS_LEN + c;
-            let half = (c & 1) * N;
-            let s: &[u8; N] = pair_slice[c >> 1][half..half + N].try_into().unwrap();
-            write_36(&mut active_in[idx], domain_header(DomainTag::ChainStep, l_u8, u8::try_from(c).unwrap(), global_idx, 0), s);
-            active_steps[idx] = u32::from(WOTS_STEPS - digits[c]);
+        for layer in Layer::ALL {
+            let li = layer.index();
+            let wots_off = layer.wire_offset();
+            for c in 0..WOTS_LEN {
+                let dst = wots_off + c * N;
+                sig[dst..dst + N].copy_from_slice(&active_out[li * WOTS_LEN + c]);
+            }
         }
-    }
-    bulk.hash_chains_varlen(active_in, &active_steps, active_out);
 
-    for layer in Layer::ALL {
-        let li = layer.index();
-        let wots_off = layer.wire_offset();
-        for c in 0..WOTS_LEN {
-            let dst = wots_off + c * N;
-            sig[dst..dst + N].copy_from_slice(&active_out[li * WOTS_LEN + c]);
+        // 8. Emit layer-4's 14 authentication siblings (height-0 computed sibling + 13 cached internal nodes).
+        let top_sibs_off = WIRE_HT_TOP_OFF + WOTS_LEN * N;
+        sig[top_sibs_off..top_sibs_off + N].copy_from_slice(&top_sib0);
+        let mut cache_idx = (HT_TOP_LEAVES / 2) + (top_local >> 1);
+        for h in 1..HT_TOP_HEIGHT {
+            let dst = top_sibs_off + h * N;
+            sig[dst..dst + N].copy_from_slice(&top_cache[cache_idx ^ 1]);
+            cache_idx >>= 1;
         }
-    }
-
-    // 8. Emit layer-4's 14 authentication siblings (height-0 computed sibling + 13 cached internal nodes).
-    let top_sibs_off = WIRE_HT_TOP_OFF + WOTS_LEN * N;
-    sig[top_sibs_off..top_sibs_off + N].copy_from_slice(&top_sib0);
-    let mut cache_idx = (HT_TOP_LEAVES / 2) + (top_local >> 1);
-    for h in 1..HT_TOP_HEIGHT {
-        let dst = top_sibs_off + h * N;
-        sig[dst..dst + N].copy_from_slice(&top_cache[cache_idx ^ 1]);
-        cache_idx >>= 1;
-    }
+    });
 }
 
 /// Zero-allocation stack verification of one hypertree layer (`BLINCS144_SPEC.pdf` v2.0 §3.2, §3.3 & §4.1):
-/// unranks `val` into `S_{44, 16, 219}`, advances 44 variable-length chains from `15 - v_c` to `15`
+/// unranks `val` into `S_{44, 16, 219}`, advances non-zero chains from `15 - v_c` to `15`
 /// (`219` steps exact), folds the 44 endpoints via `WOTS_OTK_NODE`, and climbs `h_l` `NODE` levels.
 pub(crate) fn verify_layer(engine: &HashEngine, layer: Layer, j: BottomAddr, val: &[u8; N], layer_sig: &[u8]) -> [u8; N] {
     assert_eq!(layer_sig.len(), layer.wire_len());
@@ -402,31 +422,53 @@ pub(crate) fn verify_layer(engine: &HashEngine, layer: Layer, j: BottomAddr, val
     let l_u8 = layer.as_u8();
     let digits = encode_wots(val);
 
-    // 1. Advance all 44 variable-length Winternitz chains via native `hash_chains_varlen_36_trunc20`.
+    // 1. Copy `v_c == 0` (~21% of chains) directly into `endpoints` and pack only `v_c > 0` chains
+    //    for `hash_chains_varlen_36_trunc20`.
     let mut init36 = [[0u8; 36]; WOTS_LEN];
     let mut steps = [0u32; WOTS_LEN];
+    let mut nz_pos = [0usize; WOTS_LEN];
+    let mut nz_out = [[0u8; N]; WOTS_LEN];
     let mut endpoints = [[0u8; N]; WOTS_LEN];
-    for c in 0..WOTS_LEN {
-        let v_c = digits[c];
-        let start_pos = u32::from(WOTS_STEPS - v_c);
+    let mut nz = 0usize;
+    for (c, &v_c) in digits.iter().enumerate() {
         let state: &[u8; N] = layer_sig[c * N..(c + 1) * N].try_into().unwrap();
-        write_36(&mut init36[c], domain_header(DomainTag::ChainStep, l_u8, u8::try_from(c).unwrap(), global_idx, start_pos), state);
-        steps[c] = u32::from(v_c);
+        if v_c == 0 {
+            endpoints[c] = *state;
+        } else {
+            let start_pos = u32::from(WOTS_STEPS - v_c);
+            write_36(&mut init36[nz], domain_header(DomainTag::ChainStep, l_u8, u8::try_from(c).unwrap(), global_idx, start_pos), state);
+            steps[nz] = u32::from(v_c);
+            nz_pos[nz] = c;
+            nz += 1;
+        }
     }
-    engine.hash_chains_varlen(&init36, &steps, &mut endpoints);
+    engine.hash_chains_varlen(&init36[..nz], &steps[..nz], &mut nz_out[..nz]);
+    for k in 0..nz {
+        endpoints[nz_pos[k]] = nz_out[k];
+    }
 
-    // 2. Fold 34 endpoints -> Winternitz public key.
+    // 2. Fold 44 endpoints -> Winternitz public key.
     let mut node = fold_wots_otk_single(engine, layer, global_idx, &endpoints);
 
-    // 3. Climb `h_l` Merkle levels via `09 NODE`.
+    // 3. Climb `h_l` Merkle levels via `09 NODE`, pre-filling constant header bytes once.
     let sibs = &layer_sig[WOTS_LEN * N..];
     let mut buf56 = [0u8; 56];
+    buf56[0] = PID;
+    buf56[1] = DomainTag::Node as u8;
+    buf56[2] = l_u8;
+    buf56[4..12].copy_from_slice(&tree.to_le_bytes());
     for h in 0..layer.height() {
-        let h_u8 = u8::try_from(h).unwrap();
+        buf56[3] = u8::try_from(h).unwrap();
         let u = u32::try_from(local >> (h + 1)).unwrap();
-        let sib: &[u8; N] = sibs[h * N..(h + 1) * N].try_into().unwrap();
-        let (left, right) = if ((local >> h) & 1) == 0 { (&node, sib) } else { (sib, &node) };
-        write_56(&mut buf56, domain_header(DomainTag::Node, l_u8, h_u8, tree, u), left, right);
+        buf56[12..16].copy_from_slice(&u.to_le_bytes());
+        let sib = &sibs[h * N..(h + 1) * N];
+        if ((local >> h) & 1) == 0 {
+            buf56[16..36].copy_from_slice(&node);
+            buf56[36..56].copy_from_slice(sib);
+        } else {
+            buf56[16..36].copy_from_slice(sib);
+            buf56[36..56].copy_from_slice(&node);
+        }
         node = engine.hash_short_n(&buf56);
     }
     node

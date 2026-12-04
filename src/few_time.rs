@@ -1,8 +1,9 @@
 use crate::coding::extract_fors_indices;
 use crate::engine::{BULK_BATCH_MIN, Dispatch, HashEngine};
+use crate::one_time::WotsTileScratch;
 use crate::params::{
-    BottomAddr, DomainTag, FORS_A, FORS_K, FORS_LAYER_BYTE, FORS_RECORD_LEN, FORS_SECTION_LEN, FORS_T, N, PRF_PAIR_LEN, PublicKey, SecretKey, domain_header,
-    domain_prefix12, write_36, write_56,
+    BottomAddr, DomainTag, FORS_A, FORS_K, FORS_LAYER_BYTE, FORS_RECORD_LEN, FORS_SECTION_LEN, FORS_T, N, PublicKey, SecretKey, domain_header, domain_prefix12,
+    write_36, write_56,
 };
 
 const COMMIT_LEAVES: usize = 1 + FORS_K;
@@ -14,7 +15,7 @@ const FORS_FRONTIER_WIDTH: usize = FORS_T >> FORS_SPLIT_HEIGHT;
 
 const _: () = {
     assert!(COMMIT_LEAVES == 18);
-    assert!(FORS_SPLIT_HEIGHT < FORS_A);
+    assert!(FORS_SPLIT_HEIGHT < FORS_A && FORS_SPLIT_HEIGHT.is_multiple_of(2));
     assert!(FORS_T == (1usize << FORS_A));
     assert!(FORS_T == 4_096 && FORS_TREE_PAIRS == 2_048 && FORS_FRONTIER_WIDTH == 64);
     assert!(FORS_K * FORS_FRONTIER_WIDTH / 2 <= FORS_T);
@@ -56,22 +57,29 @@ pub(crate) fn h_commit(engine: &HashEngine, j: BottomAddr, k_j: &[u8; N], roots:
     nodes[0]
 }
 
-/// Build all `k = 17` FORS trees (`4,096` leaves each, reusing a single L2-resident workspace
-/// across trees for heights `0..6`, then batching heights `6..12` across all 17 trees in lockstep),
-/// write the 17 × 260-byte FORS records (`leaf_secret || 12 siblings bottom-to-top`) into `fors_out`,
-/// and return the commitment root `val_0` (`BLINCS144_SPEC.pdf` §3.1 & §4.1).
-pub(crate) fn fors_sign(secret: &SecretKey, public: &PublicKey, j: BottomAddr, k_j: &[u8; N], x: &[u8; 32], fors_out: &mut [u8; FORS_SECTION_LEN]) -> [u8; N] {
+/// Build all `k = 17` FORS trees (`4,096` leaves each, reusing the caller's thread-local
+/// L2-resident `WotsTileScratch` with zero extra allocations), write the 17 × 260-byte FORS
+/// records (`leaf_secret || 12 siblings bottom-to-top`) into `fors_out`, and return `val_0`.
+pub(crate) fn fors_sign(
+    secret: &SecretKey,
+    public: &PublicKey,
+    j: BottomAddr,
+    k_j: &[u8; N],
+    x: &[u8; 32],
+    sc: &mut WotsTileScratch,
+    fors_out: &mut [u8; FORS_SECTION_LEN],
+) -> [u8; N] {
     let bulk = public.engine(Dispatch::Bulk);
     let core = public.engine(Dispatch::OnCore);
     let indices = extract_fors_indices(x);
     let j_u64 = j.as_u64();
 
-    let mut prf_hdrs = vec![[0u8; 16]; FORS_TREE_PAIRS];
-    let mut pairs = vec![[0u8; PRF_PAIR_LEN]; FORS_TREE_PAIRS];
-    let mut leaf_in = vec![[0u8; 36]; FORS_T];
-    let mut cur = vec![[0u8; N]; FORS_T];
-    let mut next = vec![[0u8; N]; FORS_T];
-    let mut frontier = vec![[0u8; N]; FORS_K * FORS_FRONTIER_WIDTH];
+    let prf_hdrs = &mut sc.prf_hdrs[..FORS_TREE_PAIRS];
+    let pairs = &mut sc.pairs[..FORS_TREE_PAIRS];
+    let leaf_in = &mut sc.chain_in[..FORS_T];
+    let cur = &mut sc.states[..FORS_T];
+    let next = &mut sc.buf_a[..FORS_TREE_PAIRS];
+    let frontier = &mut sc.buf_b[..FORS_K * FORS_FRONTIER_WIDTH];
 
     for (r, &x_r) in indices.iter().enumerate() {
         let base_g = r * FORS_T;
@@ -79,7 +87,7 @@ pub(crate) fn fors_sign(secret: &SecretKey, public: &PublicKey, j: BottomAddr, k
         let x_local = usize::from(x_r);
 
         // 1. Derive 2,048 secret pairs (4,096 20-byte leaf secrets) for tree `r` via SIMD XOF-40.
-        secret.derive_fors_tree_secret_pairs(j, r, &mut prf_hdrs, &mut pairs);
+        secret.derive_fors_tree_secret_pairs(j, r, prf_hdrs, pairs);
         let sel_half = (x_local & 1) * N;
         fors_out[rec_off..rec_off + N].copy_from_slice(&pairs[x_local >> 1][sel_half..sel_half + N]);
 
@@ -90,24 +98,30 @@ pub(crate) fn fors_sign(secret: &SecretKey, public: &PublicKey, j: BottomAddr, k
             let s: &[u8; N] = pairs[local >> 1][half..half + N].try_into().unwrap();
             write_36(dst, domain_header(DomainTag::ForsLeaf, 0, 0, j_u64, u32::try_from(g).unwrap()), s);
         }
-        bulk.hash_fors_leaves(&leaf_in, &mut cur);
+        bulk.hash_fors_leaves(leaf_in, cur);
 
         // 3. Climb lower heights `0..6` (`2048 -> 1024 -> 512 -> 256 -> 128 -> 64`) in L2 via
-        //    zero-copy `hash_pairs_20_trunc20`, swapping buffers instead of copying.
+        //    zero-copy `hash_pairs_20_trunc20`, ping-ponging between `cur` (`states`) and `next` (`buf_a`).
         let mut width = FORS_T;
+        let mut in_cur = true;
         for h in 0..FORS_SPLIT_HEIGHT {
             let h_u8 = u8::try_from(h).unwrap();
             let sib_off = rec_off + N + h * N;
-            fors_out[sib_off..sib_off + N].copy_from_slice(&cur[(x_local >> h) ^ 1]);
-
+            let sib_idx = (x_local >> h) ^ 1;
             let parents = width / 2;
             let base_u = u32::try_from(base_g >> (h + 1)).unwrap();
             let prefix = domain_prefix12(DomainTag::Node, FORS_LAYER_BYTE, h_u8, j_u64);
-            bulk.hash_pairs_20(&prefix, base_u, &cur[..width], &mut next[..parents]);
-            core::mem::swap(&mut cur, &mut next);
+            if in_cur {
+                fors_out[sib_off..sib_off + N].copy_from_slice(&cur[sib_idx]);
+                bulk.hash_pairs_20(&prefix, base_u, &cur[..width], &mut next[..parents]);
+            } else {
+                fors_out[sib_off..sib_off + N].copy_from_slice(&next[sib_idx]);
+                bulk.hash_pairs_20(&prefix, base_u, &next[..width], &mut cur[..parents]);
+            }
+            in_cur = !in_cur;
             width = parents;
         }
-        assert_eq!(width, FORS_FRONTIER_WIDTH);
+        assert!(in_cur && width == FORS_FRONTIER_WIDTH);
         frontier[r * FORS_FRONTIER_WIDTH..(r + 1) * FORS_FRONTIER_WIDTH].copy_from_slice(&cur[..FORS_FRONTIER_WIDTH]);
     }
 

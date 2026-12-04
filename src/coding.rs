@@ -163,8 +163,7 @@ pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
         let row = &table.rows_u160[m - U160_MIN_M];
         let max_d = s_rem.min(usize::from(WOTS_STEPS));
         let mut chosen = None;
-        for d in 0..=max_d {
-            let cnt = row[s_rem - d];
+        for (d, &cnt) in row[s_rem - max_d..=s_rem].iter().rev().enumerate() {
             if r160.lt(cnt) {
                 chosen = Some(d);
                 break;
@@ -180,12 +179,15 @@ pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
     // Phase 2: c = 11..=26 (m = 32..=17) in native `u128`.
     let mut r128 = r160.lo;
     for (off, dst) in v[11..27].iter_mut().enumerate() {
+        if s_rem == 0 {
+            assert_eq!(r128, 0);
+            return v;
+        }
         let m = U160_MAX_M - (11 + off);
         let row = &table.rows_u128[m - U128_MIN_M];
         let max_d = s_rem.min(usize::from(WOTS_STEPS));
         let mut chosen = None;
-        for d in 0..=max_d {
-            let cnt = row[s_rem - d];
+        for (d, &cnt) in row[s_rem - max_d..=s_rem].iter().rev().enumerate() {
             if r128 < cnt {
                 chosen = Some(d);
                 break;
@@ -208,8 +210,7 @@ pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
         let row = &table.rows_u64[m - U64_MIN_M];
         let max_d = s_rem.min(usize::from(WOTS_STEPS));
         let mut chosen = None;
-        for d in 0..=max_d {
-            let cnt = row[s_rem - d];
+        for (d, &cnt) in row[s_rem - max_d..=s_rem].iter().rev().enumerate() {
             if r64 < cnt {
                 chosen = Some(d);
                 break;

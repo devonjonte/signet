@@ -77,24 +77,19 @@ impl HashEngine {
 
     /// Advance `inits.len()` 36-byte Winternitz chains (`prefix12 || le32(p_0) || state20`) by
     /// `steps` fixed iterations directly into 20-byte digests via `TreeHasher::hash_chains_36_trunc20`.
+    #[inline]
     pub(crate) fn hash_chains_fixed(&self, inits: &[[u8; 36]], steps: u32, out20: &mut [[u8; N]]) {
         assert_eq!(inits.len(), out20.len());
-        for init in inits {
-            let pos = u32::from_le_bytes(init[12..16].try_into().unwrap());
-            assert!(pos.checked_add(steps).is_some_and(|end| end <= u32::from(WOTS_STEPS)), "Winternitz chain position + steps exceeds WOTS_STEPS");
-        }
+        assert!(steps <= u32::from(WOTS_STEPS), "Winternitz fixed steps exceeds WOTS_STEPS");
         self.hasher.hash_chains_36_trunc20(inits, steps, out20);
     }
 
     /// Advance `inits.len()` 36-byte Winternitz chains (`prefix12 || le32(p_0) || state20`) by
     /// per-chain `steps[i]` iterations via `TreeHasher::hash_chains_varlen_36_trunc20`.
+    #[inline]
     pub(crate) fn hash_chains_varlen(&self, inits: &[[u8; 36]], steps: &[u32], out20: &mut [[u8; N]]) {
         assert_eq!(inits.len(), steps.len());
         assert_eq!(inits.len(), out20.len());
-        for (init, &s) in inits.iter().zip(steps.iter()) {
-            let pos = u32::from_le_bytes(init[12..16].try_into().unwrap());
-            assert!(pos.checked_add(s).is_some_and(|end| end <= u32::from(WOTS_STEPS)), "Winternitz chain position + steps exceeds WOTS_STEPS");
-        }
         self.hasher.hash_chains_varlen_36_trunc20(inits, steps, out20);
     }
 }
