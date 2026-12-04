@@ -422,30 +422,17 @@ pub(crate) fn verify_layer(engine: &HashEngine, layer: Layer, j: BottomAddr, val
     let l_u8 = layer.as_u8();
     let digits = encode_wots(val);
 
-    // 1. Copy `v_c == 0` (~21% of chains) directly into `endpoints` and pack only `v_c > 0` chains
-    //    for `hash_chains_varlen_36_trunc20`.
+    // 1. Advance all 44 variable-length Winternitz chains via native `hash_chains_varlen_36_trunc20`.
     let mut init36 = [[0u8; 36]; WOTS_LEN];
     let mut steps = [0u32; WOTS_LEN];
-    let mut nz_pos = [0usize; WOTS_LEN];
-    let mut nz_out = [[0u8; N]; WOTS_LEN];
     let mut endpoints = [[0u8; N]; WOTS_LEN];
-    let mut nz = 0usize;
     for (c, &v_c) in digits.iter().enumerate() {
+        let start_pos = u32::from(WOTS_STEPS - v_c);
         let state: &[u8; N] = layer_sig[c * N..(c + 1) * N].try_into().unwrap();
-        if v_c == 0 {
-            endpoints[c] = *state;
-        } else {
-            let start_pos = u32::from(WOTS_STEPS - v_c);
-            write_36(&mut init36[nz], domain_header(DomainTag::ChainStep, l_u8, u8::try_from(c).unwrap(), global_idx, start_pos), state);
-            steps[nz] = u32::from(v_c);
-            nz_pos[nz] = c;
-            nz += 1;
-        }
+        write_36(&mut init36[c], domain_header(DomainTag::ChainStep, l_u8, u8::try_from(c).unwrap(), global_idx, start_pos), state);
+        steps[c] = u32::from(v_c);
     }
-    engine.hash_chains_varlen(&init36[..nz], &steps[..nz], &mut nz_out[..nz]);
-    for k in 0..nz {
-        endpoints[nz_pos[k]] = nz_out[k];
-    }
+    engine.hash_chains_varlen(&init36, &steps, &mut endpoints);
 
     // 2. Fold 44 endpoints -> Winternitz public key.
     let mut node = fold_wots_otk_single(engine, layer, global_idx, &endpoints);
