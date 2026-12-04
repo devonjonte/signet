@@ -1,8 +1,8 @@
 //! Encoding and bit-extraction primitives for `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14` (`PID = 0x59`):
 //! - Deterministic Hypercube constant-sum Winternitz unranking (`HC16`: `w = 16, len = 44, Sigma = 219`,
-//!   `BLINCS144_SPEC.pdf` (`PID = 0x59`) §3.2) using a tiered `U160` / `u128` / `u64` DP table initialized once
-//!   on the heap (`~158 KiB`, zero binary ROM bloat, `< 8 KiB` one-time build stack, `< 1 KiB` query
-//!   stack, zero `u128` division).
+//!   `BLINCS144_SPEC.pdf` (`PID = 0x59`) §3.2) using a compact reachable-band 3-tier `U160` / `u128` / `u64`
+//!   DP table initialized once on the heap (`~88 KiB`, zero binary ROM bloat, `< 8 KiB` one-time build stack,
+//!   `< 1 KiB` query stack, zero `u128` division).
 //! - LSB-first 12-bit FORS index extraction (`k = 17, a = 12`, `BLINCS144_SPEC.pdf` §3.1).
 
 use std::sync::OnceLock;
@@ -10,10 +10,11 @@ use std::sync::OnceLock;
 use crate::params::{FORS_A, FORS_K, N, WOTS_LEN, WOTS_SIGMA, WOTS_STEPS, WOTS_W};
 
 const S_LEN: usize = WOTS_SIGMA + 1;
+const MAX_STEP: usize = WOTS_STEPS as usize;
 // Exact precision tiers verified from T[m, s] bit widths (`BLINCS144_SPEC.pdf` §3.2):
-// - m in 1..=16:  max T[16, s] < 2^60 < 2^64   -> native `u64`
-// - m in 17..=32: max T[32, s] < 2^123 < 2^128 -> native `u128` (and max T[17, s] < 2^63 < 2^64)
-// - m in 33..=43: max T[43, s] < 2^158 < 2^160 -> `U160`        (and max T[33, s] < 2^126 < 2^128)
+// - m in 1..=16:  max T[16, s] < 2^60 < 2^64   -> native `u64` (T[17, s] < 2^64 narrows r128 -> r64)
+// - m in 17..=32: max T[32, s] < 2^123 < 2^128 -> native `u128` (T[33, s] < 2^128 narrows r160 -> r128)
+// - m in 33..=43: max T[43, s] < 2^158 < 2^160 -> `U160`
 const U64_MIN_M: usize = 1;
 const U64_MAX_M: usize = 16;
 const U128_MIN_M: usize = 17;
@@ -22,12 +23,26 @@ const U160_MIN_M: usize = 33;
 const U160_MAX_M: usize = WOTS_LEN - 1;
 
 const _: () = {
-    assert!(N == 20 && WOTS_W == 16 && WOTS_STEPS == 15 && WOTS_LEN == 44 && WOTS_SIGMA == 219);
+    assert!(N == 20 && WOTS_W == 16 && MAX_STEP == 15 && WOTS_LEN == 44 && WOTS_SIGMA == 219);
     assert!(U160_MAX_M == 43 && S_LEN == 220);
     assert!(FORS_K == 17 && FORS_A == 12 && FORS_K * FORS_A == 204);
 };
 
-/// Exact unsigned 160-bit integer (`lo + hi * 2^128`) for `HC16` table rows `m = 33..=43`.
+#[derive(Clone, Copy)]
+struct Band {
+    off: u16,
+    s_lo: u16,
+}
+
+#[inline]
+const fn row_band(m: usize) -> (usize, usize) {
+    let s_lo = WOTS_SIGMA.saturating_sub(MAX_STEP * (WOTS_LEN - m));
+    let max_sum = MAX_STEP * m;
+    let s_hi = if max_sum < WOTS_SIGMA { max_sum } else { WOTS_SIGMA };
+    (s_lo, s_hi)
+}
+
+/// Exact unsigned 160-bit integer (`lo + hi * 2^128`) for `HC16` table rows `m = 34..=43`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct U160 {
     lo: u128,
@@ -87,19 +102,27 @@ impl U160 {
 }
 
 struct Hc16Table {
-    /// Rows `m = 1..=16` (`idx = m - 1`).
-    rows_u64: Box<[[u64; S_LEN]]>,
-    /// Rows `m = 17..=32` (`idx = m - 17`).
-    rows_u128: Box<[[u128; S_LEN]]>,
-    /// Rows `m = 33..=43` (`idx = m - 33`).
-    rows_u160: Box<[[U160; S_LEN]]>,
+    /// Compact reachable-band entries for rows `m = 1..=17` (`~17.8 KiB`).
+    data_u64: Box<[u64]>,
+    bands_u64: [Band; U64_MAX_M - U64_MIN_M + 1],
+    /// Compact reachable-band entries for rows `m = 18..=33` (`~53.5 KiB`).
+    data_u128: Box<[u128]>,
+    bands_u128: [Band; U128_MAX_M - U128_MIN_M + 1],
+    /// Compact reachable-band entries for rows `m = 34..=43` (`~16.7 KiB`).
+    data_u160: Box<[U160]>,
+    bands_u160: [Band; U160_MAX_M - U160_MIN_M + 1],
+    #[cfg(test)]
+    row43_full: Box<[U160; S_LEN]>,
 }
 
 impl Hc16Table {
     fn build() -> Self {
-        let mut rows_u64 = vec![[0u64; S_LEN]; U64_MAX_M - U64_MIN_M + 1].into_boxed_slice();
-        let mut rows_u128 = vec![[0u128; S_LEN]; U128_MAX_M - U128_MIN_M + 1].into_boxed_slice();
-        let mut rows_u160 = vec![[U160::ZERO; S_LEN]; U160_MAX_M - U160_MIN_M + 1].into_boxed_slice();
+        let mut data_u64 = Vec::with_capacity(2_300);
+        let mut bands_u64 = [Band { off: 0, s_lo: 0 }; U64_MAX_M - U64_MIN_M + 1];
+        let mut data_u128 = Vec::with_capacity(3_400);
+        let mut bands_u128 = [Band { off: 0, s_lo: 0 }; U128_MAX_M - U128_MIN_M + 1];
+        let mut data_u160 = Vec::with_capacity(900);
+        let mut bands_u160 = [Band { off: 0, s_lo: 0 }; U160_MAX_M - U160_MIN_M + 1];
 
         // Heap-allocated 2-row scratch (`~7 KiB` each) keeps runtime query stack `< 1 KiB`.
         let mut prev = vec![U160::ZERO; S_LEN];
@@ -115,43 +138,62 @@ impl Hc16Table {
                 }
                 cur[s] = running;
             }
+            let (s_lo, s_hi) = row_band(m);
             if m <= U64_MAX_M {
-                let dst = &mut rows_u64[m - U64_MIN_M];
-                for s in 0..S_LEN {
-                    assert!(cur[s].hi == 0 && cur[s].lo <= u128::from(u64::MAX));
-                    dst[s] = u64::try_from(cur[s].lo).unwrap();
+                bands_u64[m - U64_MIN_M] = Band { off: u16::try_from(data_u64.len()).unwrap(), s_lo: u16::try_from(s_lo).unwrap() };
+                for &val in &cur[s_lo..=s_hi] {
+                    assert!(val.hi == 0 && val.lo <= u128::from(u64::MAX));
+                    data_u64.push(u64::try_from(val.lo).unwrap());
                 }
             } else if m <= U128_MAX_M {
-                let dst = &mut rows_u128[m - U128_MIN_M];
-                for s in 0..S_LEN {
-                    assert_eq!(cur[s].hi, 0);
-                    dst[s] = cur[s].lo;
+                bands_u128[m - U128_MIN_M] = Band { off: u16::try_from(data_u128.len()).unwrap(), s_lo: u16::try_from(s_lo).unwrap() };
+                for &val in &cur[s_lo..=s_hi] {
+                    assert_eq!(val.hi, 0);
+                    data_u128.push(val.lo);
                 }
             } else {
-                rows_u160[m - U160_MIN_M].copy_from_slice(&cur);
+                bands_u160[m - U160_MIN_M] = Band { off: u16::try_from(data_u160.len()).unwrap(), s_lo: u16::try_from(s_lo).unwrap() };
+                data_u160.extend_from_slice(&cur[s_lo..=s_hi]);
+            }
+            if m == U128_MIN_M {
+                for &val in &cur[s_lo..=s_hi] {
+                    assert!(val.hi == 0 && val.lo <= u128::from(u64::MAX), "T[17, s] fits u64");
+                }
+            }
+            if m == U160_MIN_M {
+                for &val in &cur[s_lo..=s_hi] {
+                    assert_eq!(val.hi, 0, "T[33, s] fits u128");
+                }
+            }
+            if m == U160_MAX_M {
+                // Enforce the normative bijection invariant `T[44, 219] = sum_{d=0..15} T[43, 219 - d] >= 2^160`
+                // (carry out of 160 bits guarantees every 20-byte target `y in [0, 2^160)` unranks without panic).
+                let mut acc = U160::ZERO;
+                let mut overflow_hi = 0u32;
+                for &cnt in &cur[WOTS_SIGMA - MAX_STEP..=WOTS_SIGMA] {
+                    let (sum, carry) = acc.overflowing_add(cnt);
+                    acc = sum;
+                    overflow_hi += u32::from(carry);
+                }
+                assert!(overflow_hi > 0, "HC16 invariant T[44, 219] >= 2^160 violated");
             }
             core::mem::swap(&mut prev, &mut cur);
         }
 
-        // Enforce the normative bijection invariant `T[44, 219] = sum_{d=0..15} T[43, 219 - d] >= 2^160`
-        // (carry out of 160 bits guarantees every 20-byte target `y in [0, 2^160)` unranks without panic).
-        let row43 = &rows_u160[U160_MAX_M - U160_MIN_M];
-        let mut acc = U160::ZERO;
-        let mut overflow_hi = 0u32;
-        for &cnt in &row43[WOTS_SIGMA - usize::from(WOTS_STEPS)..=WOTS_SIGMA] {
-            let (sum, carry) = acc.overflowing_add(cnt);
-            acc = sum;
-            overflow_hi += u32::from(carry);
-        }
-        assert!(overflow_hi > 0, "HC16 invariant T[44, 219] >= 2^160 violated");
+        // `prev` now holds row `m = 43` after final swap.
+        #[cfg(test)]
+        let row43_full = Box::new(<[U160; S_LEN]>::try_from(prev.as_slice()).unwrap());
 
-        // Confirm `T[33, s] < 2^128` and `T[17, s] < 2^64` so tier narrowing is unconditionally lossless.
-        for s in 0..S_LEN {
-            assert_eq!(rows_u160[0][s].hi, 0);
-            assert!(rows_u128[0][s] <= u128::from(u64::MAX));
+        Self {
+            data_u64: data_u64.into_boxed_slice(),
+            bands_u64,
+            data_u128: data_u128.into_boxed_slice(),
+            bands_u128,
+            data_u160: data_u160.into_boxed_slice(),
+            bands_u160,
+            #[cfg(test)]
+            row43_full,
         }
-
-        Self { rows_u64, rows_u128, rows_u160 }
     }
 }
 
@@ -181,19 +223,21 @@ pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
     let mut r160 = U160::from_le_bytes(y);
     for (c, dst) in v[..11].iter_mut().enumerate() {
         let m = U160_MAX_M - c;
-        let row = &table.rows_u160[m - U160_MIN_M];
-        let max_d = s_rem.min(usize::from(WOTS_STEPS));
-        let mut chosen = None;
-        for (d, &cnt) in row[s_rem - max_d..=s_rem].iter().rev().enumerate() {
+        let band = table.bands_u160[m - U160_MIN_M];
+        let max_d = u8::try_from(s_rem.min(MAX_STEP)).unwrap();
+        let base = usize::from(band.off) + (s_rem - usize::from(band.s_lo));
+        let mut d = 0u8;
+        loop {
+            assert!(d <= max_d, "HC16 rank within slice bound");
+            let cnt = table.data_u160[base - usize::from(d)];
             if r160.lt(cnt) {
-                chosen = Some(d);
                 break;
             }
             r160 = r160.sub_exact(cnt);
+            d += 1;
         }
-        let d = chosen.expect("HC16 rank within slice bound");
-        *dst = u8::try_from(d).unwrap();
-        s_rem -= d;
+        *dst = d;
+        s_rem -= usize::from(d);
     }
     assert_eq!(r160.hi, 0);
 
@@ -204,20 +248,22 @@ pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
             assert_eq!(r128, 0);
             return v;
         }
-        let m = U160_MAX_M - (11 + off);
-        let row = &table.rows_u128[m - U128_MIN_M];
-        let max_d = s_rem.min(usize::from(WOTS_STEPS));
-        let mut chosen = None;
-        for (d, &cnt) in row[s_rem - max_d..=s_rem].iter().rev().enumerate() {
+        let m = U128_MAX_M - off;
+        let band = table.bands_u128[m - U128_MIN_M];
+        let max_d = u8::try_from(s_rem.min(MAX_STEP)).unwrap();
+        let base = usize::from(band.off) + (s_rem - usize::from(band.s_lo));
+        let mut d = 0u8;
+        loop {
+            assert!(d <= max_d, "HC16 rank within slice bound");
+            let cnt = table.data_u128[base - usize::from(d)];
             if r128 < cnt {
-                chosen = Some(d);
                 break;
             }
             r128 -= cnt;
+            d += 1;
         }
-        let d = chosen.expect("HC16 rank within slice bound");
-        *dst = u8::try_from(d).unwrap();
-        s_rem -= d;
+        *dst = d;
+        s_rem -= usize::from(d);
     }
     let mut r64 = u64::try_from(r128).unwrap();
 
@@ -227,31 +273,35 @@ pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
             assert_eq!(r64, 0);
             return v;
         }
-        let m = U160_MAX_M - (27 + off);
-        let row = &table.rows_u64[m - U64_MIN_M];
-        let max_d = s_rem.min(usize::from(WOTS_STEPS));
-        let mut chosen = None;
-        for (d, &cnt) in row[s_rem - max_d..=s_rem].iter().rev().enumerate() {
+        let m = U64_MAX_M - off;
+        let band = table.bands_u64[m - U64_MIN_M];
+        let max_d = u8::try_from(s_rem.min(MAX_STEP)).unwrap();
+        let d_min = u8::try_from(s_rem.saturating_sub(MAX_STEP * m)).unwrap();
+        let s_start = s_rem - usize::from(d_min);
+        let base = usize::from(band.off) + (s_start - usize::from(band.s_lo));
+        let mut d = d_min;
+        loop {
+            assert!(d <= max_d, "HC16 rank within slice bound");
+            let cnt = table.data_u64[base - usize::from(d - d_min)];
             if r64 < cnt {
-                chosen = Some(d);
                 break;
             }
             r64 -= cnt;
+            d += 1;
         }
-        let d = chosen.expect("HC16 rank within slice bound");
-        *dst = u8::try_from(d).unwrap();
-        s_rem -= d;
+        *dst = d;
+        s_rem -= usize::from(d);
     }
 
     // Final digit c = 43 (m = 0): remainder is uniquely determined.
-    assert!(r64 == 0 && s_rem <= usize::from(WOTS_STEPS));
+    assert!(r64 == 0 && s_rem <= MAX_STEP);
     v[WOTS_LEN - 1] = u8::try_from(s_rem).unwrap();
     v
 }
 
 #[cfg(test)]
 pub(crate) fn hc16_row43_bytes() -> Vec<u8> {
-    let row = &hc16_table().rows_u160[U160_MAX_M - U160_MIN_M];
+    let row = hc16_table().row43_full.as_slice();
     let mut out = Vec::with_capacity(S_LEN * N);
     for &val in row {
         out.extend_from_slice(&val.to_le_bytes());

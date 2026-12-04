@@ -196,35 +196,37 @@ fn fold_wots_otk_bulk(engine: &HashEngine, leaves: &[(Layer, u64)], endpoints: &
     assert_eq!(h, 6);
 }
 
-/// Zero-allocation stack-batched single-leaf `WOTS_OTK_NODE` fold (`44 -> 22 -> 11 -> 6 -> 3 -> 2 -> 1`).
+/// Zero-allocation stack-batched single-leaf `WOTS_OTK_NODE` fold (`44 -> 22 -> 11 -> 6 -> 3 -> 2 -> 1`,
+/// odd promotion at `h = 2, 4`) via zero-copy `hash_pairs_20_trunc20` with ping-pong buffers.
 fn fold_wots_otk_single(engine: &HashEngine, layer: Layer, global_idx: u64, endpoints: &[[u8; N]; WOTS_LEN]) -> [u8; N] {
-    let l_u8 = layer.as_u8();
-    let mut nodes = *endpoints;
-    let mut next = [[0u8; N]; WOTS_PAIRS];
-    let mut buf56 = [0u8; 56];
+    let mut prefix = domain_prefix12(DomainTag::WotsOtkNode, layer.as_u8(), 0, global_idx);
+    let mut buf_a = [[0u8; N]; WOTS_PAIRS];
+    let mut buf_b = [[0u8; N]; WOTS_PAIRS / 2];
 
-    let mut width = WOTS_LEN;
-    let mut h = 0u8;
-    while width > 1 {
-        let parents = width / 2;
-        if parents == 1 {
-            write_56(&mut buf56, domain_header(DomainTag::WotsOtkNode, l_u8, h, global_idx, 0), &nodes[0], &nodes[1]);
-            nodes[0] = engine.hash_short_n(&buf56);
-        } else {
-            let prefix = domain_prefix12(DomainTag::WotsOtkNode, l_u8, h, global_idx);
-            engine.hash_pairs_20(&prefix, 0, &nodes[..parents * 2], &mut next[..parents]);
-            nodes[..parents].copy_from_slice(&next[..parents]);
-        }
-        if (width & 1) == 1 {
-            nodes[parents] = nodes[width - 1];
-            width = parents + 1;
-        } else {
-            width = parents;
-        }
-        h += 1;
-    }
-    assert_eq!(h, 6);
-    nodes[0]
+    // h = 0: 44 -> 22 (direct from `endpoints`, zero copy)
+    engine.hash_pairs_20(&prefix, 0, endpoints, &mut buf_a);
+    // h = 1: 22 -> 11 (buf_a -> buf_b)
+    prefix[3] = 1;
+    engine.hash_pairs_20(&prefix, 0, &buf_a, &mut buf_b);
+    // h = 2: 11 -> 5 hashed + promote buf_b[10] = 6 (buf_b[..10] -> buf_a[..5], buf_a[5] = buf_b[10])
+    prefix[3] = 2;
+    engine.hash_pairs_20(&prefix, 0, &buf_b[..10], &mut buf_a[..5]);
+    buf_a[5] = buf_b[10];
+    // h = 3: 6 -> 3 (buf_a[..6] -> buf_b[..3])
+    prefix[3] = 3;
+    engine.hash_pairs_20(&prefix, 0, &buf_a[..6], &mut buf_b[..3]);
+    // h = 4: 3 -> pair (buf_b[0], buf_b[1]) -> h4, promote buf_b[2]
+    let mut buf56 = [0u8; 56];
+    prefix[3] = 4;
+    buf56[..12].copy_from_slice(&prefix);
+    buf56[16..36].copy_from_slice(&buf_b[0]);
+    buf56[36..56].copy_from_slice(&buf_b[1]);
+    let h4 = engine.hash_short_n(&buf56);
+    // h = 5: 2 -> pair (h4, buf_b[2]) -> WOTS public key
+    buf56[3] = 5;
+    buf56[16..36].copy_from_slice(&h4);
+    buf56[36..56].copy_from_slice(&buf_b[2]);
+    engine.hash_short_n(&buf56)
 }
 
 /// Build the `320 KiB` layer-4 internal-node Merkle cache (`16,383` internal 20-byte nodes stored
@@ -429,13 +431,17 @@ pub(crate) fn verify_layer(engine: &HashEngine, layer: Layer, j: BottomAddr, val
     let digits = encode_wots(val);
 
     // 1. Advance all 44 variable-length Winternitz chains via native `hash_chains_varlen_36_trunc20`.
+    let chain_pfx = domain_prefix12(DomainTag::ChainStep, l_u8, 0, global_idx);
     let mut init36 = [[0u8; 36]; WOTS_LEN];
     let mut steps = [0u32; WOTS_LEN];
     let mut endpoints = [[0u8; N]; WOTS_LEN];
     for (c, &v_c) in digits.iter().enumerate() {
         let start_pos = u32::from(WOTS_STEPS - v_c);
-        let state: &[u8; N] = layer_sig[c * N..(c + 1) * N].try_into().unwrap();
-        write_36(&mut init36[c], domain_header(DomainTag::ChainStep, l_u8, u8::try_from(c).unwrap(), global_idx, start_pos), state);
+        let dst = &mut init36[c];
+        dst[..12].copy_from_slice(&chain_pfx);
+        dst[3] = u8::try_from(c).unwrap();
+        dst[12..16].copy_from_slice(&start_pos.to_le_bytes());
+        dst[16..36].copy_from_slice(&layer_sig[c * N..(c + 1) * N]);
         steps[c] = u32::from(v_c);
     }
     engine.hash_chains_varlen(&init36, &steps, &mut endpoints);
