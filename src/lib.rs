@@ -13,7 +13,7 @@
 //! Supported platforms: Linux (`x86_64`, `aarch64`, `riscv64`) and macOS (`aarch64`).
 //!
 //! Because a cryptographic key is a transferable bearer authority rather than a person's handwritten
-//! signature, this API calls the secret a [`Signet`], its 32-byte self-certifying identifier a
+//! signature, this API calls the secret a `Signet` (or [`CompactSignet`] in `#![no_std]` builds), its 32-byte self-certifying identifier a
 //! [`SignetId`] (which names which signet you mean and verifies its imprints), and the 6,080-byte
 //! proof an [`Imprint`]. Pass a domain-separating [`Context`] (either a variable-length `0..=255` B
 //! label mapped via `BLAKE3_derive_key("BLINCS-ctx32-v1", ctx)`, with [`Context::EMPTY`] mapping to
@@ -60,35 +60,47 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+#![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
 
 mod coding;
+mod compact;
 mod content;
 mod engine;
 mod few_time;
 mod one_time;
 mod params;
+#[cfg(feature = "std")]
 mod randomness;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod test;
 
+pub use compact::{CompactSignet, TOP_CACHE_LEN};
 pub use content::Sink;
 pub use params::{CTX32_LEN, IMPRINT_LEN, MAX_CONTEXT_LEN, PID, SEED_LEN, SIGNET_ID_LEN, SUITE_NAME};
+#[cfg(feature = "std")]
 pub use randomness::Randomness;
 
-use content::{hash_message_slice, hash_message_with, hash_message_with_recheck};
+#[cfg(feature = "std")]
+use content::hash_message_with_recheck;
+use content::{hash_message_slice, hash_message_with};
+use core::array::TryFromSliceError;
+use core::error::Error;
+use core::fmt;
 use engine::Dispatch;
 use few_time::fors_verify;
-use one_time::{build_top_cache, sign_superwave, verify_layer};
+use one_time::verify_layer;
+#[cfg(feature = "std")]
+use one_time::{build_top_cache, sign_superwave};
 use params::{
-    BottomAddr, CTX_CTX32, CTX_GENERATE_SIGNET, CTX_PUBLIC_SEED, FORS_SECTION_LEN, Layer, N, PublicKey, SALT_LEN, SecretKey, WIRE_FORS_OFF, derive_key,
-    ensure_init, first_n, h_subset_input, kdf_msg_input, keyed,
+    BottomAddr, CTX_CTX32, FORS_SECTION_LEN, Layer, N, PublicKey, SALT_LEN, WIRE_FORS_OFF, derive_key, ensure_init, h_subset_input, kdf_msg_input, keyed,
 };
+#[cfg(feature = "std")]
+use params::{CTX_GENERATE_SIGNET, CTX_PUBLIC_SEED, SecretKey, first_n};
+#[cfg(feature = "std")]
 use randomness::read_os_randomness;
-use std::array::TryFromSliceError;
-use std::error::Error;
-use std::fmt;
+#[cfg(feature = "std")]
 use std::io;
 
 /// Error returned when a variable-length [`Context`] exceeds [`MAX_CONTEXT_LEN`] (`255`) bytes.
@@ -197,7 +209,7 @@ impl Error for InvalidImprint {}
 
 /// Error returned by [`SignetId::verify_with`], distinguishing producer failure from an invalid imprint.
 #[derive(Debug)]
-pub enum VerifyError<E = io::Error> {
+pub enum VerifyError<E> {
     /// Producing the message bytes failed.
     Source(E),
     /// The imprint is not valid for this [`SignetId`], [`Context`], and message.
@@ -222,6 +234,7 @@ impl<E: Error + 'static> Error for VerifyError<E> {
     }
 }
 
+#[cfg(feature = "std")]
 impl From<io::Error> for VerifyError<io::Error> {
     fn from(err: io::Error) -> Self {
         Self::Source(err)
@@ -234,10 +247,10 @@ impl<E> From<InvalidImprint> for VerifyError<E> {
     }
 }
 
-/// Error returned by [`Signet::imprint_with`], distinguishing producer I/O failure from a stream
-/// mutated between signing passes or exceeding `u64::MAX` bytes.
+/// Error returned by `Signet::imprint_with` and [`CompactSignet::imprint_with_into`],
+/// distinguishing producer failure from a stream mutated between signing passes or exceeding `u64::MAX` bytes.
 #[derive(Debug)]
-pub enum ImprintError<E = io::Error> {
+pub enum ImprintError<E> {
     /// Producing the message bytes failed.
     Source(E),
     /// The producer emitted different bytes or a different length between the two signing passes.
@@ -265,17 +278,18 @@ impl<E: Error + 'static> Error for ImprintError<E> {
     }
 }
 
+#[cfg(feature = "std")]
 impl From<io::Error> for ImprintError<io::Error> {
     fn from(err: io::Error) -> Self {
         Self::Source(err)
     }
 }
 
-fn ct_eq_n(a: &[u8; N], b: &[u8; N]) -> bool {
+pub(crate) fn ct_eq_n(a: &[u8; N], b: &[u8; N]) -> bool {
     constant_time_eq::constant_time_eq_16(a, b)
 }
 
-fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+pub(crate) fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
     constant_time_eq::constant_time_eq_32(a, b)
 }
 
@@ -298,7 +312,7 @@ pub(crate) fn compute_subset_digest(k_v: &[u8; 32], mu: &[u8; 32]) -> [u8; 32] {
     keyed(k_v, &input)
 }
 
-/// A 6,080-byte `BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14` imprint (proof produced by pressing a [`Signet`] onto a context and message).
+/// A 6,080-byte `BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14` imprint (proof produced by pressing a `Signet` or [`CompactSignet`] onto a context and message).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Imprint([u8; IMPRINT_LEN]);
 
@@ -316,15 +330,6 @@ impl Imprint {
 
     fn salt(&self) -> &[u8; SALT_LEN] {
         self.0[..SALT_LEN].try_into().unwrap()
-    }
-
-    fn fors(&self) -> &[u8; FORS_SECTION_LEN] {
-        self.0[WIRE_FORS_OFF..WIRE_FORS_OFF + FORS_SECTION_LEN].try_into().unwrap()
-    }
-
-    fn layer(&self, layer: Layer) -> &[u8] {
-        let off = layer.wire_offset();
-        &self.0[off..off + layer.wire_len()]
     }
 }
 
@@ -373,7 +378,7 @@ impl fmt::Debug for SignetId {
 }
 
 impl SignetId {
-    fn from_parts(bytes: [u8; SIGNET_ID_LEN], public_key: PublicKey) -> Self {
+    pub(crate) fn from_parts(bytes: [u8; SIGNET_ID_LEN], public_key: PublicKey) -> Self {
         let root: &[u8; N] = bytes[N..].try_into().unwrap();
         let k_v = public_key.derive_vk_key(root);
         Self { bytes, public_key, k_v }
@@ -396,7 +401,7 @@ impl SignetId {
         &self.k_v
     }
 
-    fn root(&self) -> &[u8; N] {
+    pub(crate) fn root(&self) -> &[u8; N] {
         self.bytes[N..].try_into().unwrap()
     }
 
@@ -406,10 +411,17 @@ impl SignetId {
     /// [`SignetId`] obtained from a pinned or authenticated channel.
     #[must_use = "imprint verification result must be checked"]
     pub fn verify(&self, ctx: Context<'_>, message: &[u8], imprint: &Imprint) -> Result<(), InvalidImprint> {
+        self.verify_bytes(ctx, message, imprint.as_bytes())
+    }
+
+    /// Verify a raw 6,080-byte imprint buffer without copying it into an [`Imprint`] (zero heap allocation).
+    #[must_use = "imprint verification result must be checked"]
+    pub fn verify_bytes(&self, ctx: Context<'_>, message: &[u8], sig: &[u8; IMPRINT_LEN]) -> Result<(), InvalidImprint> {
         let ctx32 = ctx.to_ctx32();
-        let k_1 = compute_k1(&self.k_v, imprint.salt(), &ctx32);
+        let r: &[u8; SALT_LEN] = sig[..SALT_LEN].try_into().unwrap();
+        let k_1 = compute_k1(&self.k_v, r, &ctx32);
         let mu = hash_message_slice(&k_1, message);
-        self.verify_mu(imprint.salt(), &mu, imprint)
+        self.verify_mu_bytes(r, &mu, sig)
     }
 
     /// Verify that `imprint` was made by this signet for `ctx` and bytes streamed into [`Sink`]
@@ -432,20 +444,28 @@ impl SignetId {
         let Some((mu, _)) = hash_message_with(&k_1, |sink| produce.take().unwrap()(sink)).map_err(VerifyError::Source)? else {
             return Err(VerifyError::Invalid);
         };
-        self.verify_mu(imprint.salt(), &mu, imprint)?;
+        self.verify_mu_bytes(imprint.salt(), &mu, imprint.as_bytes())?;
         Ok(())
     }
 
+    #[cfg(feature = "std")]
     pub(crate) fn verify_mu(&self, expected_r: &[u8; SALT_LEN], mu: &[u8; 32], imprint: &Imprint) -> Result<(), InvalidImprint> {
-        if !ct_eq_32(imprint.salt(), expected_r) {
+        self.verify_mu_bytes(expected_r, mu, imprint.as_bytes())
+    }
+
+    pub(crate) fn verify_mu_bytes(&self, expected_r: &[u8; SALT_LEN], mu: &[u8; 32], sig: &[u8; IMPRINT_LEN]) -> Result<(), InvalidImprint> {
+        let salt: &[u8; SALT_LEN] = sig[..SALT_LEN].try_into().unwrap();
+        if !ct_eq_32(salt, expected_r) {
             return Err(InvalidImprint);
         }
         let x = compute_subset_digest(&self.k_v, mu);
         let j = BottomAddr::from_x(&x);
         let public = self.public_key.engine(Dispatch::OnCore);
-        let mut node = fors_verify(&public, j, &x, imprint.fors());
+        let fors: &[u8; FORS_SECTION_LEN] = sig[WIRE_FORS_OFF..WIRE_FORS_OFF + FORS_SECTION_LEN].try_into().unwrap();
+        let mut node = fors_verify(&public, j, &x, fors);
         for layer in Layer::ALL {
-            node = verify_layer(&public, layer, j, &node, imprint.layer(layer));
+            let off = layer.wire_offset();
+            node = verify_layer(&public, layer, j, &node, &sig[off..off + layer.wire_len()]);
         }
         if ct_eq_n(&node, self.root()) { Ok(()) } else { Err(InvalidImprint) }
     }
@@ -453,6 +473,7 @@ impl SignetId {
 
 /// A `BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14` (`PID = 0x5B`) signet (bearer authority derived from
 /// a 32-byte master seed, retaining the `256 KiB` cached layer-4 internal Merkle nodes in memory).
+#[cfg(feature = "std")]
 pub struct Signet {
     seed: [u8; SEED_LEN],
     secret_key: SecretKey,
@@ -460,6 +481,7 @@ pub struct Signet {
     top_cache: Box<[[u8; N]]>,
 }
 
+#[cfg(feature = "std")]
 impl fmt::Debug for Signet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Signet({:?})", self.id)
@@ -467,6 +489,7 @@ impl fmt::Debug for Signet {
 }
 
 /// Pure key-generation seed combiner (`SPEC.md`, "Key-derivation contexts").
+#[cfg(feature = "std")]
 pub(crate) fn generate_seed(local: &[u8; 32], os: &[u8; 32]) -> [u8; SEED_LEN] {
     let mut material = [0u8; 64];
     material[..32].copy_from_slice(local);
@@ -474,6 +497,7 @@ pub(crate) fn generate_seed(local: &[u8; 32], os: &[u8; 32]) -> [u8; SEED_LEN] {
     derive_key(CTX_GENERATE_SIGNET, &material)
 }
 
+#[cfg(feature = "std")]
 impl Signet {
     /// Generate a fresh signet by mixing a domain-separated draw from `randomness` with fresh OS
     /// randomness (`getrandom`). Persist [`Signet::seed`] securely if you need to reload this signet.

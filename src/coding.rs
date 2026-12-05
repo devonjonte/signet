@@ -5,35 +5,37 @@
 //!   with constant-4-step branchless binary search per digit.
 //! - LSB-first 12-bit FORS index extraction from `X[8..26]` (`k = 12, a = 12`, `BLINCS_SPEC.pdf` §3.1).
 
+#[cfg(feature = "std")]
 use std::sync::OnceLock;
 
 use crate::params::{FORS_A, FORS_K, N, WOTS_LEN, WOTS_SIGMA, WOTS_STEPS, WOTS_W};
 
 const S_LEN: usize = WOTS_SIGMA + 1;
 const MAX_STEP: usize = WOTS_STEPS as usize;
-// Exact precision tiers verified from reachable-band prefix sums `P[m, s] = sum_{j=s_lo..=s} T[m, j]`:
-// - m in 1..=16:  max P[16, s] < 2^64   -> native `u64` (and max T[17, s] < 2^64 narrows r128 -> r64)
-// - m in 17..=34: max P[34, s] < 2^126  -> native `u128`
-// - m == 35 (c = 0, fixed s_rem = 169): exclusive prefix `row35_prev[d] = sum_{0 <= k < d} T[35, 169 - k]`
-//   fits `u128` for all `d in 0..=14`, while inclusive `sum_{k=0..=14} T[35, 169 - k] >= 2^128` guarantees `v[0] <= 14`.
+#[cfg(feature = "std")]
 const U64_MIN_M: usize = 1;
 const U64_MAX_M: usize = 16;
+#[cfg(feature = "std")]
 const U128_MIN_M: usize = 17;
+#[cfg(feature = "std")]
 const U128_MAX_M: usize = WOTS_LEN - 2;
+#[cfg(feature = "std")]
 const ROW35_MAX_D: usize = 14;
 
 const _: () = {
     assert!(N == 16 && WOTS_W == 16 && MAX_STEP == 15 && WOTS_LEN == 36 && WOTS_SIGMA == 169);
-    assert!(U128_MAX_M == 34 && ROW35_MAX_D == 14 && S_LEN == 170);
+    assert!(S_LEN == 170 && U64_MAX_M == 16);
     assert!(FORS_K == 12 && FORS_A == 12 && FORS_K * FORS_A == 144);
 };
 
+#[cfg(feature = "std")]
 #[derive(Clone, Copy)]
 struct Band {
     off: u16,
     s_lo: u16,
 }
 
+#[cfg(feature = "std")]
 #[inline]
 const fn row_band(m: usize) -> (usize, usize) {
     let s_lo = WOTS_SIGMA.saturating_sub(MAX_STEP * (WOTS_LEN - m));
@@ -42,6 +44,7 @@ const fn row_band(m: usize) -> (usize, usize) {
     (s_lo, s_hi)
 }
 
+#[cfg(feature = "std")]
 struct Hc16Table {
     /// Exclusive cumulative prior counts at `c = 0` (`m = 35, s_rem = 169`):
     /// `row35_prev[d] = sum_{0 <= k < d} T[35, 169 - k]` for `d in 0..=14` (`row35_prev[0] = 0`).
@@ -59,6 +62,7 @@ struct Hc16Table {
     row35_full: Box<[u128; S_LEN]>,
 }
 
+#[cfg(feature = "std")]
 impl Hc16Table {
     fn build() -> Self {
         let mut psum_u64 = Vec::with_capacity(2_107);
@@ -137,8 +141,10 @@ impl Hc16Table {
     }
 }
 
+#[cfg(feature = "std")]
 static HC16_TABLE: OnceLock<Hc16Table> = OnceLock::new();
 
+#[cfg(feature = "std")]
 #[inline]
 fn hc16_table() -> &'static Hc16Table {
     HC16_TABLE.get_or_init(Hc16Table::build)
@@ -146,7 +152,116 @@ fn hc16_table() -> &'static Hc16Table {
 
 #[inline]
 pub(crate) fn ensure_hc16_table() {
-    let _ = hc16_table();
+    #[cfg(feature = "std")]
+    {
+        let _ = hc16_table();
+    }
+}
+
+/// Zero-ROM `#![no_std]` HC16 unranking (`2,720 B` stack, tiered `u64 -> u128`, zero heap).
+/// Used directly by [`crate::CompactSignet`] and by `SignetId::verify` when `std` is disabled.
+#[inline(never)]
+pub(crate) fn encode_wots_compact(y: &[u8; N]) -> [u8; WOTS_LEN] {
+    let mut row = [0u128; S_LEN];
+    {
+        let mut r64 = [0u64; S_LEN];
+        r64[0] = 1;
+        for m in 1..=U64_MAX_M {
+            let s_hi = (m * MAX_STEP).min(WOTS_SIGMA);
+            let win_lo = (s_hi + 1).saturating_sub(WOTS_W);
+            let mut running = 0u64;
+            for &val in &r64[win_lo..=s_hi] {
+                running = running.checked_add(val).expect("HC16 u64 overflow");
+            }
+            let mut s = s_hi + 1;
+            while s > WOTS_W {
+                s -= 1;
+                let old_s = r64[s];
+                r64[s] = running;
+                running = running.checked_sub(old_s).expect("HC16 u64 underflow").checked_add(r64[s - WOTS_W]).expect("HC16 u64 overflow");
+            }
+            while s > 0 {
+                s -= 1;
+                let old_s = r64[s];
+                r64[s] = running;
+                running = running.checked_sub(old_s).expect("HC16 u64 underflow");
+            }
+        }
+        for (dst, &src) in row.iter_mut().zip(&r64) {
+            *dst = u128::from(src);
+        }
+    }
+    for m in (U64_MAX_M + 1)..WOTS_LEN {
+        let s_hi = (m * MAX_STEP).min(WOTS_SIGMA);
+        let win_lo = (s_hi + 1).saturating_sub(WOTS_W);
+        let mut running = 0u128;
+        for &val in &row[win_lo..=s_hi] {
+            running = running.checked_add(val).expect("HC16 u128 overflow");
+        }
+        let mut s = s_hi + 1;
+        while s > WOTS_W {
+            s -= 1;
+            let old_s = row[s];
+            row[s] = running;
+            running = running.checked_sub(old_s).expect("HC16 u128 underflow").checked_add(row[s - WOTS_W]).expect("HC16 u128 overflow");
+        }
+        while s > 0 {
+            s -= 1;
+            let old_s = row[s];
+            row[s] = running;
+            running = running.checked_sub(old_s).expect("HC16 u128 underflow");
+        }
+    }
+
+    let mut digits = [0u8; WOTS_LEN];
+    let mut rem = u128::from_le_bytes(*y);
+    let mut s_rem = WOTS_SIGMA;
+
+    for (c, dst) in digits.iter_mut().enumerate().take(WOTS_LEN - 1) {
+        if s_rem == 0 {
+            assert!(rem == 0);
+            return digits;
+        }
+        let m = WOTS_LEN - 1 - c;
+        let max_d = MAX_STEP.min(s_rem);
+        let mut chosen = None;
+        for d in 0..=max_d {
+            let cnt = row[s_rem - d];
+            if rem < cnt {
+                chosen = Some(d);
+                break;
+            }
+            rem -= cnt;
+        }
+        let d = chosen.expect("HC16 rank within slice bound");
+        *dst = u8::try_from(d).unwrap();
+        s_rem -= d;
+        if m > 1 && s_rem > 0 {
+            let mut old_prev = 0u128;
+            let low_end = s_rem.min(WOTS_W - 1);
+            for slot in &mut row[..=low_end] {
+                let cur_m = *slot;
+                *slot = cur_m.checked_sub(old_prev).expect("HC16 peel underflow");
+                old_prev = cur_m;
+            }
+            for s in WOTS_W..=s_rem {
+                let cur_m = row[s];
+                row[s] = cur_m.checked_add(row[s - WOTS_W]).expect("HC16 peel overflow").checked_sub(old_prev).expect("HC16 peel underflow");
+                old_prev = cur_m;
+            }
+        }
+    }
+    assert!(rem == 0 && s_rem <= MAX_STEP);
+    digits[WOTS_LEN - 1] = u8::try_from(s_rem).unwrap();
+    digits
+}
+
+/// Deterministically and injectively unrank a 16-byte little-endian target `y` into the Hypercube
+/// constant-sum slice `S_{36, 16, 169}` (`v_c in 0..=15`, `sum v_c == 169`, `BLINCS_SPEC.pdf` §3.2).
+#[cfg(not(feature = "std"))]
+#[inline]
+pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
+    encode_wots_compact(y)
 }
 
 /// Deterministically and injectively unrank a 16-byte little-endian target `y` into the Hypercube
@@ -160,6 +275,7 @@ pub(crate) fn ensure_hc16_table() {
 ///
 /// Signing releases `z_{15 - v_c}`; verification advances each chain by `v_c` steps from `15 - v_c`
 /// (exact constant `169` steps per layer, `845` steps across 5 layers).
+#[cfg(feature = "std")]
 pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
     let table = hc16_table();
     let mut v = [0u8; WOTS_LEN];
@@ -232,7 +348,7 @@ pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
     v
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 pub(crate) fn hc16_row35_bytes() -> Vec<u8> {
     let row = hc16_table().row35_full.as_slice();
     let mut out = Vec::with_capacity(S_LEN * N);
@@ -259,7 +375,7 @@ pub(crate) fn extract_fors_indices(x: &[u8; 32]) -> [u16; FORS_K] {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
 

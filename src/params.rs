@@ -5,7 +5,7 @@ use blake3_servil_core::{Mode, convenience, initialize};
 pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14";
 /// Single-byte protocol identifier (`PID = 0x5B`) prefixed to every structured BLINCS domain.
 pub const PID: u8 = 0x5B;
-/// Byte length of a [`crate::Signet`] persisted master seed (`32` bytes).
+/// Byte length of a `Signet` / [`crate::CompactSignet`] persisted master seed (`32` bytes).
 pub const SEED_LEN: usize = 32;
 /// Byte length of a [`crate::SignetId`] wire encoding (`32` bytes: `pk_seed || root`).
 pub const SIGNET_ID_LEN: usize = 32;
@@ -73,10 +73,15 @@ const _: () = {
 pub(crate) const CTX_CTX32: &str = "BLINCS-ctx32-v1";
 pub(crate) const CTX_SECRET_SEED: &str = "Signet BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14 2026-12-05 secret seed";
 pub(crate) const CTX_PUBLIC_SEED: &str = "Signet BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14 2026-12-05 public seed";
+#[cfg(feature = "std")]
 pub(crate) const CTX_GENERATE_SIGNET: &str = "Signet BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14 2026-12-05 generate signet";
+#[cfg(feature = "std")]
 pub(crate) const CTX_MIX: &str = "Signet 2026-11-28 randomness: mix";
+#[cfg(feature = "std")]
 pub(crate) const CTX_NEXT_SEED: &str = "Signet 2026-11-28 randomness: next seed";
+#[cfg(feature = "std")]
 pub(crate) const CTX_RUN_KEY: &str = "Signet 2026-11-28 randomness: key of this run";
+#[cfg(feature = "std")]
 pub(crate) const CTX_KEYGEN_KEY: &str = "Signet 2026-11-28 randomness: keygen key";
 
 #[inline]
@@ -143,6 +148,7 @@ pub(crate) fn domain_header(tag: DomainTag, a: u8, b: u8, index: u64, word: u32)
 }
 
 /// Pack a 32-byte structured input: `header16 || value16`.
+#[cfg(feature = "std")]
 #[inline]
 pub(crate) fn pack_32(dst: &mut [u8; 32], header: [u8; 16], val: &[u8; N]) {
     dst[..16].copy_from_slice(&header);
@@ -302,14 +308,20 @@ impl SecretKey {
         Self(s)
     }
 
+    /// Derive `out.len()` FORS secret pairs starting at global pair index `pair_start` via `01 PRF_PAIR`.
+    pub(crate) fn derive_fors_secret_pairs_range(&self, j: BottomAddr, pair_start: u32, dispatch: Dispatch, out: &mut [[u8; 32]]) {
+        let tmpl = domain_header(DomainTag::PrfPair, FORS_LAYER_BYTE, PRF_ROLE_FORS, j.as_u64(), 0);
+        tree_hasher(&self.0, dispatch).hash_counter_range(&tmpl, 3, pair_start, out);
+    }
+
     /// Derive all `2,048` FORS secret pairs (`4,096` 16-byte leaf secrets) for FORS tree `tree_r`
     /// (`0..12`) at `j` via `01 PRF_PAIR` (`hash_counter_range` on calling thread).
+    #[cfg(feature = "std")]
     pub(crate) fn derive_fors_tree_secret_pairs(&self, j: BottomAddr, tree_r: usize, dispatch: Dispatch, out: &mut [[u8; 32]]) {
         assert!(tree_r < FORS_K);
         assert_eq!(out.len(), FORS_T / 2);
         let start_pair = u32::try_from(tree_r * (FORS_T / 2)).unwrap();
-        let tmpl = domain_header(DomainTag::PrfPair, FORS_LAYER_BYTE, PRF_ROLE_FORS, j.as_u64(), 0);
-        tree_hasher(&self.0, dispatch).hash_counter_range(&tmpl, 3, start_pair, out);
+        self.derive_fors_secret_pairs_range(j, start_pair, dispatch, out);
     }
 
     /// Derive all `18` Winternitz secret pairs (`36` 16-byte chain starts) for one leaf via `01 PRF_PAIR`.
@@ -319,6 +331,7 @@ impl SecretKey {
     }
 
     /// Derive `leaves.len() * 18` Winternitz secret pairs in ONE SIMD `hash_many` call via `01 PRF_PAIR`.
+    #[cfg(feature = "std")]
     pub(crate) fn derive_wots_secret_pairs_many(&self, leaves: &[(Layer, u64)], dispatch: Dispatch, in16: &mut [[u8; 16]], out: &mut [[u8; 32]]) {
         let total = leaves.len() * WOTS_PAIRS;
         assert!(in16.len() >= total && out.len() >= total);

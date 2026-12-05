@@ -1,22 +1,37 @@
+#[cfg(feature = "std")]
 use std::cell::Cell;
 
 use crate::coding::encode_wots;
-use crate::engine::{BULK_BATCH_MIN, Dispatch, HashEngine};
+use crate::engine::HashEngine;
+#[cfg(feature = "std")]
+use crate::engine::{BULK_BATCH_MIN, Dispatch};
+#[cfg(feature = "std")]
 use crate::few_time::fors_sign;
+use crate::params::{BottomAddr, DomainTag, Layer, N, WOTS_LEN, WOTS_PAIRS, WOTS_STEPS, domain_prefix12};
+#[cfg(feature = "std")]
 use crate::params::{
-    BottomAddr, DomainTag, FORS_SECTION_LEN, HT_LAYERS, HT_LOW_HEIGHT, HT_LOW_LAYERS, HT_LOW_LEAVES, HT_TOP_HEIGHT, HT_TOP_LEAVES, IMPRINT_LEN, Layer, N,
-    PublicKey, SALT_LEN, SecretKey, WIRE_FORS_OFF, WIRE_HT_TOP_OFF, WOTS_LEN, WOTS_PAIRS, WOTS_STEPS, domain_header, domain_prefix12, pack_32, pack_48,
+    FORS_SECTION_LEN, HT_LAYERS, HT_LOW_HEIGHT, HT_LOW_LAYERS, HT_LOW_LEAVES, HT_TOP_HEIGHT, HT_TOP_LEAVES, IMPRINT_LEN, PublicKey, SALT_LEN, SecretKey,
+    WIRE_FORS_OFF, WIRE_HT_TOP_OFF, domain_header, pack_32, pack_48,
 };
 
+#[cfg(feature = "std")]
 const WOTS_TILE_LEAVES: usize = 128;
+#[cfg(feature = "std")]
 pub(crate) const WOTS_SCRATCH_MAX_LEAVES: usize = WOTS_TILE_LEAVES + 1;
+#[cfg(feature = "std")]
 pub(crate) const WOTS_SCRATCH_PAIRS: usize = WOTS_SCRATCH_MAX_LEAVES * WOTS_PAIRS;
+#[cfg(feature = "std")]
 pub(crate) const WOTS_SCRATCH_CHAINS: usize = WOTS_SCRATCH_MAX_LEAVES * WOTS_LEN;
+#[cfg(feature = "std")]
 pub(crate) const WOTS_SCRATCH_BUF_A: usize = WOTS_SCRATCH_PAIRS;
+#[cfg(feature = "std")]
 pub(crate) const WOTS_SCRATCH_BUF_B: usize = WOTS_SCRATCH_MAX_LEAVES * (WOTS_PAIRS / 2);
+#[cfg(feature = "std")]
 const SIGN_BULK_LEAVES: usize = HT_LOW_LAYERS * HT_LOW_LEAVES + 1;
+#[cfg(feature = "std")]
 const SIGN_ACTIVE_CHAINS: usize = HT_LAYERS * WOTS_LEN;
 
+#[cfg(feature = "std")]
 const _: () = {
     assert!(HT_TOP_LEAVES.is_multiple_of(WOTS_TILE_LEAVES));
     assert!(HT_LOW_LEAVES == WOTS_TILE_LEAVES);
@@ -26,6 +41,7 @@ const _: () = {
     assert!(WOTS_SCRATCH_BUF_A == 2_322 && WOTS_SCRATCH_BUF_B == 1_161);
 };
 
+#[cfg(feature = "std")]
 pub(crate) struct WotsTileScratch {
     pub(crate) prf_hdrs: Vec<[u8; 16]>,
     pub(crate) pairs: Vec<[u8; 32]>,
@@ -39,6 +55,7 @@ pub(crate) struct WotsTileScratch {
     leaf_pks: Vec<[u8; N]>,
 }
 
+#[cfg(feature = "std")]
 impl WotsTileScratch {
     /// Allocate one L2-resident (`~508 KiB`) heap scratch workspace reusable across FORS, lower-HT,
     /// active-chain, and KeyGen tiling (`<= WOTS_SCRATCH_MAX_LEAVES` leaves per tile).
@@ -59,6 +76,7 @@ impl WotsTileScratch {
     }
 }
 
+#[cfg(feature = "std")]
 thread_local! {
     /// Per-thread reusable scratch (`try_with` + `Cell::take()`/`set()` -> re-entrant safe,
     /// teardown-safe during TLS destruction, zero `Drop`, zero warm heap allocations).
@@ -66,6 +84,7 @@ thread_local! {
     static TILE_SCRATCH: Cell<Option<Box<WotsTileScratch>>> = const { Cell::new(None) };
 }
 
+#[cfg(feature = "std")]
 fn with_tile_scratch<R>(f: impl FnOnce(&mut WotsTileScratch) -> R) -> R {
     let mut sc = TILE_SCRATCH.try_with(Cell::take).ok().flatten().unwrap_or_else(|| Box::new(WotsTileScratch::new()));
     let res = f(&mut sc);
@@ -76,6 +95,7 @@ fn with_tile_scratch<R>(f: impl FnOnce(&mut WotsTileScratch) -> R) -> R {
 /// Derive secret pairs, advance `15`-step Winternitz chains, and fold `WOTS_OTK_NODE` public keys
 /// for one L2-resident tile (`leaves.len() <= WOTS_SCRATCH_MAX_LEAVES`), leaving `sc.pairs[..n*18]`
 /// populated for the caller to extract any active leaf's secret pairs before the next tile.
+#[cfg(feature = "std")]
 fn compute_wots_tile(secret: &SecretKey, bulk: &HashEngine, leaves: &[(Layer, u64)], sc: &mut WotsTileScratch, out_pks: &mut [[u8; N]]) {
     let n_leaves = leaves.len();
     let n_pairs = n_leaves * WOTS_PAIRS;
@@ -108,6 +128,7 @@ fn compute_wots_tile(secret: &SecretKey, bulk: &HashEngine, leaves: &[(Layer, u6
 /// Fold `leaves.len()` groups of `36` Winternitz endpoints (in `sc.states[..n*36]`) into
 /// `leaves.len()` 16-byte public keys via 6 SIMD-batched `08 WOTS_OTK_NODE` levels
 /// (`36 -> 18 -> 9 -> 5 -> 3 -> 2 -> 1`, odd promotion at `h = 2, 3, 4`, `BLINCS_SPEC.pdf` §3.2).
+#[cfg(feature = "std")]
 fn fold_wots_otk_bulk(engine: &HashEngine, leaves: &[(Layer, u64)], sc: &mut WotsTileScratch, out: &mut [[u8; N]]) {
     let n_leaves = leaves.len();
     assert_eq!(out.len(), n_leaves);
@@ -232,6 +253,7 @@ fn fold_wots_otk_single(engine: &HashEngine, layer: Layer, global_idx: u64, endp
 /// 1-indexed heap slots `[1..16384]`, with `cache[1] == root`) using `128`-leaf L2-resident
 /// SIMD tiling and zero-copy `hash_pairs_16_trunc16` Merkle folding
 /// (`BLINCS_SPEC.pdf` §4.1: `9,732,095` compressions exact, zero `Drop`).
+#[cfg(feature = "std")]
 pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u8; N]]> {
     let bulk = public.engine(Dispatch::Bulk);
     let core = public.engine(Dispatch::OnCore);
@@ -283,6 +305,7 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u
 /// Produce a complete 6,080-byte `BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14` (`PID = 0x5B`) signature
 /// using L2-resident `128`-leaf SIMD tiling, zero-copy `hash_pairs_16_trunc16`, and the reusable
 /// thread-local `WotsTileScratch` (`427,992` compressions with cached `K_v` on 0–64 B messages, zero warm heap allocs).
+#[cfg(feature = "std")]
 pub(crate) fn sign_superwave(
     secret: &SecretKey,
     public: &PublicKey,

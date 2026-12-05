@@ -1,24 +1,35 @@
 use crate::params::ensure_init;
+#[cfg(feature = "std")]
 use blake3_servil_core::throughput::TreeHasher;
 use blake3_servil_core::{Mode, convenience};
-use std::fmt;
+use core::fmt;
+#[cfg(feature = "std")]
 use std::io::{self, ErrorKind, Write};
 
 const SMALL_SLICE_LIMIT: usize = 16_384;
 
-struct SinkState {
-    hasher: convenience::Hasher,
-    recheck_hasher: Option<Box<convenience::Hasher>>,
+trait SinkOps {
+    fn push(&mut self, bytes: &[u8]) -> bool;
+    fn total_bytes(&self) -> u64;
+    fn overflowed(&self) -> bool;
+    #[cfg(test)]
+    fn set_total_for_test(&mut self, total: u64);
+}
+
+struct SinkState<'h> {
+    hasher: &'h mut convenience::Hasher,
+    recheck_hasher: Option<&'h mut convenience::Hasher>,
     total_bytes: u64,
     overflowed: bool,
 }
 
-impl SinkState {
-    fn new(key: &[u8; 32], recheck_key: Option<&[u8; 32]>) -> Self {
-        let recheck_hasher = recheck_key.map(|k| Box::new(convenience::Hasher::new(Mode::Keyed(k), None)));
-        Self { hasher: convenience::Hasher::new(Mode::Keyed(key), None), recheck_hasher, total_bytes: 0, overflowed: false }
+impl<'h> SinkState<'h> {
+    fn new(hasher: &'h mut convenience::Hasher, recheck_hasher: Option<&'h mut convenience::Hasher>) -> Self {
+        Self { hasher, recheck_hasher, total_bytes: 0, overflowed: false }
     }
+}
 
+impl SinkOps for SinkState<'_> {
     fn push(&mut self, bytes: &[u8]) -> bool {
         if self.overflowed {
             return false;
@@ -38,11 +49,26 @@ impl SinkState {
         }
         true
     }
+
+    fn total_bytes(&self) -> u64 {
+        self.total_bytes
+    }
+
+    fn overflowed(&self) -> bool {
+        self.overflowed
+    }
+
+    #[cfg(test)]
+    fn set_total_for_test(&mut self, total: u64) {
+        self.total_bytes = total;
+    }
 }
 
-/// Streaming byte sink passed to [`crate::Signet::imprint_with`] and [`crate::SignetId::verify_with`].
+/// Streaming byte sink passed to `Signet::imprint_with`, [`crate::CompactSignet::imprint_with_into`],
+/// and [`crate::SignetId::verify_with`].
 ///
-/// Feed raw message bytes via [`Sink::update`] or [`std::io::Write`] (including `std::io::copy`).
+/// Feed raw message bytes via [`Sink::update`] (or `std::io::Write` / `std::io::copy` when the
+/// `std` feature is enabled).
 /// The underlying keyed-BLAKE3 key (`K_salt` or `K_1`) is initialized before the caller's closure
 /// runs and is never exposed through this type. Each invocation binds a distinct invariant
 /// lifetime, so nested callbacks cannot swap two sinks in safe Rust:
@@ -70,11 +96,11 @@ impl SinkState {
 ///     });
 /// }
 /// ```
-pub struct Sink<'a>(&'a mut SinkState);
+pub struct Sink<'a>(&'a mut (dyn SinkOps + 'a));
 
 impl fmt::Debug for Sink<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Sink").field("total_bytes", &self.0.total_bytes).field("overflowed", &self.0.overflowed).finish()
+        f.debug_struct("Sink").field("total_bytes", &self.0.total_bytes()).field("overflowed", &self.0.overflowed()).finish()
     }
 }
 
@@ -89,10 +115,11 @@ impl Sink<'_> {
 
     #[cfg(test)]
     pub(crate) fn set_total_for_test(&mut self, total: u64) {
-        self.0.total_bytes = total;
+        self.0.set_total_for_test(total);
     }
 }
 
+#[cfg(feature = "std")]
 impl Write for Sink<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if !self.0.push(buf) {
@@ -109,25 +136,34 @@ impl Write for Sink<'_> {
 /// Hash a raw message slice `M` directly under 32-byte key `key` (`H_SALT` or `H_MSG`, `BLINCS_SPEC.pdf` §2).
 pub(crate) fn hash_message_slice(key: &[u8; 32], message: &[u8]) -> [u8; 32] {
     ensure_init();
-    if message.len() <= SMALL_SLICE_LIMIT {
-        *TreeHasher::new(Mode::Keyed(key)).on_this_core().hash(message).as_bytes()
-    } else {
-        *TreeHasher::new(Mode::Keyed(key)).hash(message).as_bytes()
+    #[cfg(feature = "std")]
+    {
+        if message.len() <= SMALL_SLICE_LIMIT {
+            *TreeHasher::new(Mode::Keyed(key)).on_this_core().hash(message).as_bytes()
+        } else {
+            *TreeHasher::new(Mode::Keyed(key)).hash(message).as_bytes()
+        }
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        *convenience::hash_with(Mode::Keyed(key), message).as_bytes()
     }
 }
 
 /// Stream a raw message from `produce` under 32-byte key `key` (`H_SALT` pass 1 or `H_MSG` on verify).
 /// Returns `Ok(None)` if the sink overflowed `u64::MAX`, `Ok(Some((digest, total_bytes)))` on
 /// normal completion, or `Err(e)` if `produce` returned an error.
+#[inline(never)]
 pub(crate) fn hash_message_with<E>(key: &[u8; 32], mut produce: impl for<'s> FnMut(&mut Sink<'s>) -> Result<(), E>) -> Result<Option<([u8; 32], u64)>, E> {
     ensure_init();
-    let mut state = SinkState::new(key, None);
-    let mut sink = Sink(&mut state);
-    produce(&mut sink)?;
-    if state.overflowed {
+    let mut primary = convenience::Hasher::new(Mode::Keyed(key), None);
+    let mut state = SinkState::new(&mut primary, None);
+    produce(&mut Sink(&mut state))?;
+    let (overflowed, total_bytes) = (state.overflowed, state.total_bytes);
+    if overflowed {
         return Ok(None);
     }
-    Ok(Some((*state.hasher.finalize().as_bytes(), state.total_bytes)))
+    Ok(Some((*primary.finalize().as_bytes(), total_bytes)))
 }
 
 pub(crate) struct StreamRecheck {
@@ -139,19 +175,22 @@ pub(crate) struct StreamRecheck {
 /// Stream pass 2 of `imprint_with`: feed each `&[u8]` chunk simultaneously into `H_MSG(k_1; M_2)`
 /// and `H_SALT(k_salt; M_2)` (zero unkeyed hashing, zero extra I/O pass) so the signer verifies
 /// `M_2 == M_1` under the secret key `k_salt` fail-closed before building an imprint.
+#[inline(never)]
 pub(crate) fn hash_message_with_recheck<E>(
     k_1: &[u8; 32],
     k_salt: &[u8; 32],
     produce: impl for<'s> Fn(&mut Sink<'s>) -> Result<(), E>,
 ) -> Result<Option<StreamRecheck>, E> {
     ensure_init();
-    let mut state = SinkState::new(k_1, Some(k_salt));
-    let mut sink = Sink(&mut state);
-    produce(&mut sink)?;
-    if state.overflowed {
+    let mut primary = convenience::Hasher::new(Mode::Keyed(k_1), None);
+    let mut recheck = convenience::Hasher::new(Mode::Keyed(k_salt), None);
+    let mut state = SinkState::new(&mut primary, Some(&mut recheck));
+    produce(&mut Sink(&mut state))?;
+    let (overflowed, total_bytes) = (state.overflowed, state.total_bytes);
+    if overflowed {
         return Ok(None);
     }
-    let digest = *state.hasher.finalize().as_bytes();
-    let recheck_salt = *state.recheck_hasher.unwrap().finalize().as_bytes();
-    Ok(Some(StreamRecheck { digest, recheck_salt, total_bytes: state.total_bytes }))
+    let digest = *primary.finalize().as_bytes();
+    let recheck_salt = *recheck.finalize().as_bytes();
+    Ok(Some(StreamRecheck { digest, recheck_salt, total_bytes }))
 }

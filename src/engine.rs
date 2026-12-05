@@ -13,6 +13,7 @@ use blake3_servil_core::throughput::TreeHasher;
 
 /// Minimum batch size routed through `Dispatch::Bulk` (below this, `Dispatch::OnCore` avoids
 /// wide-unit setup overhead on tiny Merkle tail levels).
+#[cfg(feature = "std")]
 pub(crate) const BULK_BATCH_MIN: usize = 64;
 
 /// Execution dispatch policy for single-threaded `blake3-servil-core` batch operations.
@@ -23,6 +24,7 @@ pub(crate) const BULK_BATCH_MIN: usize = 64;
 #[derive(Clone, Copy)]
 pub(crate) enum Dispatch {
     /// Wide bulk signing/keygen waves on the calling thread (AVX-512 / SME2 when available).
+    #[cfg(feature = "std")]
     Bulk,
     /// Small on-core verification and active-chain waves (`TreeHasher::on_this_core`).
     OnCore,
@@ -32,6 +34,7 @@ pub(crate) enum Dispatch {
 #[inline]
 pub(crate) fn tree_hasher(key: &[u8; 32], dispatch: Dispatch) -> TreeHasher {
     match dispatch {
+        #[cfg(feature = "std")]
         Dispatch::Bulk => TreeHasher::new(Mode::Keyed(key)),
         Dispatch::OnCore => TreeHasher::new(Mode::Keyed(key)).on_this_core(),
     }

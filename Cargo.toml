@@ -43,17 +43,19 @@ include = [
 ]
 
 [features]
-default = []
+default = ["std"]
+# Host `std` support: enables heap-cached wide-SIMD `Signet`, on-disk `Randomness`, and `std::io::Write` for `Sink`.
+# Disable (`default-features = false`) for `#![no_std]` zero-allocation Cortex-M33/M55 `CompactSignet` & `SignetId`.
+std = ["dep:getrandom"]
 # Opt-in physical fault/glitch countermeasure for signing: executes two independent signing passes
-# and checks constant-time equality before pre-release Verify.
-# constant-time output equality before pre-release Verify. Recommended for physically exposed
+# and checks constant-time equality before pre-release Verify. Recommended for physically exposed
 # deployments (such as Cortex-M / HSM signers).
 glitch-hardening = []
 
 [dependencies]
-blake3-servil-core = "=0.15.0"
+blake3-servil-core = { version = "=0.15.0", default-features = false }
 constant_time_eq = { version = "=0.4.2", default-features = false }
-getrandom = "=0.4.3"
+getrandom = { version = "=0.4.3", optional = true }
 
 [dev-dependencies]
 signet-verify = { path = "crates/signet-verify" }

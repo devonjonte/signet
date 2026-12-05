@@ -15,7 +15,7 @@ Runs every check required before pushing a commit:
   - RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
   - cargo nextest run --locked + cargo test --doc --locked
   - cargo package --locked (verifies unpacked .crate archive compiles cleanly)
-  - bare-metal Arm Cortex-M33 & Cortex-M55 MVE builds (signet-verify)
+  - bare-metal Arm Cortex-M33 & Cortex-M55 MVE builds (`signet-verify` + `no_std` `signet` CompactSignet)
   - 27 planted-fault controls in a disposable copy (tools/controls.py)
   - 7 Causal Testing self-tests (tools/test_causal_check.py)
 """
@@ -299,7 +299,9 @@ def main():
         run("Cargo.lock hashsets (BLAKE3 + SHA-256)", [sys.executable, "tools/cargo_lock_hashsets.py"])
         run("rustfmt", ["cargo", "fmt", "--all", "--", "--check"])
         run("clippy", ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"])
+        run("clippy (no_std)", ["cargo", "clippy", "--no-default-features", "--lib", "--locked", "--", "-D", "warnings"])
         run("rustdoc", ["cargo", "doc", "--workspace", "--no-deps", "--locked"], extra_env={"RUSTDOCFLAGS": "-D warnings"})
+        run("rustdoc (no_std)", ["cargo", "doc", "--no-default-features", "--no-deps", "--locked"], extra_env={"RUSTDOCFLAGS": "-D warnings"})
         run("nextest", ["cargo", "nextest", "run", "--workspace", "--locked"])
         run("doctests", ["cargo", "test", "--workspace", "--doc", "--locked"])
         pkg_allow = ["--allow-dirty"] if "--skip-clean-check" in args else []
@@ -313,6 +315,16 @@ def main():
         run(
             "bare-metal Cortex-M55 MVE build (signet-verify)",
             ["cargo", "build", "-p", "signet-verify", "--target", "thumbv8m.main-none-eabihf", "--release", "--locked"],
+            extra_env={"RUSTFLAGS": "-D warnings -C target-cpu=cortex-m55"},
+        )
+        run(
+            "bare-metal Cortex-M33 no_std build (signet CompactSignet)",
+            ["cargo", "build", "--no-default-features", "--target", "thumbv8m.main-none-eabihf", "--release", "--locked"],
+            extra_env={"RUSTFLAGS": "-D warnings -C target-cpu=cortex-m33"},
+        )
+        run(
+            "bare-metal Cortex-M55 MVE no_std build (signet CompactSignet)",
+            ["cargo", "build", "--no-default-features", "--target", "thumbv8m.main-none-eabihf", "--release", "--locked"],
             extra_env={"RUSTFLAGS": "-D warnings -C target-cpu=cortex-m55"},
         )
         run("planted-fault controls", [sys.executable, "tools/controls.py"])

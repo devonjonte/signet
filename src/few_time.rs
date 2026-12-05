@@ -1,17 +1,24 @@
 use crate::coding::extract_fors_indices;
-use crate::engine::{BULK_BATCH_MIN, Dispatch, HashEngine};
+use crate::engine::HashEngine;
+#[cfg(feature = "std")]
+use crate::engine::{BULK_BATCH_MIN, Dispatch};
+#[cfg(feature = "std")]
 use crate::one_time::{WOTS_SCRATCH_BUF_A, WOTS_SCRATCH_BUF_B, WOTS_SCRATCH_CHAINS, WOTS_SCRATCH_PAIRS, WotsTileScratch};
-use crate::params::{
-    BottomAddr, DomainTag, FORS_A, FORS_K, FORS_LAYER_BYTE, FORS_RECORD_LEN, FORS_SECTION_LEN, FORS_T, N, PublicKey, SecretKey, domain_prefix12,
-};
+use crate::params::{BottomAddr, DomainTag, FORS_A, FORS_K, FORS_LAYER_BYTE, FORS_RECORD_LEN, FORS_SECTION_LEN, FORS_T, N, domain_prefix12};
+#[cfg(feature = "std")]
+use crate::params::{PublicKey, SecretKey};
 
 const COMMIT_LEAVES: usize = FORS_K;
+#[cfg(feature = "std")]
 const FORS_TREE_PAIRS: usize = FORS_T / 2;
 /// Height at which per-tree FORS construction hands off its `64`-node frontier (`12 * 64 * 16 B = 12 KiB`,
 /// L1-resident) to a single cross-tree SIMD lockstep sweep (`384 -> 192 -> 96 -> 48 -> 24 -> 12`).
+#[cfg(feature = "std")]
 const FORS_SPLIT_HEIGHT: usize = 6;
+#[cfg(feature = "std")]
 const FORS_FRONTIER_WIDTH: usize = FORS_T >> FORS_SPLIT_HEIGHT;
 
+#[cfg(feature = "std")]
 const _: () = {
     assert!(COMMIT_LEAVES == 12 && FORS_K == 12);
     assert!(FORS_SPLIT_HEIGHT < FORS_A && FORS_SPLIT_HEIGHT.is_multiple_of(2));
@@ -48,6 +55,7 @@ pub(crate) fn h_commit(engine: &HashEngine, j: BottomAddr, roots: &[[u8; N]; FOR
 /// zero per-call heap allocation, zero-copy `hash_pairs_16_trunc16` for heights `0..12`, and
 /// cross-tree SIMD lockstep ping-pong for heights `6..12`), write the 12 × 208-byte FORS records
 /// (`leaf_secret || 12 siblings bottom-to-top`) into `fors_out`, and return `val_0`.
+#[cfg(feature = "std")]
 pub(crate) fn fors_sign(
     secret: &SecretKey,
     public: &PublicKey,

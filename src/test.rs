@@ -1122,14 +1122,15 @@ fn edge_vectors_match_python_byte_for_byte() {
 fn stateful_lifecycle_and_trait_contracts() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<Signet>();
+    assert_send_sync::<crate::CompactSignet>();
     assert_send_sync::<SignetId>();
     assert_send_sync::<Imprint>();
     assert_send_sync::<Randomness>();
     assert_send_sync::<Context<'static>>();
     assert_send_sync::<InvalidImprint>();
     assert_send_sync::<ContextTooLong>();
-    assert_send_sync::<VerifyError>();
-    assert_send_sync::<ImprintError>();
+    assert_send_sync::<VerifyError<io::Error>>();
+    assert_send_sync::<ImprintError<io::Error>>();
 
     let d1 = temp_state_dir("lifecycle-contract-1");
     let d2 = temp_state_dir("lifecycle-contract-2");
@@ -1280,4 +1281,65 @@ fn hash_engine_primitives_match_reference_and_boundaries() {
         assert_eq!(var_out[i], scalar_chain(var_init[i], var_steps[i]));
     }
     let _ = FORS_A;
+}
+
+#[test]
+fn compact_signet_matches_host_signet_byte_for_byte() {
+    use crate::{CompactSignet, TOP_CACHE_LEN};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let seed = [0x42u8; SEED_LEN];
+    let opt_rand = [0x17u8; 32];
+    let msg = b"unified no_std CompactSignet differential test";
+    let ctx = Context::new(b"signet-compact-diff-v1");
+
+    let host = Signet::from_seed(&seed);
+    let mut cache = Box::new([[0u8; N]; TOP_CACHE_LEN]);
+    let mut written = 0usize;
+    let compact = CompactSignet::from_seed_with_cache_writer(&seed, |idx, node| {
+        cache[idx] = *node;
+        written += 1;
+    });
+    assert_eq!(written, TOP_CACHE_LEN - 1);
+    assert_eq!(compact.id(), host.id());
+    assert_eq!(compact.seed(), host.seed());
+    assert_eq!(&cache[1][..], &host.id().as_bytes()[N..]);
+
+    // O(1) reconstruction from seed + precomputed SignetId
+    let compact_fast = CompactSignet::from_seed_and_id(&seed, compact.id());
+    assert_eq!(compact_fast.id(), host.id());
+
+    // Cached signing matches host Signet byte-for-byte
+    let expected = host.imprint_with_draw(&opt_rand, ctx, msg);
+    let mut sig_cached = [0u8; IMPRINT_LEN];
+    compact_fast.imprint_into(&opt_rand, ctx, msg, Some(&cache), &mut sig_cached);
+    assert_eq!(&sig_cached, expected.as_bytes());
+    assert!(compact.id().verify_bytes(ctx, msg, &sig_cached).is_ok());
+
+    // Streaming `imprint_with_into` matches byte-for-byte and fails closed on stream mutation
+    let mut sig_stream = [0u8; IMPRINT_LEN];
+    compact_fast
+        .imprint_with_into(&opt_rand, ctx, Some(&cache), &mut sig_stream, |sink| {
+            sink.update(&msg[..15]);
+            sink.update(&msg[15..]);
+            Ok::<(), ()>(())
+        })
+        .unwrap();
+    assert_eq!(&sig_stream, expected.as_bytes());
+
+    let pass = AtomicUsize::new(0);
+    let res = compact_fast.imprint_with_into(&opt_rand, ctx, Some(&cache), &mut sig_stream, |sink| {
+        if pass.fetch_add(1, Ordering::Relaxed) == 0 {
+            sink.update(b"first pass");
+        } else {
+            sink.update(b"mutated!!");
+        }
+        Ok::<(), ()>(())
+    });
+    assert!(matches!(res, Err(ImprintError::StreamChanged)));
+
+    // Uncached mode (`None`) also matches byte-for-byte!
+    let mut sig_uncached = [0u8; IMPRINT_LEN];
+    compact_fast.imprint_into(&opt_rand, ctx, msg, None, &mut sig_uncached);
+    assert_eq!(&sig_uncached, expected.as_bytes());
 }
