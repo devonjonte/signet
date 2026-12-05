@@ -356,11 +356,13 @@ fn fill_hc16_row35(row: &mut [u128; HC16_S_LEN]) {
 }
 
 /// Hypercube constant-sum unranking via 1-row inverse-recurrence peel (`BLINCS_SPEC.pdf` §3.2)
-/// seeded from a precomputed `T[35, 0..=169]` row (reused across all 5 hypertree layers).
+/// seeded from a precomputed `T[35, 0..=169]` row (reused across all 5 hypertree layers on
+/// 64-bit hosts).
 ///
 /// Peels rows `m = 35..=17` (`c = 0..19`) in native `u128`, then narrows `row` and `r` to native
 /// `u64` for `m = 16..=1` (`c = 19..35`, exact because `max T[16, s] < 2^60` and the post-`c=18`
 /// rank satisfies `r < T[17, s_rem] < 2^64`).
+#[cfg(any(target_pointer_width = "64", test))]
 #[inline(never)]
 fn encode_wots_peel_from_row35(row35: &[u128; HC16_S_LEN], y: &[u8; N]) -> [u8; WOTS_LEN] {
     let mut row = *row35;
@@ -849,20 +851,87 @@ fn fors_verify(engine: &backend::KeyedEngine, j: u64, x: &[u8; 32], fors_sig: &[
     engine.hash_short_n(&h_buf)
 }
 
+#[cfg(any(not(target_pointer_width = "64"), test))]
+#[inline(never)]
+fn encode_wots_peel_compact(y: &[u8; N]) -> [u8; WOTS_LEN] {
+    let mut row = [0u128; HC16_S_LEN];
+    fill_hc16_row35(&mut row);
+    let mut r = u128::from_le_bytes(*y);
+    let mut s_rem = WOTS_SIGMA;
+    let mut v = [0u8; WOTS_LEN];
+
+    for (c, dst) in v[..WOTS_LEN - 1].iter_mut().enumerate() {
+        if s_rem == 0 {
+            assert!(r == 0);
+            return v;
+        }
+        let max_d = s_rem.min(usize::from(WOTS_STEPS));
+        let mut chosen = None;
+        for d in 0..=max_d {
+            let cnt = row[s_rem - d];
+            if r < cnt {
+                chosen = Some(d);
+                break;
+            }
+            r -= cnt;
+        }
+        let d = chosen.expect("HC16 rank within slice bound");
+        *dst = u8::try_from(d).unwrap();
+        s_rem -= d;
+
+        if c + 1 == WOTS_LEN - 1 || s_rem == 0 {
+            continue;
+        }
+
+        let mut prev = 0u128;
+        let low_end = s_rem.min(WOTS_W - 1);
+        for slot in &mut row[..=low_end] {
+            let old = *slot;
+            *slot = old.wrapping_sub(prev);
+            prev = old;
+        }
+        for s in WOTS_W..=s_rem {
+            let old = row[s];
+            row[s] = old.wrapping_add(row[s - WOTS_W]).wrapping_sub(prev);
+            prev = old;
+        }
+    }
+
+    assert!(s_rem <= usize::from(WOTS_STEPS) && r == 0, "HC16 final digit invariant violated");
+    v[WOTS_LEN - 1] = u8::try_from(s_rem).unwrap();
+    v
+}
+
 #[inline(never)]
 fn verify_hypertree(engine: &backend::KeyedEngine, j: u64, mut node: [u8; N], imprint: ImprintRef<'_>) -> [u8; N] {
-    // Compute HC16 Row-35 once on the stack (disjoint from `fors_verify`'s frame) and reuse it
-    // across all 5 hypertree layers.
-    let mut row35 = [0u128; HC16_S_LEN];
-    fill_hc16_row35(&mut row35);
-    for layer in 0..HT_LAYERS {
-        let h_l = if layer == HT_LAYERS - 1 { HT_TOP_HEIGHT } else { HT_LOW_HEIGHT };
-        let shift = layer * HT_LOW_HEIGHT;
-        let global_idx = j >> shift;
-        let digits = encode_wots_peel_from_row35(&row35, &node);
-        node = verify_layer(engine, u8::try_from(layer).unwrap(), h_l, global_idx, &digits, imprint.layer(layer));
+    #[cfg(target_pointer_width = "64")]
+    {
+        // Compute HC16 Row-35 once on the stack (disjoint from `fors_verify`'s frame) and reuse it
+        // across all 5 hypertree layers.
+        let mut row35 = [0u128; HC16_S_LEN];
+        fill_hc16_row35(&mut row35);
+        for layer in 0..HT_LAYERS {
+            let h_l = if layer == HT_LAYERS - 1 { HT_TOP_HEIGHT } else { HT_LOW_HEIGHT };
+            let shift = layer * HT_LOW_HEIGHT;
+            let global_idx = j >> shift;
+            let digits = encode_wots_peel_from_row35(&row35, &node);
+            node = verify_layer(engine, u8::try_from(layer).unwrap(), h_l, global_idx, &digits, imprint.layer(layer));
+        }
+        node
     }
-    node
+    #[cfg(not(target_pointer_width = "64"))]
+    {
+        // Single-buffer stack-minimal path on 32-bit targets (Cortex-M / WASM): keeps peak stack
+        // at ~3.3 KiB (one `row35` buffer alive at a time, disjoint from `verify_layer`).
+        for layer in 0..HT_LAYERS {
+            let h_l = if layer == HT_LAYERS - 1 { HT_TOP_HEIGHT } else { HT_LOW_HEIGHT };
+            let shift = layer * HT_LOW_HEIGHT;
+            let global_idx = j >> shift;
+            let digits = encode_wots_peel_compact(&node);
+            node = verify_layer(engine, u8::try_from(layer).unwrap(), h_l, global_idx, &digits, imprint.layer(layer));
+        }
+        node
+    }
 }
 
 #[inline(never)]
@@ -935,15 +1004,18 @@ mod tests {
         want_zero[24] = 4;
         want_zero[25..].fill(15);
         assert_eq!(v_zero, want_zero);
+        assert_eq!(encode_wots_peel_compact(&[0x00u8; N]), want_zero);
 
         // Vector 2: y = ff..ff (2^128 - 1, exercises upper boundary of T[36, 169] >= 2^128)
         let v_ff = encode_wots_peel_from_row35(&row35, &[0xffu8; N]);
         assert_eq!(v_ff, [14, 1, 7, 5, 2, 4, 1, 1, 1, 2, 1, 13, 8, 3, 8, 8, 1, 5, 6, 7, 1, 13, 3, 11, 0, 6, 1, 0, 1, 12, 8, 0, 10, 0, 0, 5]);
+        assert_eq!(encode_wots_peel_compact(&[0xffu8; N]), v_ff);
 
         // Vector 3: non-palindromic A = 00 01 .. 0f
         let y_a: [u8; N] = core::array::from_fn(|i| u8::try_from(i).unwrap());
         let v_a = encode_wots_peel(&y_a);
         assert_eq!(v_a, [0, 3, 1, 2, 10, 14, 2, 10, 4, 1, 13, 7, 10, 1, 1, 0, 0, 4, 3, 7, 4, 11, 1, 4, 2, 6, 2, 3, 4, 1, 4, 13, 1, 12, 0, 8]);
+        assert_eq!(encode_wots_peel_compact(&y_a), v_a);
 
         // Pin exact checked-arithmetic DP grid bounds justifying wrapping arithmetic and m=16 narrowing:
         // max T[35, s] < 2^126, max T[17, s] <= u64::MAX, sum_{d=0..=14} T[35, 169-d] >= 2^128, and
