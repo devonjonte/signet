@@ -11,20 +11,23 @@ use crate::params::{FORS_A, FORS_K, N, WOTS_LEN, WOTS_SIGMA, WOTS_STEPS, WOTS_W}
 
 const S_LEN: usize = WOTS_SIGMA + 1;
 const MAX_STEP: usize = WOTS_STEPS as usize;
-// Exact precision tiers verified from T[m, s] bit widths (`BLINCS160_SPEC.pdf` §3.2):
-// - m in 1..=16:  max T[16, s] < 2^59 < 2^64   -> native `u64` (T[17, s] < 2^63 narrows r128 -> r64)
-// - m in 17..=32: max T[32, s] < 2^122 < 2^128 -> native `u128` (T[33, s] < 2^126 narrows r192 -> r128)
-// - m in 33..=51: max T[51, s] < 2^190 < 2^192 -> `U192`
+// Exact precision tiers verified from reachable-band prefix sums `P[m, s] = sum_{j=s_lo..=s} T[m, j]`:
+// - m in 1..=15:  max P[15, s] < 2^64   -> native `u64` (T[16, s] < 2^59 narrows r128 -> r64)
+// - m in 16..=32: max P[32, s] < 2^128  -> native `u128` (T[33, s] < 2^126 narrows r192 -> r128)
+// - m in 33..=50: max P[50, s] < 2^190  -> `U192`
+// - m == 51 (c = 0, fixed s_rem = 270): `row51_prev[d] = sum_{k=0..d} T[51, 270 - k]` fits `U192`
+//   for all `d in 0..=13`, while `sum_{k=0..=13} T[51, 270 - k] >= 2^192` guarantees `v[0] <= 13`.
 const U64_MIN_M: usize = 1;
-const U64_MAX_M: usize = 16;
-const U128_MIN_M: usize = 17;
+const U64_MAX_M: usize = 15;
+const U128_MIN_M: usize = 16;
 const U128_MAX_M: usize = 32;
 const U192_MIN_M: usize = 33;
-const U192_MAX_M: usize = WOTS_LEN - 1;
+const U192_MAX_M: usize = WOTS_LEN - 2;
+const ROW51_MAX_D: usize = 13;
 
 const _: () = {
     assert!(N == 24 && WOTS_W == 16 && MAX_STEP == 15 && WOTS_LEN == 52 && WOTS_SIGMA == 270);
-    assert!(U192_MAX_M == 51 && S_LEN == 271);
+    assert!(U192_MAX_M == 50 && ROW51_MAX_D == 13 && S_LEN == 271);
     assert!(FORS_K == 19 && FORS_A == 12 && FORS_K * FORS_A == 228);
 };
 
@@ -75,6 +78,11 @@ impl U192 {
     }
 
     #[inline]
+    fn le(self, rhs: Self) -> bool {
+        self.hi < rhs.hi || (self.hi == rhs.hi && self.lo <= rhs.lo)
+    }
+
+    #[inline]
     fn add_exact(self, rhs: Self) -> Self {
         let (lo, carry) = self.lo.overflowing_add(rhs.lo);
         let (hi1, c1) = self.hi.overflowing_add(rhs.hi);
@@ -102,14 +110,17 @@ impl U192 {
 }
 
 struct Hc16Table {
-    /// Compact reachable-band entries for rows `m = 1..=16` (`2,056 * 8 B = ~16.1 KiB`).
-    data_u64: Box<[u64]>,
+    /// Cumulative prior counts at `c = 0` (`m = 51, s_rem = 270`):
+    /// `row51_prev[d] = sum_{k=0..d} T[51, 270 - k]` for `d in 0..=13` (`row51_prev[0] = 0`).
+    row51_prev: [U192; ROW51_MAX_D + 1],
+    /// Reachable-band inclusive prefix sums for rows `m = 1..=15`, each preceded by 16 zero sentinels.
+    psum_u64: Box<[u64]>,
     bands_u64: [Band; U64_MAX_M - U64_MIN_M + 1],
-    /// Compact reachable-band entries for rows `m = 17..=32` (`4,321 * 16 B = ~67.5 KiB`).
-    data_u128: Box<[u128]>,
+    /// Reachable-band inclusive prefix sums for rows `m = 16..=32`, each preceded by 16 zero sentinels.
+    psum_u128: Box<[u128]>,
     bands_u128: [Band; U128_MAX_M - U128_MIN_M + 1],
-    /// Compact reachable-band entries for rows `m = 33..=51` (`2,854 * size_of::<U192>() = ~89.2 KiB`).
-    data_u192: Box<[U192]>,
+    /// Reachable-band inclusive prefix sums for rows `m = 33..=50`, each preceded by 16 zero sentinels.
+    psum_u192: Box<[U192]>,
     bands_u192: [Band; U192_MAX_M - U192_MIN_M + 1],
     #[cfg(test)]
     row51_full: Box<[U192; S_LEN]>,
@@ -117,19 +128,20 @@ struct Hc16Table {
 
 impl Hc16Table {
     fn build() -> Self {
-        let mut data_u64 = Vec::with_capacity(2_056);
+        let mut psum_u64 = Vec::with_capacity(2_100);
         let mut bands_u64 = [Band { off: 0, s_lo: 0 }; U64_MAX_M - U64_MIN_M + 1];
-        let mut data_u128 = Vec::with_capacity(4_321);
+        let mut psum_u128 = Vec::with_capacity(4_900);
         let mut bands_u128 = [Band { off: 0, s_lo: 0 }; U128_MAX_M - U128_MIN_M + 1];
-        let mut data_u192 = Vec::with_capacity(2_854);
+        let mut psum_u192 = Vec::with_capacity(3_200);
         let mut bands_u192 = [Band { off: 0, s_lo: 0 }; U192_MAX_M - U192_MIN_M + 1];
+        let mut row51_prev = [U192::ZERO; ROW51_MAX_D + 1];
 
         // Heap-allocated 2-row scratch keeps runtime query stack `< 1 KiB`.
         let mut prev = vec![U192::ZERO; S_LEN];
         let mut cur = vec![U192::ZERO; S_LEN];
         prev[0] = U192::ONE;
 
-        for m in 1..=U192_MAX_M {
+        for m in 1..WOTS_LEN {
             let mut running = U192::ZERO;
             for s in 0..S_LEN {
                 running = running.add_exact(prev[s]);
@@ -138,44 +150,53 @@ impl Hc16Table {
                 }
                 cur[s] = running;
             }
-            let (s_lo, s_hi) = row_band(m);
             if m <= U64_MAX_M {
-                bands_u64[m - U64_MIN_M] = Band { off: u16::try_from(data_u64.len()).unwrap(), s_lo: u16::try_from(s_lo).unwrap() };
+                let (s_lo, s_hi) = row_band(m);
+                psum_u64.extend_from_slice(&[0u64; WOTS_W]);
+                bands_u64[m - U64_MIN_M] = Band { off: u16::try_from(psum_u64.len()).unwrap(), s_lo: u16::try_from(s_lo).unwrap() };
+                let mut acc = 0u64;
                 for &val in &cur[s_lo..=s_hi] {
                     assert!(val.hi == 0 && val.lo <= u128::from(u64::MAX));
-                    data_u64.push(u64::try_from(val.lo).unwrap());
+                    acc = acc.checked_add(u64::try_from(val.lo).unwrap()).expect("P[m<=15, s] fits u64");
+                    psum_u64.push(acc);
                 }
             } else if m <= U128_MAX_M {
-                bands_u128[m - U128_MIN_M] = Band { off: u16::try_from(data_u128.len()).unwrap(), s_lo: u16::try_from(s_lo).unwrap() };
+                let (s_lo, s_hi) = row_band(m);
+                psum_u128.extend_from_slice(&[0u128; WOTS_W]);
+                bands_u128[m - U128_MIN_M] = Band { off: u16::try_from(psum_u128.len()).unwrap(), s_lo: u16::try_from(s_lo).unwrap() };
+                let mut acc = 0u128;
                 for &val in &cur[s_lo..=s_hi] {
                     assert_eq!(val.hi, 0);
-                    data_u128.push(val.lo);
+                    if m == U128_MIN_M {
+                        assert!(val.lo <= u128::from(u64::MAX), "T[16, s] fits u64");
+                    }
+                    acc = acc.checked_add(val.lo).expect("P[m<=32, s] fits u128");
+                    psum_u128.push(acc);
+                }
+            } else if m <= U192_MAX_M {
+                let (s_lo, s_hi) = row_band(m);
+                psum_u192.extend_from_slice(&[U192::ZERO; WOTS_W]);
+                bands_u192[m - U192_MIN_M] = Band { off: u16::try_from(psum_u192.len()).unwrap(), s_lo: u16::try_from(s_lo).unwrap() };
+                let mut acc = U192::ZERO;
+                for &val in &cur[s_lo..=s_hi] {
+                    if m == U192_MIN_M {
+                        assert_eq!(val.hi, 0, "T[33, s] fits u128");
+                    }
+                    acc = acc.add_exact(val);
+                    psum_u192.push(acc);
                 }
             } else {
-                bands_u192[m - U192_MIN_M] = Band { off: u16::try_from(data_u192.len()).unwrap(), s_lo: u16::try_from(s_lo).unwrap() };
-                data_u192.extend_from_slice(&cur[s_lo..=s_hi]);
-            }
-            if m == U128_MIN_M {
-                for &val in &cur[s_lo..=s_hi] {
-                    assert!(val.hi == 0 && val.lo <= u128::from(u64::MAX), "T[17, s] fits u64");
-                }
-            }
-            if m == U192_MIN_M {
-                for &val in &cur[s_lo..=s_hi] {
-                    assert_eq!(val.hi, 0, "T[33, s] fits u128");
-                }
-            }
-            if m == U192_MAX_M {
-                // Enforce the normative bijection invariant `T[52, 270] = sum_{d=0..15} T[51, 270 - d] >= 2^192`
-                // (carry out of 192 bits guarantees every 24-byte target `y in [0, 2^192)` unranks without panic).
+                // Row m = 51 (c = 0, fixed s_rem = 270): store cumulative prior counts for d = 0..=13
+                // and verify `sum_{d=0..=13} T[51, 270 - d] >= 2^192` (so `v[0] <= 13`).
                 let mut acc = U192::ZERO;
-                let mut overflow_hi = false;
-                for &cnt in &cur[WOTS_SIGMA - MAX_STEP..=WOTS_SIGMA] {
-                    let (sum, carry) = acc.overflowing_add(cnt);
-                    acc = sum;
-                    overflow_hi |= carry;
+                for (d, slot) in row51_prev.iter_mut().enumerate() {
+                    *slot = acc;
+                    if d < ROW51_MAX_D {
+                        acc = acc.add_exact(cur[WOTS_SIGMA - d]);
+                    }
                 }
-                assert!(overflow_hi, "HC16 invariant T[52, 270] >= 2^192 violated");
+                let (_, carry_d13) = acc.overflowing_add(cur[WOTS_SIGMA - ROW51_MAX_D]);
+                assert!(carry_d13, "HC16 invariant sum_{{d=0..=13}} T[51, 270 - d] >= 2^192 violated");
             }
             core::mem::swap(&mut prev, &mut cur);
         }
@@ -185,11 +206,12 @@ impl Hc16Table {
         let row51_full = Box::new(<[U192; S_LEN]>::try_from(prev.as_slice()).unwrap());
 
         Self {
-            data_u64: data_u64.into_boxed_slice(),
+            row51_prev,
+            psum_u64: psum_u64.into_boxed_slice(),
             bands_u64,
-            data_u128: data_u128.into_boxed_slice(),
+            psum_u128: psum_u128.into_boxed_slice(),
             bands_u128,
-            data_u192: data_u192.into_boxed_slice(),
+            psum_u192: psum_u192.into_boxed_slice(),
             bands_u192,
             #[cfg(test)]
             row51_full,
@@ -210,91 +232,100 @@ pub(crate) fn ensure_hc16_table() {
 }
 
 /// Deterministically and injectively unrank a 24-byte little-endian target `y` into the Hypercube
-/// constant-sum slice `S_{52, 16, 270}` (`v_c in 0..=15`, `sum v_c == 270`, `BLINCS160_SPEC.pdf` §3.2).
+/// constant-sum slice `S_{52, 16, 270}` (`v_c in 0..=15`, `sum v_c == 270`, `BLINCS160_SPEC.pdf` §3.2)
+/// via a 2-level `4 x 4` parallel prefix-sum search (`P[m, s]`, zero search branches in Phases 1–3).
 ///
 /// Signing releases `z_{15 - v_c}`; verification advances each chain by `v_c` steps from `15 - v_c`
 /// (exact constant `270` steps per layer, `1,350` steps across 5 layers).
 pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
     let table = hc16_table();
     let mut v = [0u8; WOTS_LEN];
-    let mut s_rem = WOTS_SIGMA;
-
-    // Phase 1: c = 0..=18 (m = 51..=33) in exact 192-bit arithmetic.
     let mut r192 = U192::from_le_bytes(y);
-    for (c, dst) in v[..19].iter_mut().enumerate() {
-        let m = U192_MAX_M - c;
+
+    // Phase 0: c = 0 (m = 51, fixed s_rem = 270): largest d in 0..=13 with row51_prev[d] <= r192.
+    let q0 = usize::from(table.row51_prev[4].le(r192)) + usize::from(table.row51_prev[8].le(r192)) + usize::from(table.row51_prev[12].le(r192));
+    let b0 = q0 * 4;
+    let d0 = if b0 == 12 {
+        12 + usize::from(table.row51_prev[13].le(r192))
+    } else {
+        b0 + usize::from(table.row51_prev[b0 + 1].le(r192)) + usize::from(table.row51_prev[b0 + 2].le(r192)) + usize::from(table.row51_prev[b0 + 3].le(r192))
+    };
+    r192 = r192.sub_exact(table.row51_prev[d0]);
+    v[0] = u8::try_from(d0).unwrap();
+    let mut s_rem = WOTS_SIGMA - d0;
+
+    // Phase 1: c = 1..=18 (m = 50..=33) in exact 192-bit arithmetic (`d_min == 0` since `15 * m >= 495 > 270`).
+    for (off, dst) in v[1..19].iter_mut().enumerate() {
+        let m = U192_MAX_M - off;
         let band = table.bands_u192[m - U192_MIN_M];
-        let max_d = u8::try_from(s_rem.min(MAX_STEP)).unwrap();
-        let base = usize::from(band.off) + (s_rem - usize::from(band.s_lo));
-        let mut d = 0u8;
-        loop {
-            assert!(d <= max_d, "HC16 rank within slice bound");
-            let cnt = table.data_u192[base - usize::from(d)];
-            if r192.lt(cnt) {
-                break;
-            }
-            r192 = r192.sub_exact(cnt);
-            d += 1;
-        }
-        *dst = d;
-        s_rem -= usize::from(d);
+        let hi_idx = usize::from(band.off) + (s_rem - usize::from(band.s_lo));
+        let win: &[U192; WOTS_W + 1] = table.psum_u192[hi_idx - WOTS_W..=hi_idx].try_into().unwrap();
+        let target = win[WOTS_W].sub_exact(r192);
+        assert!(win[0].lt(target), "HC16 rank within slice bound");
+
+        let q = usize::from(win[4].lt(target)) + usize::from(win[8].lt(target)) + usize::from(win[12].lt(target));
+        let base = q * 4;
+        let pos = base + usize::from(win[base + 1].lt(target)) + usize::from(win[base + 2].lt(target)) + usize::from(win[base + 3].lt(target));
+        let j = pos + 1;
+        let d = WOTS_W - j;
+        assert!(d <= MAX_STEP, "HC16 digit within slice bound");
+        r192 = win[j].sub_exact(target);
+        *dst = u8::try_from(d).unwrap();
+        s_rem -= d;
     }
     assert_eq!(r192.hi, 0);
 
-    // Phase 2: c = 19..=34 (m = 32..=17) in native `u128`.
-    // Note: at `m = 17`, `15 * 17 = 255 < 270`, so `s_rem > 255` forces `d >= d_min = s_rem - 15 * m`
-    // (entries with `s > 15 * m` are identically zero and omitted from `row_band(17)`).
+    // Phase 2: c = 19..=35 (m = 32..=16) in native `u128`.
+    // At `m = 16, 17`, `15 * m < 270`, so `d_min = s_rem.saturating_sub(15 * m)`.
     let mut r128 = r192.lo;
-    for (off, dst) in v[19..35].iter_mut().enumerate() {
+    for (off, dst) in v[19..36].iter_mut().enumerate() {
         if s_rem == 0 {
             assert_eq!(r128, 0);
             return v;
         }
         let m = U128_MAX_M - off;
         let band = table.bands_u128[m - U128_MIN_M];
-        let max_d = u8::try_from(s_rem.min(MAX_STEP)).unwrap();
-        let d_min = u8::try_from(s_rem.saturating_sub(MAX_STEP * m)).unwrap();
-        let s_start = s_rem - usize::from(d_min);
-        let base = usize::from(band.off) + (s_start - usize::from(band.s_lo));
-        let mut d = d_min;
-        loop {
-            assert!(d <= max_d, "HC16 rank within slice bound");
-            let cnt = table.data_u128[base - usize::from(d - d_min)];
-            if r128 < cnt {
-                break;
-            }
-            r128 -= cnt;
-            d += 1;
-        }
-        *dst = d;
-        s_rem -= usize::from(d);
+        let d_min = s_rem.saturating_sub(MAX_STEP * m);
+        let hi_idx = usize::from(band.off) + (s_rem - d_min - usize::from(band.s_lo));
+        let win: &[u128; WOTS_W + 1] = table.psum_u128[hi_idx - WOTS_W..=hi_idx].try_into().unwrap();
+        let target = win[WOTS_W].checked_sub(r128).expect("HC16 rank within slice bound");
+        assert!(win[0] < target, "HC16 rank within slice bound");
+
+        let q = usize::from(win[4] < target) + usize::from(win[8] < target) + usize::from(win[12] < target);
+        let base = q * 4;
+        let pos = base + usize::from(win[base + 1] < target) + usize::from(win[base + 2] < target) + usize::from(win[base + 3] < target);
+        let j = pos + 1;
+        let d = d_min + (WOTS_W - j);
+        assert!(d <= MAX_STEP, "HC16 digit within slice bound");
+        r128 = win[j] - target;
+        *dst = u8::try_from(d).unwrap();
+        s_rem -= d;
     }
     let mut r64 = u64::try_from(r128).unwrap();
 
-    // Phase 3: c = 35..=50 (m = 16..=1) in native `u64`.
-    for (off, dst) in v[35..51].iter_mut().enumerate() {
+    // Phase 3: c = 36..=50 (m = 15..=1) in native `u64`.
+    for (off, dst) in v[36..51].iter_mut().enumerate() {
         if s_rem == 0 {
             assert_eq!(r64, 0);
             return v;
         }
         let m = U64_MAX_M - off;
         let band = table.bands_u64[m - U64_MIN_M];
-        let max_d = u8::try_from(s_rem.min(MAX_STEP)).unwrap();
-        let d_min = u8::try_from(s_rem.saturating_sub(MAX_STEP * m)).unwrap();
-        let s_start = s_rem - usize::from(d_min);
-        let base = usize::from(band.off) + (s_start - usize::from(band.s_lo));
-        let mut d = d_min;
-        loop {
-            assert!(d <= max_d, "HC16 rank within slice bound");
-            let cnt = table.data_u64[base - usize::from(d - d_min)];
-            if r64 < cnt {
-                break;
-            }
-            r64 -= cnt;
-            d += 1;
-        }
-        *dst = d;
-        s_rem -= usize::from(d);
+        let d_min = s_rem.saturating_sub(MAX_STEP * m);
+        let hi_idx = usize::from(band.off) + (s_rem - d_min - usize::from(band.s_lo));
+        let win: &[u64; WOTS_W + 1] = table.psum_u64[hi_idx - WOTS_W..=hi_idx].try_into().unwrap();
+        let target = win[WOTS_W].checked_sub(r64).expect("HC16 rank within slice bound");
+        assert!(win[0] < target, "HC16 rank within slice bound");
+
+        let q = usize::from(win[4] < target) + usize::from(win[8] < target) + usize::from(win[12] < target);
+        let base = q * 4;
+        let pos = base + usize::from(win[base + 1] < target) + usize::from(win[base + 2] < target) + usize::from(win[base + 3] < target);
+        let j = pos + 1;
+        let d = d_min + (WOTS_W - j);
+        assert!(d <= MAX_STEP, "HC16 digit within slice bound");
+        r64 = win[j] - target;
+        *dst = u8::try_from(d).unwrap();
+        s_rem -= d;
     }
 
     // Final digit c = 51 (m = 0): remainder is uniquely determined.
@@ -340,7 +371,7 @@ mod tests {
         let table = hc16_table();
         let mut full = vec![vec![U192::ZERO; S_LEN]; WOTS_LEN];
         full[0][0] = U192::ONE;
-        for m in 1..=U192_MAX_M {
+        for m in 1..WOTS_LEN {
             for s in 0..S_LEN {
                 let mut acc = U192::ZERO;
                 for d in 0..=MAX_STEP.min(s) {
@@ -352,22 +383,36 @@ mod tests {
             if m <= U64_MAX_M {
                 let b = table.bands_u64[m - U64_MIN_M];
                 assert_eq!(usize::from(b.s_lo), s_lo);
+                assert_eq!(&table.psum_u64[usize::from(b.off) - WOTS_W..usize::from(b.off)], &[0u64; WOTS_W]);
+                let mut acc = U192::ZERO;
                 for (off, &want) in full[m][s_lo..=s_hi].iter().enumerate() {
-                    let got = U192 { lo: u128::from(table.data_u64[usize::from(b.off) + off]), hi: 0 };
-                    assert_eq!(got, want);
+                    acc = acc.add_exact(want);
+                    assert_eq!(U192 { lo: u128::from(table.psum_u64[usize::from(b.off) + off]), hi: 0 }, acc);
                 }
             } else if m <= U128_MAX_M {
                 let b = table.bands_u128[m - U128_MIN_M];
                 assert_eq!(usize::from(b.s_lo), s_lo);
+                assert_eq!(&table.psum_u128[usize::from(b.off) - WOTS_W..usize::from(b.off)], &[0u128; WOTS_W]);
+                let mut acc = U192::ZERO;
                 for (off, &want) in full[m][s_lo..=s_hi].iter().enumerate() {
-                    let got = U192 { lo: table.data_u128[usize::from(b.off) + off], hi: 0 };
-                    assert_eq!(got, want);
+                    acc = acc.add_exact(want);
+                    assert_eq!(U192 { lo: table.psum_u128[usize::from(b.off) + off], hi: 0 }, acc);
                 }
-            } else {
+            } else if m <= U192_MAX_M {
                 let b = table.bands_u192[m - U192_MIN_M];
                 assert_eq!(usize::from(b.s_lo), s_lo);
+                assert_eq!(&table.psum_u192[usize::from(b.off) - WOTS_W..usize::from(b.off)], &[U192::ZERO; WOTS_W]);
+                let mut acc = U192::ZERO;
                 for (off, &want) in full[m][s_lo..=s_hi].iter().enumerate() {
-                    assert_eq!(table.data_u192[usize::from(b.off) + off], want);
+                    acc = acc.add_exact(want);
+                    assert_eq!(table.psum_u192[usize::from(b.off) + off], acc);
+                }
+            } else {
+                let mut acc = U192::ZERO;
+                for d in 0..=ROW51_MAX_D {
+                    assert_eq!(table.row51_prev[d], acc);
+                    let (next, _) = acc.overflowing_add(full[m][WOTS_SIGMA - d]);
+                    acc = next;
                 }
             }
         }
@@ -396,7 +441,15 @@ mod tests {
         };
 
         let mut targets = vec![[0u8; N], [0xFFu8; N], [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]];
-        for k in 0u64..64 {
+        for &val in &table.row51_prev[1..] {
+            targets.push(val.sub_exact(U192::ONE).to_le_bytes());
+            targets.push(val.to_le_bytes());
+            let (next, c) = val.overflowing_add(U192::ONE);
+            if !c {
+                targets.push(next.to_le_bytes());
+            }
+        }
+        for k in 0u64..128 {
             let w0 = k.wrapping_mul(0x9e37_79b9_7f4a_7c15);
             let w1 = (k ^ 0x5555).wrapping_mul(0xbf58_476d_1ce4_e5b9);
             let w2 = (k ^ 0xAAAA).wrapping_mul(0x94d0_49bb_1331_11eb);
