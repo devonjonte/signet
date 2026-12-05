@@ -98,7 +98,7 @@ pub(crate) fn fors_sign(
         }
         bulk.hash_fors_leaves(leaf_in, cur);
 
-        // 3. Climb lower heights `0..6` (`2048 -> 1024 -> 512 -> 256 -> 128 -> 64`) in L2 via
+        // 3. Climb lower heights `0..6` (`4096 -> 2048 -> 1024 -> 512 -> 256 -> 128 -> 64`) in L2 via
         //    zero-copy `hash_pairs_20_trunc20`, ping-ponging between `cur` (`states`) and `next` (`buf_a`).
         let mut width = FORS_T;
         let mut in_cur = true;

@@ -12,8 +12,8 @@
 //! `x86_64`, `aarch64`, and `riscv64` targets (Linux GNU/musl, macOS `aarch64`, and bare-metal
 //! `none`) — and pure-Rust `blake3` (`=1.8.7`, `default-features = false`, `features = ["pure"]`)
 //! on all other targets including freestanding `wasm32-unknown-unknown` and `thumbv7em-none-eabihf`
-//! — with zero static ROM tables (deriving the 4,400-byte `T[43, 0..=219]` Hypercube row in-place
-//! on the stack and peeling rows per `BLINCS144_SPEC.pdf` §3.2), zero `std`, zero `alloc`, and
+//! — with zero static ROM tables (deriving `T[43, 0..=219]` in-place on the stack — `7,040 B` on
+//! 64-bit targets / `5,280 B` on 32-bit targets — and peeling rows per `BLINCS144_SPEC.pdf` §3.2), zero `std`, zero `alloc`, and
 //! zero `unsafe` in this crate (`#![forbid(unsafe_code)]`).
 //!
 //! Both one-shot slice verification ([`SignetId::verify`]) and single-pass incremental streaming
@@ -276,6 +276,7 @@ mod backend {
 
         #[inline(never)]
         pub(super) fn hash_merkle_path(&self, pfx: &[u8; 12], start_h: u8, leaf_index: u64, leaf: &[u8; N], siblings: &[[u8; N]]) -> [u8; N] {
+            assert!(siblings.len() <= 256 - usize::from(start_h));
             let mut cur = *leaf;
             let mut b56 = [0u8; 56];
             b56[..12].copy_from_slice(pfx);

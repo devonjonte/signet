@@ -15,8 +15,8 @@ const MAX_STEP: usize = WOTS_STEPS as usize;
 // - m in 1..=16:  max P[16, s] < 2^64   -> native `u64` (T[17, s] < 2^64 narrows r128 -> r64)
 // - m in 17..=32: max P[32, s] < 2^128  -> native `u128` (T[33, s] < 2^128 narrows r160 -> r128)
 // - m in 33..=42: max P[42, s] < 2^158  -> `U160`
-// - m == 43 (c = 0, fixed s_rem = 219): `row43_prev[d] = sum_{k=0..d} T[43, 219 - k]` fits `U160`
-//   for all `d in 0..=14`, while `sum_{k=0..=14} T[43, 219 - k] >= 2^160` guarantees `v[0] <= 14`.
+// - m == 43 (c = 0, fixed s_rem = 219): exclusive prefix `row43_prev[d] = sum_{0 <= k < d} T[43, 219 - k]`
+//   fits `U160` for all `d in 0..=14`, while inclusive `sum_{k=0..=14} T[43, 219 - k] >= 2^160` guarantees `v[0] <= 14`.
 const U64_MIN_M: usize = 1;
 const U64_MAX_M: usize = 16;
 const U128_MIN_M: usize = 17;
@@ -110,8 +110,8 @@ impl U160 {
 }
 
 struct Hc16Table {
-    /// Cumulative prior counts at `c = 0` (`m = 43, s_rem = 219`):
-    /// `row43_prev[d] = sum_{k=0..d} T[43, 219 - k]` for `d in 0..=14` (`row43_prev[0] = 0`).
+    /// Exclusive cumulative prior counts at `c = 0` (`m = 43, s_rem = 219`):
+    /// `row43_prev[d] = sum_{0 <= k < d} T[43, 219 - k]` for `d in 0..=14` (`row43_prev[0] = 0`).
     row43_prev: [U160; ROW43_MAX_D + 1],
     /// Reachable-band inclusive prefix sums for rows `m = 1..=16`, each preceded by 16 zero sentinels.
     psum_u64: Box<[u64]>,
