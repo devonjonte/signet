@@ -45,7 +45,7 @@ include = [
 [features]
 default = []
 # Opt-in physical fault/glitch countermeasure for signing: executes two independent signing passes
-# (with secret-keyed permuted FORS/subtree traversal order on Pass 2) and verifies redundant
+# and checks constant-time equality before pre-release Verify.
 # constant-time output equality before pre-release Verify. Recommended for physically exposed
 # deployments (such as Cortex-M / HSM signers).
 glitch-hardening = []
