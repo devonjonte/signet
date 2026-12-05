@@ -14,8 +14,8 @@ const MAX_STEP: usize = WOTS_STEPS as usize;
 // Exact precision tiers verified from reachable-band prefix sums `P[m, s] = sum_{j=s_lo..=s} T[m, j]`:
 // - m in 1..=16:  max P[16, s] < 2^64   -> native `u64` (and max T[17, s] < 2^64 narrows r128 -> r64)
 // - m in 17..=34: max P[34, s] < 2^126  -> native `u128`
-// - m == 35 (c = 0, fixed s_rem = 169): `row35_prev[d] = sum_{k=0..d} T[35, 169 - k]` fits `u128` for
-//   all `d in 0..=14`, while `sum_{k=0..=14} T[35, 169 - k] >= 2^128` guarantees `v[0] <= 14`.
+// - m == 35 (c = 0, fixed s_rem = 169): exclusive prefix `row35_prev[d] = sum_{0 <= k < d} T[35, 169 - k]`
+//   fits `u128` for all `d in 0..=14`, while inclusive `sum_{k=0..=14} T[35, 169 - k] >= 2^128` guarantees `v[0] <= 14`.
 const U64_MIN_M: usize = 1;
 const U64_MAX_M: usize = 16;
 const U128_MIN_M: usize = 17;
@@ -43,8 +43,8 @@ const fn row_band(m: usize) -> (usize, usize) {
 }
 
 struct Hc16Table {
-    /// Cumulative prior counts at `c = 0` (`m = 35, s_rem = 169`):
-    /// `row35_prev[d] = sum_{k=0..d} T[35, 169 - k]` for `d in 0..=14` (`row35_prev[0] = 0`).
+    /// Exclusive cumulative prior counts at `c = 0` (`m = 35, s_rem = 169`):
+    /// `row35_prev[d] = sum_{0 <= k < d} T[35, 169 - k]` for `d in 0..=14` (`row35_prev[0] = 0`).
     row35_prev: [u128; ROW35_MAX_D + 1],
     /// Reachable-band inclusive prefix sums for rows `m = 1..=16` (`2,107 * 8 B = ~16.5 KiB`),
     /// each band preceded by `WOTS_W = 16` zero sentinels so every 17-entry query window

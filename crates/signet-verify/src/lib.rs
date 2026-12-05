@@ -246,11 +246,12 @@ mod backend {
 
         #[inline(never)]
         pub(super) fn hash_merkle_path(&self, pfx: &[u8; 12], start_h: u8, start_leaf_index: u64, start: &[u8; N], siblings: &[[u8; N]]) -> [u8; N] {
+            assert!(siblings.len() <= 256 - usize::from(start_h));
             let mut b48 = [0u8; 48];
             b48[..12].copy_from_slice(pfx);
             let mut cur = *start;
             for (k, sib) in siblings.iter().enumerate() {
-                let h = start_h + u8::try_from(k).unwrap();
+                let h = u8::try_from(usize::from(start_h) + k).unwrap();
                 let u = u32::try_from(start_leaf_index >> (k + 1)).unwrap();
                 b48[3] = h;
                 b48[12..16].copy_from_slice(&u.to_le_bytes());
