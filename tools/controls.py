@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Planted-fault positive controls for Signet BLINCS-128-0x5B (BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14, PID = 0x5B).
+"""Planted-fault positive controls for Signet BLINCS-128-0x5B (BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14, PID = 0x5B).
 
 Runs all mutations inside a disposable temporary copy (sharing target/ for speed),
 so the main repository checkout is never modified even if interrupted.

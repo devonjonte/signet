@@ -302,7 +302,7 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u
     cache
 }
 
-/// Produce a complete 6,080-byte `BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14` (`PID = 0x5B`) signature
+/// Produce a complete 6,080-byte `BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14` (`PID = 0x5B`) signature
 /// using L2-resident `128`-leaf SIMD tiling, zero-copy `hash_pairs_16_trunc16`, and the reusable
 /// thread-local `WotsTileScratch` (`427,992` compressions with cached `K_v` on 0–64 B messages, zero warm heap allocs).
 #[cfg(feature = "std")]

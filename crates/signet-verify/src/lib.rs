@@ -1,5 +1,5 @@
 //! Standalone `#![no_std]`, zero-allocation, zero-ROM-table verifier for
-//! **`BLINCS-128-0x5B`** (`BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14`, `PID = 0x5B`) signatures (`6,080` bytes).
+//! **`BLINCS-128-0x5B`** (`BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14`, `PID = 0x5B`) signatures (`6,080` bytes).
 //!
 //! **Pre-1.0 experimental software (unsupported):** wire formats, context strings, and APIs may
 //! change before 1.0, and no independent human cryptographic audit has been performed.
@@ -26,15 +26,15 @@ use core::array::TryFromSliceError;
 use core::error::Error;
 use core::fmt;
 
-/// Permanent suite identifier (`BLINCS_SPEC.pdf`, `PID = 0x5B`, `2^40` budget).
-pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14";
+/// Permanent suite identifier (`BLINCS_SPEC.pdf`, `PID = 0x5B`, `10^12` budget).
+pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14";
 /// Single-byte protocol identifier (`PID = 0x5B`).
 pub const PID: u8 = 0x5B;
 /// Byte length of a [`SignetId`] wire encoding (`32` bytes: `pk_seed || root`).
 pub const SIGNET_ID_LEN: usize = 32;
 /// Byte length of the normative fixed-width application context (`ctx32`: `32` bytes).
 pub const CTX32_LEN: usize = 32;
-/// Byte length of a `BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14` (`PID = 0x5B`) signature (`6,080` bytes).
+/// Byte length of a `BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14` (`PID = 0x5B`) signature (`6,080` bytes).
 pub const IMPRINT_LEN: usize = 6_080;
 /// Maximum byte length of a variable-length [`Context`] label (`255` bytes).
 pub const MAX_CONTEXT_LEN: usize = 255;
@@ -534,7 +534,7 @@ impl fmt::Display for StreamVerifyError {
 
 impl Error for StreamVerifyError {}
 
-/// Zero-copy borrowed reference to a 6,080-byte `BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14` signature.
+/// Zero-copy borrowed reference to a 6,080-byte `BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14` signature.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ImprintRef<'a>(&'a [u8; IMPRINT_LEN]);
 
@@ -578,7 +578,7 @@ impl fmt::Debug for ImprintRef<'_> {
     }
 }
 
-/// A publisher's self-certifying 32-byte `BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14` identifier and verifying key (`pk_seed || root`).
+/// A publisher's self-certifying 32-byte `BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14` identifier and verifying key (`pk_seed || root`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SignetId([u8; SIGNET_ID_LEN]);
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exact parameter, wire-layout, HC16 constant-sum slice, and compression-count checker for
-BLINCS-128-0x5B (BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14, PID = 0x5B) (`BLINCS_SPEC.pdf` §§1–4).
+BLINCS-128-0x5B (BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14, PID = 0x5B) (`BLINCS_SPEC.pdf` §§1–4).
 
 Usage:
     python3 tools/optimize.py --check
@@ -104,7 +104,7 @@ def run_check():
         raise RuntimeError(f"cache_bytes mismatch: {cache_bytes}")
 
     print(
-        f"optimize.py --check PASSED: BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14 (PID=0x5B, {sig_bytes} B, cache={cache_bytes} B); "
+        f"optimize.py --check PASSED: BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14 (PID=0x5B, {sig_bytes} B, cache={cache_bytes} B); "
         f"V={WOTS_SIGMA} exact; KeyGen={keygen_comps:,}; Sign(64B)={sign_64:,} (cache+ver {sign_ver_64:,}); Verify(64B)={verify_64:,} exact."
     )
 

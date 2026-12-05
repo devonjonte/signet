@@ -1,5 +1,5 @@
 //! Compact `#![no_std]`, zero-allocation, `<16 KiB`-SRAM streaming KeyGen and Imprinter
-//! (`CompactSignet`) for `BLINCS-128-0x5B` (`BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14`, `PID = 0x5B`).
+//! (`CompactSignet`) for `BLINCS-128-0x5B` (`BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14`, `PID = 0x5B`).
 //!
 //! Designed for Arm Cortex-M33 and Cortex-M55/M85 (Helium MVE) microcontrollers as well as
 //! bare-metal 64-bit targets (`default-features = false`), sharing the exact same protocol

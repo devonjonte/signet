@@ -1,6 +1,6 @@
-# Signet — BLINCS-128-0x5B (`BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14`, `PID = 0x5B`)
+# Signet — BLINCS-128-0x5B (`BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14`, `PID = 0x5B`)
 
-**Signet** (`signet` crate, branch `blincs-pid5b`) is a Rust implementation of **BLINCS-128-0x5B** (suite **`BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14`**, **`PID = 0x5B`**, normative specification [`BLINCS_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/download/v2026.12/BLINCS_SPEC.pdf)), a stateless post-quantum digital signature suite targeting 128-bit classical EU-CMA/SUF-CMA security based strictly on BLAKE3 and SPHINCS with deterministic **Hypercube constant-sum (`HC16`)** Winternitz encoding, unified `0B KDF_VK` verifying-key binding, and single-block joint `(J, X) = H_SUBSET(K_v; mu)` finalization.
+**Signet** (`signet` crate, branch `blincs-pid5b`) is a Rust implementation of **BLINCS-128-0x5B** (suite **`BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14`**, **`PID = 0x5B`**, normative specification [`BLINCS_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/download/v2026.12/BLINCS_SPEC.pdf)), a stateless post-quantum digital signature suite targeting 128-bit classical EU-CMA/SUF-CMA security based strictly on BLAKE3 and SPHINCS with deterministic **Hypercube constant-sum (`HC16`)** Winternitz encoding, unified `0B KDF_VK` verifying-key binding, and single-block joint `(J, X) = H_SUBSET(K_v; mu)` finalization.
 
 Each signet (signing key) is sized for a lifetime budget of **2⁴⁰ signatures** (~1.1 trillion), using **16-byte (`128`-bit)** tree nodes, a 5-layer `(7, 7, 7, 7, 14)` Hypercube `HC16` Winternitz hypertree (`w = 16, len = 36, Sigma = 169` exact, `256 KiB` cached layer-4 internal Merkle nodes), and a `12 × 2¹²` FORS forest to produce fixed-length **6,080-byte imprints** (`5.9375 KiB`, `95 × 64 B`, zero padding bits), **32-byte signet IDs** (`pk_seed || root`), zero checksum chains, zero counter-grinding loops, zero-variance verification (**1,234 exact compressions** on 0–64 B messages, `1,233` with cached `K_v`), native 32-byte application contexts (`ctx32`) plus ergonomic variable-length `Context` labels (`0..=255 B` via `BLAKE3_derive_key("BLINCS-ctx32-v1", ctx)`), single-pass streaming verification, and fail-closed verification (`Result<(), InvalidImprint>` / `Result<(), VerifyError>`). Signet runs strictly on the calling thread (`blake3-servil-core = "=0.15.0"`, zero background worker threads), accompanied by standalone `#![no_std]`, zero-alloc, zero-ROM-table verifier crate `crates/signet-verify` (running `blake3-servil-core` with `default-features = false` across its actively proved and tested targets: `x86_64` Linux/bare-metal, `aarch64` Linux/macOS/bare-metal, `riscv64` Linux/bare-metal, and Arm Cortex-M33/M55 `thumbv8m.main-none-eabi{,hf}`; unsupported targets fail at compile time).
 
@@ -16,13 +16,13 @@ Each signet (signing key) is sized for a lifetime budget of **2⁴⁰ signatures
 
 | Parameter | Value |
 |---|---|
-| Suite identifier / `PID` | `BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14` (`PID = 0x5B`) |
-| Security target | 128-bit classical EU-CMA/SUF-CMA (`131.56`-bit averaged-ITSR FORS floor), bounded-query post-quantum |
+| Suite identifier / `PID` | `BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14` (`PID = 0x5B`) |
+| Security target | 128-bit classical EU-CMA/SUF-CMA (`132.11`-bit averaged-ITSR FORS floor), bounded-query post-quantum |
 | Public node width ($n$) | `16` bytes (`128` bits) |
 | Verifying key (`SignetId`) | **`32` bytes** (`pk_seed \|\| root`; derives `32 B` `K_v = 0B KDF_VK(P; root)`) |
 | Signature (`Imprint`) | **`6,080` bytes** (`5.9375 KiB`, `95 × 64 B`, zero padding bits) |
 | Persisted master seed | `32` bytes (expands deterministically to independent `S` and `pk_seed`) |
-| Lifetime signing budget | $q_s \le 2^{40}$ signatures per signet (`1,099,511,627,776`) |
+| Lifetime signing budget | $q_s \le 10^{12}$ signatures per signet (`1,000,000,000,000`) |
 | FORS forest | $k = 12$ binary trees × height $a = 12$ (`49,152` leaves); 11-call `H_COMMIT_NODE` fold (`12 -> 6 -> 3 -> 2 -> 1`) |
 | Hypertree | 5 layers, heights `(7, 7, 7, 7, 14)` (`42`-bit bottom address `J` from `X[0..8]`), Hypercube `HC16` (`w = 16, len = 36`, max steps `15`, exact sum `Sigma = 169`) |
 | Optional layer-4 cache | `16,383` internal nodes (`262,128` bytes; `256 KiB` 1-indexed heap in `Signet`) |

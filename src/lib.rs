@@ -1,4 +1,4 @@
-//! Signet — a Rust implementation of **BLINCS-128-0x5B** (`BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14`,
+//! Signet — a Rust implementation of **BLINCS-128-0x5B** (`BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14`,
 //! `PID = 0x5B`), a stateless hash-based post-quantum signature algorithm on BLAKE3.
 //!
 //! **Pre-1.0 experimental software (unsupported):** formats, context strings, and APIs may change
@@ -312,7 +312,7 @@ pub(crate) fn compute_subset_digest(k_v: &[u8; 32], mu: &[u8; 32]) -> [u8; 32] {
     keyed(k_v, &input)
 }
 
-/// A 6,080-byte `BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14` imprint (proof produced by pressing a `Signet` or [`CompactSignet`] onto a context and message).
+/// A 6,080-byte `BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14` imprint (proof produced by pressing a `Signet` or [`CompactSignet`] onto a context and message).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Imprint([u8; IMPRINT_LEN]);
 
@@ -349,7 +349,7 @@ impl fmt::Debug for Imprint {
     }
 }
 
-/// A publisher's self-certifying 32-byte identifier and its complete `BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14`
+/// A publisher's self-certifying 32-byte identifier and its complete `BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14`
 /// verifying key (`pk_seed || root`).
 ///
 /// Receiving a `SignetId` does not authenticate the sender: obtain the expected `SignetId` from a
@@ -471,7 +471,7 @@ impl SignetId {
     }
 }
 
-/// A `BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14` (`PID = 0x5B`) signet (bearer authority derived from
+/// A `BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14` (`PID = 0x5B`) signet (bearer authority derived from
 /// a 32-byte master seed, retaining the `256 KiB` cached layer-4 internal Merkle nodes in memory).
 #[cfg(feature = "std")]
 pub struct Signet {

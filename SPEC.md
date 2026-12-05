@@ -1,6 +1,6 @@
-# BLINCS-128-0x5B Specification (`BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14`, `PID = 0x5B`)
+# BLINCS-128-0x5B Specification (`BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14`, `PID = 0x5B`)
 
-> **Pre-1.0 — Experimental & Unsupported.** This document specifies Signet's implementation of **`BLINCS-128-0x5B`** (normative suite **`BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14`**, **`PID = 0x5B`**, [`BLINCS_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/download/v2026.12/BLINCS_SPEC.pdf), SHA-256 `547860b2b50982f46c72b8ac3a75a4453565b13aeb344a0b843d0026cee4fa3d`, BLAKE3 `72a60f5fedcbb178f15c9f7d44bffea565065fb7545e510dbb8e15fa444e7907`, cross-verified against `blincs_0x5b_kat.json`), plus Signet's deterministic 32-byte master-seed expansion, variable-length `Context` mapping, and lock-free local randomness state file. **Note on crash-only memory retention:** Signet intentionally preserves its crash-only / zero-`Drop` policy (Nothing is wiped on drop). **No independent human cryptographic audit has been performed.** Do not rely on Signet / BLINCS-128-0x5B to protect production assets.
+> **Pre-1.0 — Experimental & Unsupported.** This document specifies Signet's implementation of **`BLINCS-128-0x5B`** (normative suite **`BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14`**, **`PID = 0x5B`**, [`BLINCS_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/download/v2026.12/BLINCS_SPEC.pdf), SHA-256 `ab7c1d5ee8e56c29c1facba241d2be353127a03ca484beca129f31c77f3486df`, BLAKE3 `ea186a60cfec3d21db1517e43d700f7b0d6333cba13f4160b83f82da53357d9a`, cross-verified against `blincs_0x5b_kat.json`), plus Signet's deterministic 32-byte master-seed expansion, variable-length `Context` mapping, and lock-free local randomness state file. **Note on crash-only memory retention:** Signet intentionally preserves its crash-only / zero-`Drop` policy (Nothing is wiped on drop). **No independent human cryptographic audit has been performed.** Do not rely on Signet / BLINCS-128-0x5B to protect production assets.
 
 ---
 
@@ -8,9 +8,9 @@
 
 | Parameter | Value |
 |---|---|
-| Suite identifier | `BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14` |
+| Suite identifier | `BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14` |
 | Protocol identifier byte (`PID`) | `0x5B` |
-| Maximum signing budget $q_s$ | $2^{40}$ signatures per key pair |
+| Maximum signing budget $q_s$ | $10^{12}$ signatures per key pair |
 | Public node, chain state, forest secret width ($n$) | `16` bytes (`128` bits) |
 | Secret seed $S$, verifying key $v$, derived VK key $K_v$, salt $R$, `opt_rand`, context `ctx32`, digest $\mu$, subset digest $X$ width ($\kappa$) | `32` bytes (`256` bits) |
 | Public seed `pk_seed`, public root `root` | `16` bytes each |
@@ -41,9 +41,9 @@ Normative BLINCS-128-0x5B uses `KEYED_HASH` for all 12 core domains in Section 3
 | Name | Context string |
 |---|---|
 | `CTX32` | `"BLINCS-ctx32-v1"` |
-| `SECRET_SEED` | `"Signet BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14 2026-12-05 secret seed"` |
-| `PUBLIC_SEED` | `"Signet BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14 2026-12-05 public seed"` |
-| `GENERATE_SIGNET` | `"Signet BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14 2026-12-05 generate signet"` |
+| `SECRET_SEED` | `"Signet BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14 2026-12-05 secret seed"` |
+| `PUBLIC_SEED` | `"Signet BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14 2026-12-05 public seed"` |
+| `GENERATE_SIGNET` | `"Signet BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14 2026-12-05 generate signet"` |
 | `MIX` | `"Signet 2026-11-28 randomness: mix"` |
 | `NEXT_SEED` | `"Signet 2026-11-28 randomness: next seed"` |
 | `RUN_KEY` | `"Signet 2026-11-28 randomness: key of this run"` |
@@ -167,4 +167,4 @@ Signet's lock-free `Randomness` generator supplies 32-byte `opt_rand` draws from
 
 ## 7. Conformance Test Vectors (`BLINCS_SPEC.pdf` §6)
 
-All 13 §6.1 domain KATs, `CtxHash`, 5 multi-chunk `H_MSG` boundaries (`0/64/65/1024/1025` B), Row-35 SHA-256 (`25c86f57...`) and 3 §6.3 Hypercube Winternitz vectors, KeyGen leaves `0`/`1`, root (`f4e142e8...`), and `K_v` (`80e9fbcf...`), all 3 full 6,080-byte §6.2 end-to-end signatures (`vec_a`, `vec_b`, `vec_c`), and all 51 required negative rejection checks (all 17 per vector in Python and TypeScript; all 15 runtime checks plus compile-time `&[u8; 32]` `ctx32` width enforcement in `signet` and `signet-verify`; and all 13 dynamic mutation/ctx32-length checks per vector in freestanding WASM) are pinned in `test_vectors/blincs_0x5b_kat.json`.
+All 13 §6.1 domain KATs, `CtxHash`, 5 multi-chunk `H_MSG` boundaries (`0/64/65/1024/1025` B), Row-35 SHA-256 (`25c86f57...`) and 3 §6.3 Hypercube Winternitz vectors, KeyGen leaves `0`/`1`, root (`f4e142e8...`), and `K_v` (`80e9fbcf...`), all 3 full 6,080-byte §6.2 end-to-end signatures (`vec_a`, `vec_b`, `vec_c`), and all 51 required negative rejection checks (all 17 per vector in Python and TypeScript; all 15 runtime checks plus compile-time `&[u8; 32]` `ctx32` width enforcement in `signet` and `signet-verify`) are pinned in `test_vectors/blincs_0x5b_kat.json`.

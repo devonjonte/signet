@@ -21,8 +21,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-const REF_VK_HEX: &str = "d08c77634bbdd863058fb08aba5fd287544a2ce7eee153c98085d26ff1403773";
-const REF_CTX: Context<'static> = Context::new(b"BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14 reference vector v1");
+const REF_VK_HEX: &str = "943fa5e12028cef2617d5fdc4aaad4f36c8ccfca80d76dfeffc33a10c7f88989";
+const REF_CTX: Context<'static> = Context::new(b"BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14 reference vector v1");
 const TEST_CTX: Context<'static> = Context::new(b"signet unit test v1");
 
 fn from_hex(s: &str) -> Vec<u8> {
@@ -113,7 +113,7 @@ impl Read for FailAfterReader {
 #[test]
 fn spec_section_6_1_and_6_3_domain_and_winternitz_kats() {
     ensure_init();
-    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14");
+    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14");
     assert_eq!(PID, 0x5B);
     assert_eq!(IMPRINT_LEN, 6_080);
 
@@ -303,7 +303,7 @@ fn spec_pid5b_kats_full_conformance() {
 
 #[test]
 fn reference_vector_and_intermediate_kats_match_python_byte_for_byte() {
-    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14");
+    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14");
     let seed: [u8; SEED_LEN] = core::array::from_fn(|i| u8::try_from(i).unwrap());
     let draw = [7u8; 32];
     let msg = b"hello, BLINCS";
@@ -311,7 +311,7 @@ fn reference_vector_and_intermediate_kats_match_python_byte_for_byte() {
     let sk = Signet::from_seed(&seed);
     assert_eq!(sk.seed(), &seed);
     assert_eq!(to_hex(sk.id().as_bytes()), REF_VK_HEX);
-    assert_eq!(to_hex(sk.id().vk_key()), "49087bf8ffe00187fc5d951178b086d90f8274850f757316764c8c2fff2c162a");
+    assert_eq!(to_hex(sk.id().vk_key()), "26a0235f9fc82ea38a774fc9db7b5a2ce8cdef43553ff6b57e46aa92ffc85487");
 
     let expected = fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/test_vectors/reference-imprint-1.bin")).unwrap();
     assert_eq!(expected.len(), IMPRINT_LEN);
@@ -320,19 +320,19 @@ fn reference_vector_and_intermediate_kats_match_python_byte_for_byte() {
     // Intermediate Known Answer Tests matching `test_vectors/README.md` & `reference/blincs.py`.
     let s_key = SecretKey::derive(&seed);
     let ctx32 = REF_CTX.to_ctx32();
-    assert_eq!(to_hex(&ctx32), "4caa21e98a1cf790bb7e6d86e9cdc28af955cb80ba7e6d0b4ac966d15d1b5912");
+    assert_eq!(to_hex(&ctx32), "6a64f48b6db2b11076ecd7756cfd930379a7f81c48fa160a9d2698a27298d26a");
     let k_salt = s_key.derive_salt_key(sk.id().as_bytes(), &draw, &ctx32);
     let r = hash_message_slice(&k_salt, msg);
-    assert_eq!(to_hex(&r), "ed4e7ee7f20e7fabf4d25f7ef91827f44f93de5ba7b725f65ba4b9da1ee931ca");
+    assert_eq!(to_hex(&r), "634b88b13341dda518e022566536264bebb2a780da2c99822444d449e03646bc");
     assert_eq!(&ref_sig.as_bytes()[..SALT_LEN], &r);
     let k_1 = compute_k1(sk.id().vk_key(), &r, &ctx32);
-    assert_eq!(to_hex(&k_1), "9484e322cfa793688a42583a7e5133f9f2d1f19259eef2ecae4932308ed2e526");
+    assert_eq!(to_hex(&k_1), "d588a3d4e02f7dbb09b938ba93b01f3dd3aebe228f2e15887f4f4e8a43595fdc");
     let mu = hash_message_slice(&k_1, msg);
-    assert_eq!(to_hex(&mu), "62fc1f0f4642897d515db4384e59b1a531b3e108369812fc9eacbfe8443ab0b5");
+    assert_eq!(to_hex(&mu), "2ff36965e4820ac5d019d5d0d885e28feb23bd077f0583a12a79453d79cc8f5f");
     let x = compute_subset_digest(sk.id().vk_key(), &mu);
-    assert_eq!(to_hex(&x), "9b90b2b4b90789776672e317f1b497d78127909390da5eb2bd1f4fd9cbd9b43f");
+    assert_eq!(to_hex(&x), "5fa20a8986f5470074ad03edd222cd71595709dd65ccc121aa8556d18d6de678");
     let j = BottomAddr::from_x(&x);
-    assert_eq!(j.as_u64(), 0x03b9_b4b2_909b);
+    assert_eq!(j.as_u64(), 0x0186_890a_a25f);
 
     // Re-signing with the same seed and draw reproduces all 6,080 bytes identically.
     let actual = sk.imprint_with_draw(&draw, REF_CTX, msg);
@@ -350,13 +350,13 @@ fn verify_alone_initializes_blake3_in_fresh_process() {
     let vk = SignetId::try_from(from_hex(REF_VK_HEX).as_slice()).unwrap();
     let sig = Imprint::try_from(raw.as_slice()).unwrap();
     // Use raw ctx32 so `Context::to_ctx32` does not hash before `compute_k1` runs.
-    let ref_ctx32: [u8; CTX32_LEN] = from_hex("4caa21e98a1cf790bb7e6d86e9cdc28af955cb80ba7e6d0b4ac966d15d1b5912").try_into().unwrap();
+    let ref_ctx32: [u8; CTX32_LEN] = from_hex("6a64f48b6db2b11076ecd7756cfd930379a7f81c48fa160a9d2698a27298d26a").try_into().unwrap();
     vk.verify(Context::from_ctx32(&ref_ctx32), b"hello, BLINCS", &sig).unwrap();
 }
 
 #[test]
 fn context_to_ctx32_alone_initializes_blake3_in_fresh_process() {
-    assert_eq!(to_hex(&REF_CTX.to_ctx32()), "4caa21e98a1cf790bb7e6d86e9cdc28af955cb80ba7e6d0b4ac966d15d1b5912");
+    assert_eq!(to_hex(&REF_CTX.to_ctx32()), "6a64f48b6db2b11076ecd7756cfd930379a7f81c48fa160a9d2698a27298d26a");
 }
 
 #[test]
