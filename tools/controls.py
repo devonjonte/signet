@@ -15,10 +15,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CONTROLS = [
     (
-        "HC16 Phase-1 rank subtraction updates r128 in encode_wots()",
+        "HC16 Phase-1 prefix-sum rank update writes remaining r128 in encode_wots()",
         "src/coding.rs",
-        "            r128 -= cnt;",
-        "            let _ = cnt;",
+        "        r128 = win[j] - target;",
+        "        let _ = target;",
         "spec_section_6_1_and_6_3_domain_and_winternitz_kats",
     ),
     (
@@ -181,6 +181,13 @@ CONTROLS = [
         "        blake3_servil_core::initialize();",
         "        // stripped",
         "verify_alone_initializes_blake3_in_fresh_process",
+    ),
+    (
+        "signet-verify batched FORS climb checks odd/even child ordering in fors_verify()",
+        "crates/signet-verify/src/lib.rs",
+        "            if ((g >> h) & 1) == 0 {\n                dst[16..32].copy_from_slice(&src[r]);\n                dst[32..48].copy_from_slice(sib);\n            } else {\n                dst[16..32].copy_from_slice(sib);\n                dst[32..48].copy_from_slice(&src[r]);\n            }",
+        "            dst[16..32].copy_from_slice(&src[r]);\n            dst[32..48].copy_from_slice(sib);",
+        "reference_and_edge_vectors_verify_oneshot_and_streamed",
     ),
     (
         "0B KDF_VK binds public root into K_v (kdf_vk_input)",
