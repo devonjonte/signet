@@ -22,9 +22,8 @@
 //! `0^32`, or a raw 32-byte normative `ctx32` via [`Context::from_ctx32`]) and the original message
 //! bytes or stream directly. Verification hashes the message in a single pass.
 //!
-//! **Fault and glitch hardening:** By default, signing re-checks `KDF_SALT` and all released FORS /
-//! active WOTS `PRF_PAIR` secrets against transient DFA key-extraction faults (`+0.024%`) and runs
-//! pre-release `Verify` (`+0.30%`). For physically exposed deployments where voltage, clock, or
+//! **Physical glitch hardening:** By default, signing runs full pre-release `Verify` before
+//! returning an imprint. For physically exposed deployments where voltage, clock, or
 //! laser glitch attacks are in scope, enable the **`glitch-hardening`** Cargo feature (off by
 //! default): it runs two independent signing passes and verifies constant-time equality before
 //! pre-release `Verify`.
@@ -526,13 +525,6 @@ impl Signet {
         self.id
     }
 
-    fn derive_salt_key_checked(&self, opt_rand: &[u8; 32], ctx32: &[u8; CTX32_LEN]) -> [u8; 32] {
-        let k_salt = self.secret_key.derive_salt_key(self.id.as_bytes(), opt_rand, ctx32);
-        let k_salt_check = self.secret_key.derive_salt_key(core::hint::black_box(self.id.as_bytes()), opt_rand, ctx32);
-        assert!(ct_eq_32(&k_salt, &k_salt_check), "internal error: KDF_SALT fault detected");
-        k_salt
-    }
-
     fn build_imprint(&self, r: &[u8; SALT_LEN], mu: &[u8; 32]) -> Imprint {
         assert!(ct_eq_n(&self.top_cache[1], self.id.root()), "internal error: layer-4 cache root mismatch");
         let x = compute_subset_digest(&self.id.kv, mu);
@@ -553,7 +545,7 @@ impl Signet {
     pub(crate) fn imprint_with_draw(&self, opt_rand: &[u8; 32], ctx: Context<'_>, message: &[u8]) -> Imprint {
         ensure_init();
         let ctx32 = ctx.to_ctx32();
-        let k_salt = self.derive_salt_key_checked(opt_rand, &ctx32);
+        let k_salt = self.secret_key.derive_salt_key(self.id.as_bytes(), opt_rand, &ctx32);
         let r = hash_message_slice(&k_salt, message);
         let k_1 = compute_k1(&self.id.kv, &r, &ctx32);
         let mu = hash_message_slice(&k_1, message);
@@ -570,7 +562,7 @@ impl Signet {
     ) -> Result<Imprint, ImprintError<E>> {
         ensure_init();
         let ctx32 = ctx.to_ctx32();
-        let k_salt = self.derive_salt_key_checked(opt_rand, &ctx32);
+        let k_salt = self.secret_key.derive_salt_key(self.id.as_bytes(), opt_rand, &ctx32);
         let Some((r, len1)) = hash_message_with(&k_salt, &produce).map_err(ImprintError::Source)? else {
             return Err(ImprintError::LengthOverflow);
         };
@@ -588,8 +580,7 @@ impl Signet {
 
     /// Imprint an in-memory `message` under `ctx`, drawing fresh 32-byte `opt_rand` from `randomness`.
     ///
-    /// Re-checks `KDF_SALT` and all released FORS / active WOTS `PRF_PAIR` secrets against transient
-    /// DFA faults (`+0.024%`) and executes full `Verify(v, ctx32, M, sig)` before returning. Enable
+    /// Executes full `Verify(v, ctx32, M, sig)` before returning. Enable
     /// the optional **`glitch-hardening`** Cargo feature (off by default, recommended for physically
     /// exposed deployments) to run two independent signing passes and verify constant-time equality
     /// before pre-release `Verify`. Do not imprint more than 2⁴⁰ things
@@ -611,8 +602,7 @@ impl Signet {
     /// fail-closed if the bytes or length changed between passes (`BLINCS144_SPEC.pdf` §5.4; zero
     /// unkeyed hashing, zero extra I/O pass, no panic on external disk mutation). Returns
     /// `Err(ImprintError::Source(e))` if `produce` fails, and `Err(ImprintError::LengthOverflow)`
-    /// if the stream exceeds `u64::MAX` bytes. Re-checks `KDF_SALT` and released/active `PRF_PAIR`
-    /// secrets and self-verifies the finished imprint against `(R, mu)` without a third stream pass.
+    /// if the stream exceeds `u64::MAX` bytes. Self-verifies the finished imprint against `(R, mu)` without a third stream pass.
     /// Enable the optional **`glitch-hardening`** Cargo feature for physically exposed deployments.
     /// Do not imprint more than 2⁴⁰ things with one signet.
     pub fn imprint_with<E>(

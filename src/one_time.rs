@@ -1,10 +1,10 @@
 use std::cell::Cell;
 
-use crate::coding::{encode_wots, extract_fors_indices};
+use crate::coding::encode_wots;
 use crate::engine::{BULK_BATCH_MIN, Dispatch, HashEngine};
 use crate::few_time::fors_sign;
 use crate::params::{
-    BottomAddr, DomainTag, FORS_K, FORS_RECORD_LEN, FORS_SECTION_LEN, HT_LAYERS, HT_LOW_HEIGHT, HT_LOW_LAYERS, HT_LOW_LEAVES, HT_TOP_HEIGHT, HT_TOP_LEAVES,
+    BottomAddr, DomainTag, FORS_SECTION_LEN, HT_LAYERS, HT_LOW_HEIGHT, HT_LOW_LAYERS, HT_LOW_LEAVES, HT_TOP_HEIGHT, HT_TOP_LEAVES,
     IMPRINT_LEN, Layer, N, PRF_PAIR_LEN, PublicKey, SecretKey, WIRE_FORS_OFF, WIRE_HT_TOP_OFF, WOTS_LEN, WOTS_PAIRS, WOTS_STEPS, domain_header,
     domain_prefix12, write_36, write_56,
 };
@@ -267,44 +267,9 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u
     cache
 }
 
-/// Default DFA key-extraction defense (`+124` compressions = `+0.024%` of cached Sign):
-/// independently re-derive the `k = 14` released FORS `PRF_PAIR`s and `5 * 22 = 110` active WOTS
-/// `PRF_PAIR`s from `S` and verify constant-time equality before releasing raw secret outputs.
-fn verify_released_prf_pairs(
-    secret: &SecretKey,
-    j: BottomAddr,
-    x: &[u8; 32],
-    coords: &[(u64, u64, usize); HT_LAYERS],
-    fors_sig: &[u8; FORS_SECTION_LEN],
-    active_pairs: &[[u8; PRF_PAIR_LEN]; HT_LAYERS * WOTS_PAIRS],
-) {
-    let indices = extract_fors_indices(x);
-    let mut check_fors = [[0u8; PRF_PAIR_LEN]; FORS_K];
-    secret.derive_fors_selected_secret_pairs(core::hint::black_box(j), &indices, &mut check_fors);
-    let mut fors_ok = true;
-    for (r, &x_r) in indices.iter().enumerate() {
-        let sel_half = (usize::from(x_r) & 1) * N;
-        let rec_off = r * FORS_RECORD_LEN;
-        let emitted: &[u8; N] = fors_sig[rec_off..rec_off + N].try_into().unwrap();
-        let expected: &[u8; N] = check_fors[r][sel_half..sel_half + N].try_into().unwrap();
-        fors_ok &= constant_time_eq::constant_time_eq_n::<N>(emitted, expected);
-    }
-    assert!(fors_ok, "internal error: FORS PRF_PAIR fault detected");
-
-    let active_leaves: [(Layer, u64); HT_LAYERS] = core::array::from_fn(|li| (Layer::ALL[li], coords[li].0));
-    let mut check_in16 = [[0u8; 16]; HT_LAYERS * WOTS_PAIRS];
-    let mut check_wots = [[0u8; PRF_PAIR_LEN]; HT_LAYERS * WOTS_PAIRS];
-    secret.derive_wots_secret_pairs_many(core::hint::black_box(&active_leaves), &mut check_in16, &mut check_wots);
-    let mut wots_ok = true;
-    for idx in 0..(HT_LAYERS * WOTS_PAIRS) {
-        wots_ok &= constant_time_eq::constant_time_eq_n::<PRF_PAIR_LEN>(&active_pairs[idx], &check_wots[idx]);
-    }
-    assert!(wots_ok, "internal error: WOTS PRF_PAIR fault detected");
-}
-
 /// Produce a complete 8,912-byte `BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14` (`PID = 0x5C`)
 /// signature using a single thread-local L2-resident scratch workspace (zero per-call heap allocations
-/// on warm signing, plus `+124` compressions for the default released/active `PRF_PAIR` DFA re-check).
+/// on warm signing).
 pub(crate) fn sign_superwave(
     secret: &SecretKey,
     public: &PublicKey,
@@ -403,14 +368,9 @@ pub(crate) fn sign_superwave(
         sc.tile_ids = tile_ids;
         sc.leaf_pks = leaf_pks;
 
-        // 7. Derive layer-4 active leaf's 22 secret pairs, verify all released FORS & active WOTS
-        //    `PRF_PAIR` secrets against transient DFA faults (`+124` compressions), then advance
-        //    ALL 5 * 44 = 220 active chains in one wave.
-        let mut top_active_pairs = [[0u8; PRF_PAIR_LEN]; WOTS_PAIRS];
-        secret.derive_wots_secret_pairs_one(Layer::TOP, coords[Layer::TOP.index()].0, &mut top_active_pairs);
-        active_pairs[Layer::TOP.index() * WOTS_PAIRS..].copy_from_slice(&top_active_pairs);
-        let fors_check: &[u8; FORS_SECTION_LEN] = sig[WIRE_FORS_OFF..WIRE_FORS_OFF + FORS_SECTION_LEN].try_into().unwrap();
-        verify_released_prf_pairs(secret, j, x, &coords, fors_check, &active_pairs);
+        // 7. Derive layer-4 active leaf's secret pairs, then advance ALL active chains in one wave.
+        let top_slot: &mut [[u8; PRF_PAIR_LEN]; WOTS_PAIRS] = (&mut active_pairs[Layer::TOP.index() * WOTS_PAIRS..]).try_into().unwrap();
+        secret.derive_wots_secret_pairs_one(Layer::TOP, coords[Layer::TOP.index()].0, top_slot);
 
         let active_in = &mut sc.chain_in[..SIGN_ACTIVE_CHAINS];
         let mut active_steps = [0u32; SIGN_ACTIVE_CHAINS];
