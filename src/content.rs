@@ -28,9 +28,13 @@ impl SinkState {
             return false;
         };
         self.total_bytes = total;
-        self.hasher.update(bytes);
         if let Some(recheck) = &mut self.recheck_hasher {
-            recheck.update(bytes);
+            for chunk in bytes.chunks(SMALL_SLICE_LIMIT) {
+                self.hasher.update(chunk);
+                recheck.update(chunk);
+            }
+        } else {
+            self.hasher.update(bytes);
         }
         true
     }

@@ -27,7 +27,7 @@
 //! pre-release `Verify` (`+0.31%`). For physically exposed deployments where voltage, clock, or
 //! laser glitch attacks are in scope, enable the **`glitch-hardening`** Cargo feature (off by
 //! default): it runs two independent signing passes with a secret-keyed permuted Pass-2 traversal
-//! order and verifies redundant constant-time equality before pre-release `Verify`.
+//! order and verifies constant-time equality before pre-release `Verify`.
 //!
 //! ```no_run
 //! use signet::{Context, Randomness, Signet, SignetId};
@@ -562,9 +562,7 @@ impl Signet {
             sig2[..SALT_LEN].copy_from_slice(r);
             let order = ExecutionOrder::from_salt_key(k_salt);
             sign_superwave(&self.secret_key, &self.id.public_key, j, &x, &self.top_cache, &mut sig2, Some(&order));
-            let eq1 = core::hint::black_box(constant_time_eq::constant_time_eq(sig, &*sig2));
-            let neq2 = core::hint::black_box(!constant_time_eq::constant_time_eq(&*sig2, sig));
-            assert!(eq1 && !neq2, "internal error: glitch-hardening double-sign mismatch detected");
+            assert!(constant_time_eq::constant_time_eq(sig, &*sig2), "internal error: glitch-hardening double-sign mismatch detected");
         }
     }
 
@@ -612,7 +610,7 @@ impl Signet {
     /// DFA faults (`+0.024%`) and executes full `Verify(v, ctx32, M, sig)` before returning. Enable
     /// the optional **`glitch-hardening`** Cargo feature (off by default, recommended for physically
     /// exposed deployments) to run two independent signing passes with a secret-keyed permuted Pass-2
-    /// order and redundant constant-time equality verification. Do not imprint more than 2⁴⁰ things
+    /// order and constant-time equality verification. Do not imprint more than 2⁴⁰ things
     /// with one signet.
     #[must_use]
     pub fn imprint(&self, randomness: &Randomness, ctx: Context<'_>, message: &[u8]) -> Imprint {
