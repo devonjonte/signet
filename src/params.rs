@@ -347,6 +347,19 @@ impl SecretKey {
         tree_hasher(&self.0, dispatch).hash_many_xof48(&prf_hdrs[..count], out);
     }
 
+    /// Re-derive the `k = 16` selected FORS leaf secret pairs in one SIMD call via `01 PRF_PAIR`
+    /// (used for default DFA key-extraction verification before releasing raw FORS leaf secrets).
+    pub(crate) fn derive_fors_selected_secret_pairs(&self, j: BottomAddr, indices: &[u16; FORS_K], out: &mut [[u8; PRF_PAIR_LEN]; FORS_K]) {
+        let pfx = domain_prefix12(DomainTag::PrfPair, FORS_LAYER_BYTE, PRF_ROLE_FORS, j.as_u64());
+        let mut hdrs = [[0u8; 16]; FORS_K];
+        for (r, &x_r) in indices.iter().enumerate() {
+            let pair = u32::try_from((r * FORS_T + usize::from(x_r)) >> 1).unwrap();
+            hdrs[r][..12].copy_from_slice(&pfx);
+            hdrs[r][12..16].copy_from_slice(&pair.to_le_bytes());
+        }
+        tree_hasher(&self.0, Dispatch::OnCore).hash_many_xof48(&hdrs[..], out);
+    }
+
     /// Derive all `26` Winternitz secret pairs (`52` 24-byte chain starts) for one leaf via
     /// SIMD-batched `01 PRF_PAIR` (`hash_many_xof48`).
     pub(crate) fn derive_wots_secret_pairs_one(&self, layer: Layer, global_idx: u64, dispatch: Dispatch, out: &mut [[u8; PRF_PAIR_LEN]; WOTS_PAIRS]) {

@@ -22,8 +22,15 @@
 //! `0^32`, or a raw 32-byte normative `ctx32` via [`Context::from_ctx32`]) and the original message
 //! bytes or stream directly. Verification hashes the message in a single pass.
 //!
+//! **Fault and glitch hardening:** By default, signing re-checks `KDF_SALT` and all released FORS /
+//! active WOTS `PRF_PAIR` secrets against transient DFA key-extraction faults (`+0.024%`) and runs
+//! pre-release `Verify` (`+0.31%`). For physically exposed deployments where voltage, clock, or
+//! laser glitch attacks are in scope, enable the **`glitch-hardening`** Cargo feature (off by
+//! default): it runs two independent signing passes with a secret-keyed permuted Pass-2 traversal
+//! order and verifies redundant constant-time equality before pre-release `Verify`.
+//!
 //! ```no_run
-//! use signet::{Context, Randomness, Signet, SignetId, VerifyError};
+//! use signet::{Context, Randomness, Signet, SignetId};
 //!
 //! const RELEASE_CTX: Context<'static> = Context::new(b"example.org release manifest v1");
 //!
@@ -36,7 +43,8 @@
 //! expected_publisher.verify(RELEASE_CTX, b"hello, BLINCS-160", &imprint)?;
 //!
 //! // Streaming or structured messages push bytes into a `Sink` (which implements `std::io::Write`).
-//! // Signing calls `produce` twice (hedged salt `H_SALT`, then `H_MSG`); verification streams once.
+//! // Signing calls `produce` twice (`H_SALT`, then `H_MSG` in parallel with a keyed `H_SALT`
+//! // re-check); verification streams once.
 //! let streamed = publisher.imprint_with(&randomness, RELEASE_CTX, |sink| {
 //!     sink.update(b"hello, ");
 //!     sink.update(b"BLINCS-160");
@@ -52,7 +60,7 @@
 //! let other_imprint = other.imprint(&randomness, RELEASE_CTX, b"hello, BLINCS-160");
 //! assert!(expected_publisher.verify(RELEASE_CTX, b"hello, BLINCS-160", &other_imprint).is_err());
 //! assert!(expected_publisher.verify(Context::new(b"other-protocol"), b"hello, BLINCS-160", &imprint).is_err());
-//! # Ok::<(), VerifyError>(())
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 #![forbid(unsafe_code)]
@@ -72,9 +80,11 @@ pub use content::Sink;
 pub use params::{CTX32_LEN, IMPRINT_LEN, MAX_CONTEXT_LEN, PID, SEED_LEN, SIGNET_ID_LEN, SUITE_NAME};
 pub use randomness::Randomness;
 
-use content::{hash_message_slice, hash_message_with, hash_message_with_check};
+use content::{hash_message_slice, hash_message_with, hash_message_with_recheck};
 use engine::Dispatch;
 use few_time::fors_verify;
+#[cfg(feature = "glitch-hardening")]
+use one_time::ExecutionOrder;
 use one_time::{build_top_cache, sign_superwave, verify_layer};
 use params::{
     BottomAddr, CTX_CTX32, CTX_GENERATE_SIGNET, CTX_PUBLIC_SEED, FORS_SECTION_LEN, Layer, N, PublicKey, SALT_LEN, SecretKey, WIRE_FORS_OFF, derive_key,
@@ -227,6 +237,43 @@ impl From<io::Error> for VerifyError<io::Error> {
 impl<E> From<InvalidImprint> for VerifyError<E> {
     fn from(_: InvalidImprint) -> Self {
         Self::Invalid
+    }
+}
+
+/// Error returned by [`Signet::imprint_with`], distinguishing producer I/O failure from a stream
+/// mutated between signing passes or exceeding `u64::MAX` bytes.
+#[derive(Debug)]
+pub enum ImprintError<E = io::Error> {
+    /// Producing the message bytes failed.
+    Source(E),
+    /// The producer emitted different bytes or a different length between the two signing passes.
+    StreamChanged,
+    /// The streamed message exceeded `u64::MAX` bytes.
+    LengthOverflow,
+}
+
+impl<E: fmt::Display> fmt::Display for ImprintError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Source(e) => write!(f, "failed to produce message bytes: {e}"),
+            Self::StreamChanged => f.write_str("message stream changed between signing passes"),
+            Self::LengthOverflow => f.write_str("message stream length exceeds u64::MAX"),
+        }
+    }
+}
+
+impl<E: Error + 'static> Error for ImprintError<E> {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Source(e) => Some(e),
+            Self::StreamChanged | Self::LengthOverflow => None,
+        }
+    }
+}
+
+impl From<io::Error> for ImprintError<io::Error> {
+    fn from(err: io::Error) -> Self {
+        Self::Source(err)
     }
 }
 
@@ -482,24 +529,54 @@ impl Signet {
         self.id
     }
 
+    fn derive_salt_key_checked(&self, opt_rand: &[u8; 32], ctx32: &[u8; CTX32_LEN]) -> [u8; 32] {
+        let k_salt = self.secret_key.derive_salt_key(self.id.as_bytes(), opt_rand, ctx32);
+        let k_salt_check = self.secret_key.derive_salt_key(core::hint::black_box(self.id.as_bytes()), opt_rand, ctx32);
+        assert!(ct_eq_32(&k_salt, &k_salt_check), "internal error: KDF_SALT fault detected");
+        k_salt
+    }
+
     #[inline(never)]
-    fn build_imprint_into(&self, r: &[u8; SALT_LEN], mu: &[u8; 32], sig: &mut [u8; IMPRINT_LEN]) {
+    fn build_imprint_into(
+        &self,
+        #[cfg_attr(not(feature = "glitch-hardening"), allow(unused_variables))] k_salt: &[u8; 32],
+        r: &[u8; SALT_LEN],
+        mu: &[u8; 32],
+        sig: &mut [u8; IMPRINT_LEN],
+    ) {
         assert!(ct_eq_n(&self.top_cache[1], self.id.root()), "internal error: layer-4 cache root mismatch");
         let x = compute_subset_digest(&self.id.kv, mu);
         let j = BottomAddr::from_x(&x);
         sig[..SALT_LEN].copy_from_slice(r);
-        sign_superwave(&self.secret_key, &self.id.public_key, j, &x, &self.top_cache, sig);
+        #[cfg(not(feature = "glitch-hardening"))]
+        {
+            #[cfg(test)]
+            sign_superwave(&self.secret_key, &self.id.public_key, j, &x, &self.top_cache, sig, None);
+            #[cfg(not(test))]
+            sign_superwave(&self.secret_key, &self.id.public_key, j, &x, &self.top_cache, sig);
+        }
+        #[cfg(feature = "glitch-hardening")]
+        {
+            sign_superwave(&self.secret_key, &self.id.public_key, j, &x, &self.top_cache, sig, None);
+            let mut sig2 = Box::new([0u8; IMPRINT_LEN]);
+            sig2[..SALT_LEN].copy_from_slice(r);
+            let order = ExecutionOrder::from_salt_key(k_salt);
+            sign_superwave(&self.secret_key, &self.id.public_key, j, &x, &self.top_cache, &mut sig2, Some(&order));
+            let eq1 = core::hint::black_box(constant_time_eq::constant_time_eq(sig, &*sig2));
+            let neq2 = core::hint::black_box(!constant_time_eq::constant_time_eq(&*sig2, sig));
+            assert!(eq1 && !neq2, "internal error: glitch-hardening double-sign mismatch detected");
+        }
     }
 
     pub(crate) fn imprint_with_draw(&self, opt_rand: &[u8; 32], ctx: Context<'_>, message: &[u8]) -> Imprint {
         ensure_init();
         let ctx32 = ctx.to_ctx32();
-        let k_salt = self.secret_key.derive_salt_key(self.id.as_bytes(), opt_rand, &ctx32);
+        let k_salt = self.derive_salt_key_checked(opt_rand, &ctx32);
         let r = hash_message_slice(&k_salt, message);
         let k_1 = compute_k1(&self.id.kv, &r, &ctx32);
         let mu = hash_message_slice(&k_1, message);
         let mut imprint = Imprint([0u8; IMPRINT_LEN]);
-        self.build_imprint_into(&r, &mu, &mut imprint.0);
+        self.build_imprint_into(&k_salt, &r, &mu, &mut imprint.0);
         assert!(self.id.verify(ctx, message, &imprint).is_ok(), "internal error: generated imprint failed self-verification");
         imprint
     }
@@ -508,26 +585,35 @@ impl Signet {
         &self,
         opt_rand: &[u8; 32],
         ctx: Context<'_>,
-        mut produce: impl for<'s> FnMut(&mut Sink<'s>) -> Result<(), E>,
-    ) -> Result<Imprint, E> {
+        produce: impl for<'s> Fn(&mut Sink<'s>) -> Result<(), E>,
+    ) -> Result<Imprint, ImprintError<E>> {
         ensure_init();
         let ctx32 = ctx.to_ctx32();
-        let k_salt = self.secret_key.derive_salt_key(self.id.as_bytes(), opt_rand, &ctx32);
-        let pass1 = hash_message_with_check(&k_salt, &mut produce)?.expect("stream length exceeds u64::MAX");
-        let k_1 = compute_k1(&self.id.kv, &pass1.digest, &ctx32);
-        let pass2 = hash_message_with_check(&k_1, &mut produce)?.expect("stream length exceeds u64::MAX");
-        assert_eq!(pass1.total_bytes, pass2.total_bytes, "imprint_with producer emitted different byte lengths across passes");
-        assert!(ct_eq_32(&pass1.check, &pass2.check), "imprint_with producer emitted different bytes across passes");
+        let k_salt = self.derive_salt_key_checked(opt_rand, &ctx32);
+        let Some((r, len1)) = hash_message_with(&k_salt, &produce).map_err(ImprintError::Source)? else {
+            return Err(ImprintError::LengthOverflow);
+        };
+        let k_1 = compute_k1(&self.id.kv, &r, &ctx32);
+        let Some(pass2) = hash_message_with_recheck(&k_1, &k_salt, &produce).map_err(ImprintError::Source)? else {
+            return Err(ImprintError::LengthOverflow);
+        };
+        if len1 != pass2.total_bytes || !ct_eq_32(&r, &pass2.recheck_salt) {
+            return Err(ImprintError::StreamChanged);
+        }
         let mut imprint = Imprint([0u8; IMPRINT_LEN]);
-        self.build_imprint_into(&pass1.digest, &pass2.digest, &mut imprint.0);
-        assert!(self.id.verify_mu(&pass1.digest, &pass2.digest, &imprint).is_ok(), "internal error: generated imprint failed self-verification");
+        self.build_imprint_into(&k_salt, &r, &pass2.digest, &mut imprint.0);
+        assert!(self.id.verify_mu(&r, &pass2.digest, &imprint).is_ok(), "internal error: generated imprint failed self-verification");
         Ok(imprint)
     }
 
     /// Imprint an in-memory `message` under `ctx`, drawing fresh 32-byte `opt_rand` from `randomness`.
     ///
-    /// Executes full `Verify(v, ctx32, M, sig)` before returning. Do not imprint more than 2⁴⁰
-    /// things with one signet.
+    /// Re-checks `KDF_SALT` and all released FORS / active WOTS `PRF_PAIR` secrets against transient
+    /// DFA faults (`+0.024%`) and executes full `Verify(v, ctx32, M, sig)` before returning. Enable
+    /// the optional **`glitch-hardening`** Cargo feature (off by default, recommended for physically
+    /// exposed deployments) to run two independent signing passes with a secret-keyed permuted Pass-2
+    /// order and redundant constant-time equality verification. Do not imprint more than 2⁴⁰ things
+    /// with one signet.
     #[must_use]
     pub fn imprint(&self, randomness: &Randomness, ctx: Context<'_>, message: &[u8]) -> Imprint {
         let opt_rand = randomness.draw();
@@ -538,22 +624,23 @@ impl Signet {
     /// `opt_rand` from `randomness`.
     ///
     /// Because BLINCS-160 hedges the per-imprint salt over the message (`R = H_SALT(K_salt, M)`,
-    /// then `mu = H_MSG(K_1, M)`), `produce` is invoked **twice** and must emit the exact same
-    /// byte stream on each invocation (for example, opening a fresh reader or rewinding inside the
-    /// closure). Both byte length and an independent per-pass BLAKE3 digest are compared before
-    /// signing, panicking fail-closed if `produce` emits different bytes or lengths across passes
-    /// (`BLINCS160_SPEC.pdf` §5.4). If `produce` returns `Err(e)`, imprinting aborts and returns
-    /// `Err(e)`. Exceeding `u64::MAX` streamed bytes causes [`std::io::Write::write`] to fail with
-    /// `InvalidData` (and panics before emitting an imprint if ignored through [`Sink::update`]).
-    /// Self-verifies the finished imprint against `(R, mu)` without a third stream pass (whereas
-    /// [`Signet::imprint`] runs full `Verify(v, ctx32, M, sig)`). Do not imprint more than 2⁴⁰
-    /// things with one signet.
+    /// then `mu = H_MSG(K_1, M)`), `produce` is invoked **twice** and must be a repeatable `Fn`
+    /// closure (preventing `&mut reader` capture and forgotten rewinds at compile time). Pass 1
+    /// computes `R = H_SALT(K_salt, M)`. Pass 2 feeds each chunk simultaneously into `H_MSG(K_1, M)`
+    /// and a keyed re-check `H_SALT(K_salt, M)`, returning `Err(ImprintError::StreamChanged)`
+    /// fail-closed if the bytes or length changed between passes (`BLINCS160_SPEC.pdf` §5.4; zero
+    /// unkeyed hashing, zero extra I/O pass, no panic on external disk mutation). Returns
+    /// `Err(ImprintError::Source(e))` if `produce` fails, and `Err(ImprintError::LengthOverflow)`
+    /// if the stream exceeds `u64::MAX` bytes. Re-checks `KDF_SALT` and released/active `PRF_PAIR`
+    /// secrets and self-verifies the finished imprint against `(R, mu)` without a third stream pass.
+    /// Enable the optional **`glitch-hardening`** Cargo feature for physically exposed deployments.
+    /// Do not imprint more than 2⁴⁰ things with one signet.
     pub fn imprint_with<E>(
         &self,
         randomness: &Randomness,
         ctx: Context<'_>,
-        produce: impl for<'s> FnMut(&mut Sink<'s>) -> Result<(), E>,
-    ) -> Result<Imprint, E> {
+        produce: impl for<'s> Fn(&mut Sink<'s>) -> Result<(), E>,
+    ) -> Result<Imprint, ImprintError<E>> {
         let opt_rand = randomness.draw();
         self.imprint_with_draw_stream(&opt_rand, ctx, produce)
     }

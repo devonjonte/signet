@@ -42,6 +42,14 @@ include = [
     "/LICENSE-*",
 ]
 
+[features]
+default = []
+# Opt-in physical fault/glitch countermeasure for signing: executes two independent signing passes
+# (with secret-keyed permuted FORS/subtree traversal order on Pass 2) and verifies redundant
+# constant-time output equality before pre-release Verify. Recommended for physically exposed
+# deployments (such as Cortex-M / HSM signers).
+glitch-hardening = []
+
 [dependencies]
 blake3-servil-core = "=0.15.0"
 constant_time_eq = { version = "=0.4.2", default-features = false }
