@@ -164,6 +164,15 @@ pub(crate) fn write_40_block(dst: &mut [u8; 64], header: [u8; 16], val: &[u8; N]
     dst[40..64].fill(0);
 }
 
+/// Write a zero-padded 40-byte structured input (`prefix12 || le32(word) || value24 || 0^24`) into a 64-byte block.
+#[inline]
+pub(crate) fn write_40_block_pfx(dst: &mut [u8; 64], prefix12: &[u8; 12], word: u32, val: &[u8; N]) {
+    dst[..12].copy_from_slice(prefix12);
+    dst[12..16].copy_from_slice(&word.to_le_bytes());
+    dst[16..40].copy_from_slice(val);
+    dst[40..64].fill(0);
+}
+
 /// Write a 64-byte structured node input (`header16 || left24 || right24`) into `dst`.
 #[inline]
 pub(crate) fn write_64(dst: &mut [u8; 64], header: [u8; 16], left: &[u8; N], right: &[u8; N]) {

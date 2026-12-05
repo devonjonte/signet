@@ -9,7 +9,7 @@
 //! `BLAKE3_derive_key("BLINCS-ctx32-v1", ctx)`, with [`Context::EMPTY`] mapping to `0^32`, or a
 //! raw 32-byte normative `ctx32` via [`Context::from_ctx32`]) using pure-Rust BLAKE3 (`blake3`
 //! with `default-features = false`, `features = ["pure"]`), zero static ROM tables (deriving the
-//! 6,504-byte `T[51, 0..270]` Hypercube row in-place on the stack and peeling rows per
+//! 6,504-byte `T[51, 0..=270]` Hypercube row in-place on the stack and peeling rows per
 //! `BLINCS160_SPEC.pdf` §3.2), zero `std`, zero `alloc`, and zero `unsafe`.
 //!
 //! Both one-shot slice verification ([`SignetId::verify`]) and single-pass incremental streaming
@@ -209,17 +209,18 @@ fn fill_hc16_row51(row: &mut [U192; HC16_S_LEN]) {
         }
     }
     let mut acc = U192::ZERO;
-    let mut overflow_hi = 0u32;
+    let mut overflow_hi = false;
     for &cnt in &row[WOTS_SIGMA - usize::from(WOTS_STEPS)..=WOTS_SIGMA] {
         let (sum, carry) = acc.overflowing_add(cnt);
         acc = sum;
-        overflow_hi += u32::from(carry);
+        overflow_hi |= carry;
     }
-    assert!(overflow_hi > 0, "HC16 invariant T[52, 270] >= 2^192 violated");
+    assert!(overflow_hi, "HC16 invariant T[52, 270] >= 2^192 violated");
 }
 
 /// Hypercube constant-sum unranking via 1-row inverse-recurrence peel (`BLINCS160_SPEC.pdf` §3.2)
 /// using a single 6,504-byte stack row (filled in-place, zero return-value copy).
+/// Public inputs only (operates exclusively on public digest/root targets `val_l`).
 #[inline(never)]
 fn encode_wots_peel(y: &[u8; N]) -> [u8; WOTS_LEN] {
     let mut row = [U192::ZERO; HC16_S_LEN];
@@ -697,7 +698,22 @@ mod tests {
     fn hc16_peel_matches_spec_section_6_3_vectors_and_bounds() {
         let mut row51 = [U192::ZERO; HC16_S_LEN];
         fill_hc16_row51(&mut row51);
-        // Exact Row-51 tail entry T[51, 270] (`BLINCS160_SPEC.pdf` §6.3)
+        // Exact Row-51 full 6,504-byte BLAKE3-256 digest & tail entry T[51, 270] (`BLINCS160_SPEC.pdf` §6.3)
+        let mut h_row = blake3::Hasher::new();
+        for entry in &row51 {
+            let mut b = [0u8; N];
+            for (i, &word) in entry.0.iter().enumerate() {
+                b[i * 4..(i + 1) * 4].copy_from_slice(&word.to_le_bytes());
+            }
+            h_row.update(&b);
+        }
+        assert_eq!(
+            h_row.finalize().as_bytes(),
+            &[
+                0x00, 0x0f, 0xe6, 0x8e, 0x8f, 0x64, 0x78, 0xe4, 0xa5, 0xb2, 0xd1, 0x44, 0x79, 0x65, 0x8d, 0x6a, 0x6b, 0xa8, 0x3d, 0xc5, 0xd2, 0x2e, 0xd2, 0x5d,
+                0x3a, 0x7b, 0x97, 0x84, 0xf4, 0xc0, 0xf3, 0xe2,
+            ]
+        );
         let mut t51_270 = [0u8; N];
         for (i, &word) in row51[WOTS_SIGMA].0.iter().enumerate() {
             t51_270[i * 4..(i + 1) * 4].copy_from_slice(&word.to_le_bytes());
@@ -706,6 +722,23 @@ mod tests {
             t51_270,
             [0x40, 0x99, 0x78, 0x57, 0xd8, 0x9e, 0xe4, 0xd3, 0x53, 0x1d, 0x8f, 0x9a, 0x8c, 0x54, 0x88, 0x2d, 0x1c, 0x8c, 0x7e, 0x86, 0x68, 0x4e, 0x6e, 0x22,]
         );
+
+        // Peel first-digit boundary transitions: y = 1, y = T[51, 270] - 1 (v[0] == 0), y = T[51, 270] (v[0] == 1).
+        let mut y_one = [0u8; N];
+        y_one[0] = 1;
+        let v_one = encode_wots_peel(&y_one);
+        assert_eq!(v_one[0], 0);
+        assert_eq!(v_one.iter().map(|&d| usize::from(d)).sum::<usize>(), WOTS_SIGMA);
+
+        let mut y_b_lo = t51_270;
+        y_b_lo[0] -= 1;
+        let v_b_lo = encode_wots_peel(&y_b_lo);
+        assert_eq!(v_b_lo[0], 0);
+        assert_eq!(v_b_lo.iter().map(|&d| usize::from(d)).sum::<usize>(), WOTS_SIGMA);
+
+        let v_b_hi = encode_wots_peel(&t51_270);
+        assert_eq!(v_b_hi[0], 1);
+        assert_eq!(v_b_hi.iter().map(|&d| usize::from(d)).sum::<usize>(), WOTS_SIGMA);
 
         // Vector 1: y = 00..00 -> [0]*34 + [15]*18 (18 * 15 = 270)
         let v_zero = encode_wots_peel(&[0x00u8; N]);

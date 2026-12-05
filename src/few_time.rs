@@ -3,12 +3,13 @@ use crate::engine::{BULK_BATCH_MIN, Dispatch, HashEngine};
 use crate::one_time::{WOTS_SCRATCH_BUF_A, WOTS_SCRATCH_BUF_B, WOTS_SCRATCH_CHAINS, WOTS_SCRATCH_PAIRS, WotsTileScratch};
 use crate::params::{
     BottomAddr, DomainTag, FORS_A, FORS_K, FORS_LAYER_BYTE, FORS_RECORD_LEN, FORS_SECTION_LEN, FORS_T, N, PublicKey, SecretKey, domain_prefix12,
+    write_40_block_pfx,
 };
 use blake3_servil_core::throughput::Block;
 
 const COMMIT_LEAVES: usize = 1 + FORS_K;
 const FORS_TREE_PAIRS: usize = FORS_T / 2;
-/// Height at which per-tree FORS construction hands off its `64`-node frontier (`19 * 64 * 24 B = 29.2 KiB`,
+/// Height at which per-tree FORS construction hands off its `64`-node frontier (`19 * 64 * 24 B = 29,184 B = 28.5 KiB`,
 /// L1-resident) to a single cross-tree SIMD lockstep sweep (`1216 -> 608 -> 304 -> 152 -> 76 -> 38 -> 19`).
 const FORS_SPLIT_HEIGHT: usize = 6;
 const FORS_FRONTIER_WIDTH: usize = FORS_T >> FORS_SPLIT_HEIGHT;
@@ -105,16 +106,10 @@ pub(crate) fn fors_sign(
         for (p, pair_bytes) in pairs.iter().enumerate() {
             let local0 = 2 * p;
             let g0 = u32::try_from(base_g + local0).unwrap();
-            let dst0 = &mut blocks[local0].0;
-            dst0[..12].copy_from_slice(&leaf_pfx);
-            dst0[12..16].copy_from_slice(&g0.to_le_bytes());
-            dst0[16..40].copy_from_slice(&pair_bytes[..N]);
-            dst0[40..64].fill(0);
-            let dst1 = &mut blocks[local0 + 1].0;
-            dst1[..12].copy_from_slice(&leaf_pfx);
-            dst1[12..16].copy_from_slice(&(g0 + 1).to_le_bytes());
-            dst1[16..40].copy_from_slice(&pair_bytes[N..]);
-            dst1[40..64].fill(0);
+            let s0: &[u8; N] = pair_bytes[..N].try_into().unwrap();
+            let s1: &[u8; N] = pair_bytes[N..].try_into().unwrap();
+            write_40_block_pfx(&mut blocks[local0].0, &leaf_pfx, g0, s0);
+            write_40_block_pfx(&mut blocks[local0 + 1].0, &leaf_pfx, g0 + 1, s1);
         }
         bulk.hash_fors_leaves(blocks, out32, cur);
 

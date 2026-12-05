@@ -71,7 +71,7 @@ def run_check():
     if keygen_comps != 14_057_471:
         raise RuntimeError(f"KeyGen compression count mismatch: {keygen_comps}")
 
-    fors_sign_comps = (FORS_K * FORS_T) // 2 + (FORS_K * FORS_T) + FORS_K * (FORS_T - 1) + 19
+    fors_sign_comps = (FORS_K * FORS_T) // 2 + (FORS_K * FORS_T) + FORS_K * (FORS_T - 1) + FORS_K
     if fors_sign_comps != 194_560:
         raise RuntimeError(f"FORS build+commit count mismatch: {fors_sign_comps}")
 
@@ -80,7 +80,7 @@ def run_check():
         raise RuntimeError(f"lower subtree count mismatch: {low_subtree_comps}")
 
     # Verify fixed: KDF_VK(1) + KDF_MSG(2) + H_SUBSET(1) + FORS(19*(1+12)=247) + H_COMMIT(19) + 5*51(255) + HT_NODE(42) + 5*270(1350) = 1,917
-    verify_fixed = 1 + 2 + 1 + FORS_K * (1 + FORS_A) + 19 + 5 * (WOTS_LEN - 1) + sum(HT_HEIGHTS) + 5 * WOTS_SIGMA
+    verify_fixed = 1 + 2 + 1 + FORS_K * (1 + FORS_A) + FORS_K + 5 * (WOTS_LEN - 1) + sum(HT_HEIGHTS) + 5 * WOTS_SIGMA
     if verify_fixed != 1_917:
         raise RuntimeError(f"Verify fixed count mismatch: {verify_fixed}")
 

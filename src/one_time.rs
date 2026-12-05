@@ -266,8 +266,8 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u
         sc.tile_ids = leaf_ids;
     });
 
-    // Fold height-14 Merkle tree directly into 1-indexed `cache[1..16384]` in 4,096-pair tiles
-    // reusing scratch buffers (zero extra 512 KiB allocation).
+    // Fold height-14 Merkle tree directly into 1-indexed `cache[1..16384]` in `min(sc.blocks.len(), half)`-pair
+    // (`6,708`-pair) tiles reusing scratch buffers (zero extra allocation).
     let mut cache = vec![[0u8; N]; HT_TOP_LEAVES].into_boxed_slice();
     let half = HT_TOP_LEAVES / 2;
     let prefix0 = domain_prefix12(DomainTag::Node, top_u8, 0, 0);

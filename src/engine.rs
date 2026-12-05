@@ -108,6 +108,7 @@ impl HashEngine {
 
     /// Hash `blocks.len()` 40-byte `FORS_LEAF` inputs (`header16 || secret24` in the first 40 bytes
     /// of each `Block`) directly into 24-byte leaf digests via full-width SIMD `TreeHasher::hash_many`.
+    /// `Batch::from_blocks_with(blocks, 40, ...)` guarantees bytes `40..64` are zeroed on every block.
     #[inline]
     pub(crate) fn hash_fors_leaves(&self, blocks: &mut [Block], out32: &mut [[u8; 32]], out24: &mut [[u8; N]]) {
         assert_eq!(blocks.len(), out32.len());
@@ -124,11 +125,15 @@ impl HashEngine {
 
     /// Advance `blocks.len()` 40-byte Winternitz chains (`prefix12 || le32(p_0) || state24` in the
     /// first 40 bytes of each `Block`) by `steps` fixed iterations in lockstep SIMD via `TreeHasher::hash_many`.
+    /// `Batch::from_blocks_with(blocks, 40, ...)` guarantees bytes `40..64` are zeroed on every block.
     #[inline]
     pub(crate) fn hash_chains_fixed(&self, blocks: &mut [Block], steps: u32, out32: &mut [[u8; 32]], out24: &mut [[u8; N]]) {
         let count = blocks.len();
         assert_eq!(count, out32.len());
         assert_eq!(count, out24.len());
+        if count == 0 {
+            return;
+        }
         let max_steps = u32::from(WOTS_STEPS);
         assert!(steps <= max_steps, "Winternitz fixed steps exceeds WOTS_STEPS");
         for blk in blocks.iter() {
@@ -160,6 +165,8 @@ impl HashEngine {
 
     /// Advance `blocks.len()` 40-byte Winternitz chains in place by per-chain `steps[i]` iterations
     /// in compact step-synchronized SIMD waves (zero heap allocation, single `blocks` buffer).
+    /// Clobbers `blocks` during compaction; `Batch::from_blocks_with(blocks, 40, ...)` guarantees
+    /// bytes `40..64` are zeroed on every SIMD block.
     pub(crate) fn hash_chains_varlen_in_place(&self, blocks: &mut [Block], steps: &[u32], sc: &mut VarlenScratch<'_>, out24: &mut [[u8; N]]) {
         let n = blocks.len();
         assert_eq!(n, steps.len());

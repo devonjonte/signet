@@ -1,7 +1,7 @@
 //! Encoding and bit-extraction primitives for `BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14` (`PID = 0x5A`):
 //! - Deterministic Hypercube constant-sum Winternitz unranking (`HC16`: `w = 16, len = 52, Sigma = 270`,
 //!   `BLINCS160_SPEC.pdf` §3.2) using a compact reachable-band 3-tier `U192` / `u128` / `u64`
-//!   DP table initialized once on the heap (`~151 KiB`, zero binary ROM bloat, `< 1 KiB` query stack,
+//!   DP table initialized once on the heap (`154,080 B` / `~150.5 KiB`, zero binary ROM bloat, `< 1 KiB` query stack,
 //!   zero `u128` division).
 //! - LSB-first 12-bit FORS index extraction (`k = 19, a = 12`, `BLINCS160_SPEC.pdf` §3.1).
 
@@ -169,13 +169,13 @@ impl Hc16Table {
                 // Enforce the normative bijection invariant `T[52, 270] = sum_{d=0..15} T[51, 270 - d] >= 2^192`
                 // (carry out of 192 bits guarantees every 24-byte target `y in [0, 2^192)` unranks without panic).
                 let mut acc = U192::ZERO;
-                let mut overflow_hi = 0u32;
+                let mut overflow_hi = false;
                 for &cnt in &cur[WOTS_SIGMA - MAX_STEP..=WOTS_SIGMA] {
                     let (sum, carry) = acc.overflowing_add(cnt);
                     acc = sum;
-                    overflow_hi += u32::from(carry);
+                    overflow_hi |= carry;
                 }
-                assert!(overflow_hi > 0, "HC16 invariant T[52, 270] >= 2^192 violated");
+                assert!(overflow_hi, "HC16 invariant T[52, 270] >= 2^192 violated");
             }
             core::mem::swap(&mut prev, &mut cur);
         }
