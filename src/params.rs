@@ -1,10 +1,10 @@
 use crate::engine::{Dispatch, HashEngine, tree_hasher};
 use blake3_servil_core::{Mode, convenience, initialize};
 
-/// Permanent suite identifier for `BLINCS-128-0x58` (`BLINCS_SPEC.pdf`, `PID = 0x58`, `2^40` budget).
-pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14";
-/// Single-byte protocol identifier (`PID = 0x58`) prefixed to every structured BLINCS domain.
-pub const PID: u8 = 0x58;
+/// Permanent suite identifier for `BLINCS-128-0x5B` (`BLINCS_SPEC.pdf`, `PID = 0x5B`, `2^40` budget).
+pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14";
+/// Single-byte protocol identifier (`PID = 0x5B`) prefixed to every structured BLINCS domain.
+pub const PID: u8 = 0x5B;
 /// Byte length of a [`crate::Signet`] persisted master seed (`32` bytes).
 pub const SEED_LEN: usize = 32;
 /// Byte length of a [`crate::SignetId`] wire encoding (`32` bytes: `pk_seed || root`).
@@ -36,8 +36,8 @@ pub(crate) const WOTS_LEN: usize = 36;
 pub(crate) const WOTS_PAIRS: usize = WOTS_LEN / 2;
 pub(crate) const WOTS_SIGMA: usize = 169;
 
-// FORS forest: k = 15 binary trees of height a = 12 (t = 4,096 leaves/tree, 61,440 leaves total).
-pub(crate) const FORS_K: usize = 15;
+// FORS forest: k = 12 binary trees of height a = 12 (t = 4,096 leaves/tree, 49,152 leaves total).
+pub(crate) const FORS_K: usize = 12;
 pub(crate) const FORS_A: usize = 12;
 pub(crate) const FORS_T: usize = 1 << FORS_A;
 pub(crate) const FORS_TOTAL_LEAVES: usize = FORS_K * FORS_T;
@@ -51,30 +51,29 @@ pub(crate) const FORS_RECORD_LEN: usize = N + FORS_A * N;
 pub(crate) const FORS_SECTION_LEN: usize = FORS_K * FORS_RECORD_LEN;
 pub(crate) const HT_LOW_LAYER_LEN: usize = (WOTS_LEN + HT_LOW_HEIGHT) * N;
 pub(crate) const HT_TOP_LAYER_LEN: usize = (WOTS_LEN + HT_TOP_HEIGHT) * N;
-pub(crate) const WIRE_KJ_OFF: usize = SALT_LEN;
-pub(crate) const WIRE_FORS_OFF: usize = WIRE_KJ_OFF + N;
+pub(crate) const WIRE_FORS_OFF: usize = SALT_LEN;
 pub(crate) const WIRE_HT_OFF: usize = WIRE_FORS_OFF + FORS_SECTION_LEN;
 pub(crate) const WIRE_HT_TOP_OFF: usize = WIRE_HT_OFF + HT_LOW_LAYERS * HT_LOW_LAYER_LEN;
-/// Byte length of a `BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14` (`PID = 0x58`) [`crate::Imprint`] (`6,720` bytes).
+/// Byte length of a `BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14` (`PID = 0x5B`) [`crate::Imprint`] (`6,080` bytes).
 pub const IMPRINT_LEN: usize = WIRE_HT_TOP_OFF + HT_TOP_LAYER_LEN;
 
 const _: () = {
     assert!(HYPER_BITS == 42);
     assert!(HT_LOW_LEAVES == 128 && HT_TOP_LEAVES == 16_384 && HT_TOP_INTERNAL_NODES == 16_383);
     assert!(WOTS_W == (WOTS_STEPS as usize) + 1 && WOTS_LEN == 36 && WOTS_PAIRS == 18 && WOTS_SIGMA == 169);
-    assert!(FORS_T == 4_096 && FORS_TOTAL_LEAVES == 61_440 && FORS_TOTAL_PAIRS == 30_720);
-    assert!(FORS_RECORD_LEN == 208 && FORS_SECTION_LEN == 3_120);
+    assert!(FORS_T == 4_096 && FORS_TOTAL_LEAVES == 49_152 && FORS_TOTAL_PAIRS == 24_576);
+    assert!(FORS_RECORD_LEN == 208 && FORS_SECTION_LEN == 2_496);
     assert!(HT_LOW_LAYER_LEN == 688 && HT_TOP_LAYER_LEN == 800);
-    assert!(WIRE_KJ_OFF == 32 && WIRE_FORS_OFF == 48 && WIRE_HT_OFF == 3_168 && WIRE_HT_TOP_OFF == 5_920);
-    assert!(IMPRINT_LEN == 6_720 && IMPRINT_LEN.is_multiple_of(64));
+    assert!(WIRE_FORS_OFF == 32 && WIRE_HT_OFF == 2_528 && WIRE_HT_TOP_OFF == 5_280);
+    assert!(IMPRINT_LEN == 6_080 && IMPRINT_LEN.is_multiple_of(64));
 };
 
 // Key-derivation contexts (`SPEC.md`, "Key-derivation contexts").
 // `CTX_CTX32` matches the normative variable-length context mapping in `BLINCS_SPEC.pdf` §1.
 pub(crate) const CTX_CTX32: &str = "BLINCS-ctx32-v1";
-pub(crate) const CTX_SECRET_SEED: &str = "Signet BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14 2026-12-04 secret seed";
-pub(crate) const CTX_PUBLIC_SEED: &str = "Signet BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14 2026-12-04 public seed";
-pub(crate) const CTX_GENERATE_SIGNET: &str = "Signet BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14 2026-12-04 generate signet";
+pub(crate) const CTX_SECRET_SEED: &str = "Signet BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14 2026-12-05 secret seed";
+pub(crate) const CTX_PUBLIC_SEED: &str = "Signet BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14 2026-12-05 public seed";
+pub(crate) const CTX_GENERATE_SIGNET: &str = "Signet BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14 2026-12-05 generate signet";
 pub(crate) const CTX_MIX: &str = "Signet 2026-11-28 randomness: mix";
 pub(crate) const CTX_NEXT_SEED: &str = "Signet 2026-11-28 randomness: next seed";
 pub(crate) const CTX_RUN_KEY: &str = "Signet 2026-11-28 randomness: key of this run";
@@ -101,16 +100,16 @@ pub(crate) fn first_n(full: &[u8; 32]) -> [u8; N] {
     full[..N].try_into().unwrap()
 }
 
-/// Numbered keyed-BLAKE3 domain tags (`0x01..=0x0A`, `BLINCS_SPEC.pdf` §2).
+/// Numbered keyed-BLAKE3 domain tags (`0x01`, `0x03..=0x0B`; `0x02` reserved/unused, `BLINCS_SPEC.pdf` §2).
 ///
-/// Secret tags (`PrfPair`, `PrfKey`, `KdfSalt`) are used exclusively inside `SecretKey` methods
-/// in this module under key `S`; verifying-key tags (`KdfMsg`, `HSubset`) run under `v`; public
-/// tree/chain tags (`ForsLeaf`, `ChainStep`, `WotsOtkNode`, `Node`, `HCommitNode`) run under `P`.
+/// Secret tags (`PrfPair`, `KdfSalt`) are used exclusively inside `SecretKey` methods in this
+/// module under key `S`; derived verifying-key tags (`KdfMsg`, `HSubset`) run under
+/// `K_v = KDF_VK(P; root)`; public tree/chain/VK tags (`ForsLeaf`, `ChainStep`, `WotsOtkNode`,
+/// `Node`, `HCommitNode`, `KdfVk`) run under `P = pk_seed || 0^16`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum DomainTag {
     PrfPair = 0x01,
-    PrfKey = 0x02,
     KdfSalt = 0x03,
     KdfMsg = 0x04,
     HSubset = 0x05,
@@ -119,6 +118,7 @@ pub(crate) enum DomainTag {
     WotsOtkNode = 0x08,
     Node = 0x09,
     HCommitNode = 0x0A,
+    KdfVk = 0x0B,
 }
 
 /// Structured 12-byte domain prefix `D(tag, a, b, index) = PID || tag || a || b || le64(index)`.
@@ -157,7 +157,7 @@ pub(crate) fn pack_48(dst: &mut [u8; 48], header: [u8; 16], left: &[u8; N], righ
     dst[32..48].copy_from_slice(right);
 }
 
-/// Build the 128-byte input to `03 KDF_SALT(S)`: `58 03 || 0^30 || v(32) || opt_rand(32) || ctx32(32)`.
+/// Build the 128-byte input to `03 KDF_SALT(S)`: `5B 03 || 0^30 || v(32) || opt_rand(32) || ctx32(32)`.
 #[inline]
 pub(crate) fn kdf_salt_input(vk: &[u8; SIGNET_ID_LEN], opt_rand: &[u8; 32], ctx32: &[u8; CTX32_LEN]) -> [u8; 128] {
     let mut out = [0u8; 128];
@@ -169,7 +169,17 @@ pub(crate) fn kdf_salt_input(vk: &[u8; SIGNET_ID_LEN], opt_rand: &[u8; 32], ctx3
     out
 }
 
-/// Build the 96-byte input to `04 KDF_MSG(v)`: `58 04 || 0^30 || R(32) || ctx32(32)`.
+/// Build the 32-byte input to `0B KDF_VK(P)`: `5B 0B || 0^14 || root(16)`.
+#[inline]
+pub(crate) fn kdf_vk_input(root: &[u8; N]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    out[0] = PID;
+    out[1] = DomainTag::KdfVk as u8;
+    out[16..32].copy_from_slice(root);
+    out
+}
+
+/// Build the 96-byte input to `04 KDF_MSG(K_v)`: `5B 04 || 0^30 || R(32) || ctx32(32)`.
 #[inline]
 pub(crate) fn kdf_msg_input(r: &[u8; SALT_LEN], ctx32: &[u8; CTX32_LEN]) -> [u8; 96] {
     let mut out = [0u8; 96];
@@ -180,15 +190,13 @@ pub(crate) fn kdf_msg_input(r: &[u8; SALT_LEN], ctx32: &[u8; CTX32_LEN]) -> [u8;
     out
 }
 
-/// Build the 60-byte input to `05 H_SUBSET(v)`: `58 05 || 0^2 || le64(J) || K_J(16) || mu(32)`.
+/// Build the 64-byte single-block input to `05 H_SUBSET(K_v)`: `5B 05 || 0^30 || mu(32)`.
 #[inline]
-pub(crate) fn h_subset_input(j: BottomAddr, k_j: &[u8; N], mu: &[u8; 32]) -> [u8; 60] {
-    let mut out = [0u8; 60];
+pub(crate) fn h_subset_input(mu: &[u8; 32]) -> [u8; 64] {
+    let mut out = [0u8; 64];
     out[0] = PID;
     out[1] = DomainTag::HSubset as u8;
-    out[4..12].copy_from_slice(&j.as_u64().to_le_bytes());
-    out[12..28].copy_from_slice(k_j);
-    out[28..60].copy_from_slice(mu);
+    out[32..64].copy_from_slice(mu);
     out
 }
 
@@ -197,10 +205,10 @@ pub(crate) fn h_subset_input(j: BottomAddr, k_j: &[u8; N], mu: &[u8; 32]) -> [u8
 pub(crate) struct BottomAddr(u64);
 
 impl BottomAddr {
-    /// Extract `J = le64decode(mu[0..8]) mod 2^42` (`BLINCS_SPEC.pdf` §3.1).
+    /// Extract `J = le64decode(X[0..8]) mod 2^42` (`BLINCS_SPEC.pdf` §3.1).
     #[inline]
-    pub(crate) fn from_mu(mu: &[u8; 32]) -> Self {
-        let word = u64::from_le_bytes(mu[..8].try_into().unwrap());
+    pub(crate) fn from_x(x: &[u8; 32]) -> Self {
+        let word = u64::from_le_bytes(x[..8].try_into().unwrap());
         Self::from_word(word)
     }
 
@@ -279,8 +287,8 @@ impl Layer {
 
 /// Secret signing key `S` (`32` bytes).
 ///
-/// Exposes only narrow secret-domain methods (`01 PRF_PAIR`, `02 PRF_KEY`, `03 KDF_SALT`) and
-/// never hands out `S` or a raw `TreeHasher`, structurally preventing secret/public key mixups.
+/// Exposes only narrow secret-domain methods (`01 PRF_PAIR`, `03 KDF_SALT`) and never hands out
+/// `S` or a raw `TreeHasher`, structurally preventing secret/public key mixups.
 #[derive(Clone, Copy)]
 pub(crate) struct SecretKey([u8; 32]);
 
@@ -295,7 +303,7 @@ impl SecretKey {
     }
 
     /// Derive all `2,048` FORS secret pairs (`4,096` 16-byte leaf secrets) for FORS tree `tree_r`
-    /// (`0..15`) at `j` via `01 PRF_PAIR` (`hash_counter_range` on calling thread).
+    /// (`0..12`) at `j` via `01 PRF_PAIR` (`hash_counter_range` on calling thread).
     pub(crate) fn derive_fors_tree_secret_pairs(&self, j: BottomAddr, tree_r: usize, dispatch: Dispatch, out: &mut [[u8; 32]]) {
         assert!(tree_r < FORS_K);
         assert_eq!(out.len(), FORS_T / 2);
@@ -325,12 +333,6 @@ impl SecretKey {
         tree_hasher(&self.0, dispatch).hash_many(&in16[..total], &mut out[..total]);
     }
 
-    /// Derive the 16-byte FORS subset key `K_J` at bottom address `j` via `02 PRF_KEY`.
-    pub(crate) fn derive_subset_key(&self, j: BottomAddr) -> [u8; N] {
-        let input = domain_header(DomainTag::PrfKey, 0, 0, j.as_u64(), 0);
-        first_n(&keyed(&self.0, &input))
-    }
-
     /// Derive the 32-byte per-imprint salt-hashing key `K_salt` via `03 KDF_SALT`.
     pub(crate) fn derive_salt_key(&self, vk: &[u8; SIGNET_ID_LEN], opt_rand: &[u8; 32], ctx32: &[u8; CTX32_LEN]) -> [u8; 32] {
         let input = kdf_salt_input(vk, opt_rand, ctx32);
@@ -347,6 +349,12 @@ impl PublicKey {
         let mut p = [0u8; 32];
         p[..N].copy_from_slice(pk_seed);
         Self(p)
+    }
+
+    /// Derive the 32-byte verifying-key binding key `K_v = 0B KDF_VK(P; root)`.
+    pub(crate) fn derive_vk_key(&self, root: &[u8; N]) -> [u8; 32] {
+        let input = kdf_vk_input(root);
+        keyed(&self.0, &input)
     }
 
     pub(crate) fn engine(&self, dispatch: Dispatch) -> HashEngine {

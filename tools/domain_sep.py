@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static and dynamic domain-separation & prefix-uniqueness check for Signet BLINCS-128-0x58 (BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14, PID = 0x58)."""
+"""Static and dynamic domain-separation & prefix-uniqueness check for Signet BLINCS-128-0x5B (BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14, PID = 0x5B)."""
 
 import os
 import re
@@ -8,15 +8,15 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_DIR = os.path.join(ROOT, "src")
 
-SECRET_TAGS = {"PrfPair", "PrfKey", "KdfSalt"}
-VERIFY_VK_TAGS = {"KdfMsg", "HSubset"}
-PUBLIC_P_TAGS = {"ForsLeaf", "ChainStep", "WotsOtkNode", "Node", "HCommitNode"}
-ALL_TAGS = SECRET_TAGS | VERIFY_VK_TAGS | PUBLIC_P_TAGS
-NON_SECRET_TAGS = VERIFY_VK_TAGS | PUBLIC_P_TAGS
+SECRET_TAGS = {"PrfPair", "KdfSalt"}
+VERIFY_KV_TAGS = {"KdfMsg", "HSubset"}
+PUBLIC_TREE_TAGS = {"ForsLeaf", "ChainStep", "WotsOtkNode", "Node", "HCommitNode"}
+PUBLIC_VK_TAGS = {"KdfVk"}
+PUBLIC_P_TAGS = PUBLIC_TREE_TAGS | PUBLIC_VK_TAGS
+ALL_TAGS = SECRET_TAGS | VERIFY_KV_TAGS | PUBLIC_P_TAGS
 
 TAG_TO_SPEC = {
     "PrfPair": "PRF_PAIR",
-    "PrfKey": "PRF_KEY",
     "KdfSalt": "KDF_SALT",
     "KdfMsg": "KDF_MSG",
     "HSubset": "H_SUBSET",
@@ -25,6 +25,7 @@ TAG_TO_SPEC = {
     "WotsOtkNode": "WOTS_OTK_NODE",
     "Node": "NODE",
     "HCommitNode": "H_COMMIT_NODE",
+    "KdfVk": "KDF_VK",
 }
 
 
@@ -74,7 +75,7 @@ def parse_spec_domains(spec_text):
     m = re.search(r"## (?:\d+\.\s+)?Keyed BLAKE3 Domains(.*?)(?=\n## |\Z)", spec_text, re.S)
     if not m:
         return None, ["Keyed BLAKE3 Domains table not found in SPEC.md"]
-    rows = re.findall(r"^\|\s*`(S|v|P)`\s*\|\s*`0x([0-9A-Fa-f]{2})\s+([A-Z0-9_]+)`\s*\|", m.group(1), re.M)
+    rows = re.findall(r"^\|\s*`(S|K_v|P)`\s*\|\s*`0x([0-9A-Fa-f]{2})\s+([A-Z0-9_]+)`\s*\|", m.group(1), re.M)
     out = {}
     errs = []
     for role, tag_hex, name in rows:
@@ -88,8 +89,8 @@ def parse_spec_domains(spec_text):
 def tag_role(name):
     if name in SECRET_TAGS:
         return "S"
-    if name in VERIFY_VK_TAGS:
-        return "v"
+    if name in VERIFY_KV_TAGS:
+        return "K_v"
     return "P"
 
 
@@ -126,8 +127,8 @@ def check_static(params_src, spec_text, shipped_sources, verify_src=None):
     rust_domain_map = {}
     for name, raw_tag in kinds:
         tag = int(raw_tag, 0)
-        if not (1 <= tag <= 10):
-            errors.append(f"DomainTag::{name} tag 0x{tag:02x} outside 0x01..=0x0A")
+        if tag == 0x02 or not (1 <= tag <= 11):
+            errors.append(f"DomainTag::{name} tag 0x{tag:02x} outside 0x01, 0x03..=0x0B")
         if tag in rust_domain_map:
             errors.append(f"duplicate DomainTag tag 0x{tag:02x} for {name} and {rust_domain_map[tag]}")
         rust_domain_map[tag] = (TAG_TO_SPEC.get(name, name), tag_role(name))
@@ -156,7 +157,7 @@ def check_static(params_src, spec_text, shipped_sources, verify_src=None):
                 errors.append(f"signet-verify DomainTag {v_domains} != expected {want_v_domains}")
 
     # 3. Structural key-role boundary: SecretKey never exports a raw TreeHasher or key, and secret domain tags
-    # (PrfPair, PrfKey, KdfSalt) may appear ONLY inside src/params.rs, while public P tags appear only in
+    # (PrfPair, KdfSalt) may appear ONLY inside src/params.rs, while public tree/chain P tags appear only in
     # algorithm modules outside src/params.rs.
     sec_impl = re.search(r"impl\s+SecretKey\s*\{(.*?)\n\}", params_src, re.S)
     if not sec_impl or re.search(r"\bfn\s+hasher\b|->\s*TreeHasher\b", sec_impl.group(1)):
@@ -168,8 +169,8 @@ def check_static(params_src, spec_text, shipped_sources, verify_src=None):
             used_tags.add(tag)
             if tag in SECRET_TAGS and rel != "src/params.rs":
                 errors.append(f"{rel}: secret tag DomainTag::{tag} used outside SecretKey in src/params.rs")
-            elif tag in PUBLIC_P_TAGS and rel == "src/params.rs":
-                errors.append(f"{rel}: public tag DomainTag::{tag} used inside src/params.rs")
+            elif tag in PUBLIC_TREE_TAGS and rel == "src/params.rs":
+                errors.append(f"{rel}: public tree tag DomainTag::{tag} used inside src/params.rs")
             elif tag not in ALL_TAGS:
                 errors.append(f"{rel}: unknown DomainTag::{tag}")
 
@@ -225,9 +226,10 @@ def check_dynamic_reference():
     s_key = orig_derive(blincs.CTX_SECRET_SEED, seed)
     pk_seed = orig_derive(blincs.CTX_PUBLIC_SEED, seed)[:16]
     p_key = pk_seed + (b"\x00" * 16)
-    id_bytes = bytes.fromhex("20a2b4bec47cac007e7e394ea590af988f8fcd8a9acb9fb0a62536098fa6253d")
+    id_bytes = bytes.fromhex("d08c77634bbdd863058fb08aba5fd287544a2ce7eee153c98085d26ff1403773")
+    k_v = orig_keyed(p_key, blincs.kdf_vk_input(id_bytes[16:]))
     imp_bytes = open(os.path.join(ROOT, "test_vectors", "reference-imprint-1.bin"), "rb").read()
-    ref_ctx = b"BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14 reference vector v1"
+    ref_ctx = b"BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14 reference vector v1"
 
     bucket = [ver_s_inputs, ver_v_inputs, ver_p_inputs]
 
@@ -238,7 +240,7 @@ def check_dynamic_reference():
     def traced_keyed(key, data):
         if key == s_key:
             bucket[0].append(data[:16])
-        elif key == id_bytes:
+        elif key == k_v:
             bucket[1].append(data[:16])
         elif key == p_key:
             bucket[2].append(data[:16])
@@ -296,7 +298,7 @@ def main():
     n_ver, n_fors, n_wots, n_ctx = check_dynamic_reference()
     print(
         f"domain_sep.py PASSED (self-test 5/5 caught; 8 CTX + {len(ALL_TAGS)} DomainTag SPEC-table exact match, SecretKey boundary & signet-verify parity; "
-        f"dynamic trace: {n_ver} unique verify P / 2 v / 0 S, {n_fors} FORS + {n_wots} WOTS/HT disjoint prefixes, {n_ctx} contexts)."
+        f"dynamic trace: {n_ver} unique verify P / 2 K_v / 0 S, {n_fors} FORS + {n_wots} WOTS/HT disjoint prefixes, {n_ctx} contexts)."
     )
     return 0
 

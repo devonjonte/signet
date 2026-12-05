@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Exact-commit landing gate for Signet BLINCS-128-0x58 (BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14, PID = 0x58).
+"""Exact-commit landing gate for Signet BLINCS-128-0x5B (BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14, PID = 0x5B).
 
 Runs every check required before pushing a commit:
   - clean working tree (unless --skip-clean-check)
   - Python BLAKE3 official 35-vector check
-  - BLINCS-128-0x58 Section 6 KAT vectors (Python)
+  - BLINCS-128-0x5B Section 6 KAT vectors (Python)
   - exact parameter, HC16 slice, wire-layout & compression-count self-check (tools/optimize.py)
   - shipped-code safety counts (0 unsafe, 0 debug_assert!, 0 truncation allows, 0 Drop)
   - static & dynamic domain separation + SPEC.md table check (tools/domain_sep.py)
@@ -16,7 +16,7 @@ Runs every check required before pushing a commit:
   - cargo nextest run --locked + cargo test --doc --locked
   - cargo package --locked (verifies unpacked .crate archive compiles cleanly)
   - freestanding wasm32-unknown-unknown build + Node 24 execution (signet-verify)
-  - 23 planted-fault controls in a disposable copy (tools/controls.py)
+  - 27 planted-fault controls in a disposable copy (tools/controls.py)
   - 7 Causal Testing self-tests (tools/test_causal_check.py)
 """
 
@@ -34,16 +34,16 @@ import blake3  # noqa: E402
 import blincs  # noqa: E402
 
 REF_IMP = os.path.join(ROOT, "test_vectors", "reference-imprint-1.bin")
-REF_CTX = b"BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14 reference vector v1"
-REF_SHA256 = "91f4b7dd7d5f8611e14f5b4d63a150965027756aa886ac36e9a3d541a9d1dab2"
-REF_BLAKE3 = "84d4ecd43cb15c4471a03435d4f8e3627ec45f277e8272f8d8d63779c3fdb77f"
+REF_CTX = b"BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14 reference vector v1"
+REF_SHA256 = "e397e4bccfff2fd8abe19ec92d08328215e57c26deb39898c7bec5c8f760009e"
+REF_BLAKE3 = "387f769b4cc023ed2466ed37bdaaf0972872a874eaa774c1d00ee64fa5ab4c9b"
 EDGE_VEC = os.path.join(ROOT, "test_vectors", "edge-vectors.json")
-EDGE_SHA256 = "8c66867c06360639e16a230bc4c88990d0496211d349cd80c359c4e4a65a76e6"
-EDGE_BLAKE3 = "308e553a7598c1b6e37bf027b5a5785bc9f931388905774a20b7613aecd56e5e"
-SPEC_KAT = os.path.join(ROOT, "test_vectors", "blincs_0x58_kat.json")
-SPEC_KAT_SHA256 = "74bbe247f8b4923deb8a1785d6e9463d386891cacfad9ee82439e0ad98b3788b"
-SPEC_KAT_BLAKE3 = "eda4057a2e17541c0b2bd0e33e363040a3cfea5e79345e9b509bdeef4b217b6f"
-REF_SIGNET_ID = "20a2b4bec47cac007e7e394ea590af988f8fcd8a9acb9fb0a62536098fa6253d"
+EDGE_SHA256 = "3c86d4c80e237b51f7d7484aae3724233dbea754ef141967efc45745092110fe"
+EDGE_BLAKE3 = "8b5fa624a3de0b5064bd6ca176d07f9289ab55fc1ebf7a1e2baf998dc5f173f8"
+SPEC_KAT = os.path.join(ROOT, "test_vectors", "blincs_0x5b_kat.json")
+SPEC_KAT_SHA256 = "b5df8ab078f9122b88f1d02acf997b6ee844b4ca9357b953ccf2c1893a6bebfe"
+SPEC_KAT_BLAKE3 = "beb94fdb680da5a65e2c435a7de63ef11ff29105fc47ae23e2289df68a3107ac"
+REF_SIGNET_ID = "d08c77634bbdd863058fb08aba5fd287544a2ce7eee153c98085d26ff1403773"
 
 EDGE_MSGS = {
     "empty": b"",
@@ -72,7 +72,7 @@ def run(label, cmd, extra_env=None):
 def check_vectors_and_references():
     print("==> Checking reference-imprint-1.bin digests (SHA-256 + BLAKE3)")
     raw = open(REF_IMP, "rb").read()
-    if len(raw) != 6720:
+    if len(raw) != 6080:
         fail(f"unexpected length {len(raw)}")
     got_sha256 = hashlib.sha256(raw).hexdigest()
     got_blake3 = blake3.hash(raw).hex()
@@ -94,7 +94,7 @@ def check_vectors_and_references():
     if blake3.hash(edge_raw).hex() != EDGE_BLAKE3:
         fail("edge-vectors.json BLAKE3 mismatch")
     edge_doc = json.loads(edge_raw.decode("utf-8"))
-    if edge_doc["suite"] != "BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14" or edge_doc["pid"] != 0x58 or edge_doc["signet_id_hex"] != REF_SIGNET_ID:
+    if edge_doc["suite"] != "BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14" or edge_doc["pid"] != 0x5B or edge_doc["signet_id_hex"] != REF_SIGNET_ID:
         fail("edge-vectors.json header mismatch")
     for entry in edge_doc["vectors"]:
         imp = bytes.fromhex(entry["imprint_hex"])
@@ -107,12 +107,12 @@ def check_vectors_and_references():
         if not ok:
             fail(f"Python reference rejected edge vector {entry['name']}")
 
-    print("==> Checking blincs_0x58_kat.json digests (SHA-256 + BLAKE3) and Python verification")
+    print("==> Checking blincs_0x5b_kat.json digests (SHA-256 + BLAKE3) and Python verification")
     kat_raw = open(SPEC_KAT, "rb").read()
     if hashlib.sha256(kat_raw).hexdigest() != SPEC_KAT_SHA256:
-        fail("blincs_0x58_kat.json SHA-256 mismatch")
+        fail("blincs_0x5b_kat.json SHA-256 mismatch")
     if blake3.hash(kat_raw).hex() != SPEC_KAT_BLAKE3:
-        fail("blincs_0x58_kat.json BLAKE3 mismatch")
+        fail("blincs_0x5b_kat.json BLAKE3 mismatch")
     kat_doc = json.loads(kat_raw.decode("utf-8"))
     kat_sid = blincs.SignetId(bytes.fromhex(kat_doc["keypair"]["v"]))
     for vname, vec in kat_doc["end_to_end"].items():
@@ -120,13 +120,39 @@ def check_vectors_and_references():
         ctx32 = bytes.fromhex(vec["ctx32"])
         msg = bytes.fromhex(vec["message_hex"])
         if blake3.hash(sig).hex() != vec["sig_blake3"] or hashlib.sha256(sig).hexdigest() != vec["sig_sha256"]:
-            fail(f"blincs_0x58_kat.json digest mismatch on {vname}")
+            fail(f"blincs_0x5b_kat.json digest mismatch on {vname}")
         if not kat_sid.verify_ctx32(ctx32, msg, sig):
             fail(f"Python reference rejected spec KAT {vname}")
-        bad = bytearray(sig)
-        bad[6719] ^= 1
-        if kat_sid.verify_ctx32(ctx32, msg, bytes(bad)):
-            fail(f"Python reference accepted tampered spec KAT {vname}")
+        # All 17 required §6.2 negative checks per vector = 51 total in Python:
+        if kat_sid.verify_ctx32(ctx32, msg, sig[:-1]) or kat_sid.verify_ctx32(ctx32, msg, sig + b"\x00"):
+            fail(f"Python reference accepted wrong-length sig on {vname}")
+        for bad_len_v in (bytes.fromhex(kat_doc["keypair"]["v"])[:-1], bytes.fromhex(kat_doc["keypair"]["v"]) + b"\x00"):
+            try:
+                blincs.SignetId(bad_len_v)
+                fail(f"Python reference accepted wrong-length v on {vname}")
+            except ValueError:
+                pass
+        for bad_len_c in (ctx32[:-1], ctx32 + b"\x00"):
+            try:
+                kat_sid.verify_ctx32(bad_len_c, msg, sig)
+                fail(f"Python reference accepted wrong-length ctx32 on {vname}")
+            except ValueError:
+                pass
+        for off in (0, 32, 48, 2528, 5280, 6065, 6079):
+            bad = bytearray(sig)
+            bad[off] ^= 1
+            if kat_sid.verify_ctx32(ctx32, msg, bytes(bad)):
+                fail(f"Python reference accepted tampered byte {off} on {vname}")
+        bad_c = bytearray(ctx32); bad_c[0] ^= 1
+        if kat_sid.verify_ctx32(bytes(bad_c), msg, sig):
+            fail(f"Python reference accepted tampered ctx32 on {vname}")
+        for v_off in (0, 31):
+            bad_v = bytearray(bytes.fromhex(kat_doc["keypair"]["v"])); bad_v[v_off] ^= 1
+            if blincs.SignetId(bytes(bad_v)).verify_ctx32(ctx32, msg, sig):
+                fail(f"Python reference accepted tampered v[{v_off}] on {vname}")
+        bad_m = b"\x00" if len(msg) == 0 else bytes([msg[0] ^ 1]) + msg[1:]
+        if kat_sid.verify_ctx32(ctx32, bad_m, sig):
+            fail(f"Python reference accepted tampered message on {vname}")
 
     run(
         "Python -O reference validation",
@@ -144,7 +170,7 @@ def check_vectors_and_references():
                 f"ba = bytearray(bytes.fromhex('{REF_SIGNET_ID}'))\n"
                 "sid = blincs.SignetId(ba)\n"
                 "ba[0] ^= 0xff\n"
-                "if sid.bytes[0] != 0x20: raise SystemExit(1)\n"
+                "if sid.bytes[0] != 0xd0: raise SystemExit(1)\n"
             ),
         ],
     )
@@ -192,8 +218,30 @@ for (const [kname, kv] of Object.entries(specKat.end_to_end)) {{
   const kCtx = hex(kv.ctx32);
   const kMsg = hex(kv.message_hex);
   if (!verifyCtx32(katVk, kCtx, kMsg, kSig)) throw new Error("rejected spec KAT " + kname);
-  const kBad = Uint8Array.from(kSig); kBad[6719] ^= 1;
-  if (verifyCtx32(katVk, kCtx, kMsg, kBad)) throw new Error("accepted tampered spec KAT " + kname);
+  // All 17 required §6.2 negative checks per vector = 51 total in TypeScript:
+  if (verifyCtx32(katVk, kCtx, kMsg, kSig.slice(0, -1))) throw new Error("accepted truncated sig " + kname);
+  const kExtSig = new Uint8Array(kSig.length + 1); kExtSig.set(kSig);
+  if (verifyCtx32(katVk, kCtx, kMsg, kExtSig)) throw new Error("accepted extended sig " + kname);
+  if (verifyCtx32(katVk.slice(0, -1), kCtx, kMsg, kSig)) throw new Error("accepted 31B vk " + kname);
+  const kExtVk = new Uint8Array(katVk.length + 1); kExtVk.set(katVk);
+  if (verifyCtx32(kExtVk, kCtx, kMsg, kSig)) throw new Error("accepted 33B vk " + kname);
+  for (const badC of [kCtx.slice(0, -1), new Uint8Array(33)]) {{
+    let threw = false;
+    try {{ verifyCtx32(katVk, badC, kMsg, kSig); }} catch {{ threw = true; }}
+    if (!threw) throw new Error("accepted wrong-len ctx32 " + kname);
+  }}
+  for (const off of [0, 32, 48, 2528, 5280, 6065, 6079]) {{
+    const kBad = Uint8Array.from(kSig); kBad[off] ^= 1;
+    if (verifyCtx32(katVk, kCtx, kMsg, kBad)) throw new Error(`accepted tampered byte ${{off}} on ${{kname}}`);
+  }}
+  const badCtx = Uint8Array.from(kCtx); badCtx[0] ^= 1;
+  if (verifyCtx32(katVk, badCtx, kMsg, kSig)) throw new Error("accepted tampered ctx32 " + kname);
+  for (const vOff of [0, 31]) {{
+    const badVk = Uint8Array.from(katVk); badVk[vOff] ^= 1;
+    if (verifyCtx32(badVk, kCtx, kMsg, kSig)) throw new Error(`accepted tampered vk[${{vOff}}] on ${{kname}}`);
+  }}
+  const badMsg = kMsg.length === 0 ? new Uint8Array([0]) : (() => {{ const b = Uint8Array.from(kMsg); b[0] ^= 1; return b; }})();
+  if (verifyCtx32(katVk, kCtx, badMsg, kSig)) throw new Error("accepted tampered msg " + kname);
 }}
 const [ns, rk, kk] = expandPool(mixPool(hex("01".repeat(32)), hex("02".repeat(32)), 4242, enc.encode("clock-reading")));
 const got = [ns, rk, kk, draw(rk, 0n)].map(toHex);
@@ -240,7 +288,7 @@ def main():
         skipped.append("clean-working-tree")
 
     run("BLAKE3 official test vectors (Python)", [sys.executable, "reference/blake3.py"])
-    run("BLINCS-128-0x58 Section 6 KAT vectors (Python)", [sys.executable, "reference/blincs.py", "kat"])
+    run("BLINCS-128-0x5B Section 6 KAT vectors (Python)", [sys.executable, "reference/blincs.py", "kat"])
     run("Exact parameters & compression counts check", [sys.executable, "tools/optimize.py", "--check"])
     run("Shipped-code safety counts", [sys.executable, "tools/counts.py"])
     run("Static + dynamic domain separation", [sys.executable, "tools/domain_sep.py"])

@@ -1,5 +1,5 @@
 //! Standalone `#![no_std]`, zero-allocation, zero-ROM-table verifier for
-//! **`BLINCS-128-0x58`** (`BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14`, `PID = 0x58`) signatures (`6,720` bytes).
+//! **`BLINCS-128-0x5B`** (`BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14`, `PID = 0x5B`) signatures (`6,080` bytes).
 //!
 //! **Pre-1.0 experimental software (unsupported):** wire formats, context strings, and APIs may
 //! change before 1.0, and no independent human cryptographic audit has been performed.
@@ -27,16 +27,16 @@ use core::array::TryFromSliceError;
 use core::error::Error;
 use core::fmt;
 
-/// Permanent suite identifier (`BLINCS_SPEC.pdf`, `PID = 0x58`, `2^40` budget).
-pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14";
-/// Single-byte protocol identifier (`PID = 0x58`).
-pub const PID: u8 = 0x58;
+/// Permanent suite identifier (`BLINCS_SPEC.pdf`, `PID = 0x5B`, `2^40` budget).
+pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14";
+/// Single-byte protocol identifier (`PID = 0x5B`).
+pub const PID: u8 = 0x5B;
 /// Byte length of a [`SignetId`] wire encoding (`32` bytes: `pk_seed || root`).
 pub const SIGNET_ID_LEN: usize = 32;
 /// Byte length of the normative fixed-width application context (`ctx32`: `32` bytes).
 pub const CTX32_LEN: usize = 32;
-/// Byte length of a `BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14` (`PID = 0x58`) signature (`6,720` bytes).
-pub const IMPRINT_LEN: usize = 6_720;
+/// Byte length of a `BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14` (`PID = 0x5B`) signature (`6,080` bytes).
+pub const IMPRINT_LEN: usize = 6_080;
 /// Maximum byte length of a variable-length [`Context`] label (`255` bytes).
 pub const MAX_CONTEXT_LEN: usize = 255;
 
@@ -55,7 +55,7 @@ const WOTS_LEN: usize = 36;
 const WOTS_SIGMA: usize = 169;
 const HC16_S_LEN: usize = WOTS_SIGMA + 1;
 
-const FORS_K: usize = 15;
+const FORS_K: usize = 12;
 const FORS_A: usize = 12;
 const FORS_T: usize = 1 << FORS_A;
 const FORS_LAYER_BYTE: u8 = 0xFF;
@@ -64,16 +64,15 @@ const FORS_RECORD_LEN: usize = N + FORS_A * N;
 const FORS_SECTION_LEN: usize = FORS_K * FORS_RECORD_LEN;
 const HT_LOW_LAYER_LEN: usize = (WOTS_LEN + HT_LOW_HEIGHT) * N;
 const HT_TOP_LAYER_LEN: usize = (WOTS_LEN + HT_TOP_HEIGHT) * N;
-const WIRE_KJ_OFF: usize = SALT_LEN;
-const WIRE_FORS_OFF: usize = WIRE_KJ_OFF + N;
+const WIRE_FORS_OFF: usize = SALT_LEN;
 const WIRE_HT_OFF: usize = WIRE_FORS_OFF + FORS_SECTION_LEN;
 const WIRE_HT_TOP_OFF: usize = WIRE_HT_OFF + HT_LOW_LAYERS * HT_LOW_LAYER_LEN;
 
 const _: () = {
     assert!(N == 16 && SIGNET_ID_LEN == 32 && WOTS_W == 16 && WOTS_LEN == 36 && WOTS_STEPS == 15 && WOTS_SIGMA == 169);
-    assert!(HYPER_BITS == 42 && FORS_T == 4_096 && FORS_RECORD_LEN == 208 && FORS_SECTION_LEN == 3_120);
+    assert!(HYPER_BITS == 42 && FORS_K == 12 && FORS_T == 4_096 && FORS_RECORD_LEN == 208 && FORS_SECTION_LEN == 2_496);
     assert!(HT_LOW_LAYER_LEN == 688 && HT_TOP_LAYER_LEN == 800);
-    assert!(WIRE_KJ_OFF == 32 && WIRE_FORS_OFF == 48 && WIRE_HT_OFF == 3_168 && WIRE_HT_TOP_OFF == 5_920);
+    assert!(WIRE_FORS_OFF == 32 && WIRE_HT_OFF == 2_528 && WIRE_HT_TOP_OFF == 5_280);
     assert!(WIRE_HT_TOP_OFF + HT_TOP_LAYER_LEN == IMPRINT_LEN);
 };
 
@@ -90,6 +89,7 @@ enum DomainTag {
     WotsOtkNode = 0x08,
     Node = 0x09,
     HCommitNode = 0x0A,
+    KdfVk = 0x0B,
 }
 
 #[cfg(all(
@@ -406,15 +406,14 @@ fn encode_wots_peel(y: &[u8; N]) -> [u8; WOTS_LEN] {
 #[inline]
 fn extract_fors_indices(x: &[u8; 32]) -> [u16; FORS_K] {
     let mut out = [0u16; FORS_K];
-    for pair in 0..7 {
-        let base = pair * 3;
+    for pair in 0..(FORS_K / 2) {
+        let base = 8 + pair * 3;
         let b0 = u16::from(x[base]);
         let b1 = u16::from(x[base + 1]);
         let b2 = u16::from(x[base + 2]);
         out[2 * pair] = b0 | ((b1 & 0x0F) << 8);
         out[2 * pair + 1] = (b1 >> 4) | (b2 << 4);
     }
-    out[14] = u16::from(x[21]) | ((u16::from(x[22]) & 0x0F) << 8);
     out
 }
 
@@ -520,27 +519,23 @@ impl fmt::Display for StreamVerifyError {
 
 impl Error for StreamVerifyError {}
 
-/// Zero-copy borrowed reference to a 6,720-byte `BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14` signature.
+/// Zero-copy borrowed reference to a 6,080-byte `BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14` signature.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ImprintRef<'a>(&'a [u8; IMPRINT_LEN]);
 
 impl<'a> ImprintRef<'a> {
-    /// Borrow a fixed-length 6,720-byte imprint array.
+    /// Borrow a fixed-length 6,080-byte imprint array.
     pub const fn from_bytes(bytes: &'a [u8; IMPRINT_LEN]) -> Self {
         Self(bytes)
     }
 
-    /// Borrow the underlying 6,720-byte imprint array.
+    /// Borrow the underlying 6,080-byte imprint array.
     pub const fn as_bytes(&self) -> &'a [u8; IMPRINT_LEN] {
         self.0
     }
 
     fn salt(&self) -> &'a [u8; SALT_LEN] {
         self.0[..SALT_LEN].try_into().unwrap()
-    }
-
-    fn subset_key(&self) -> &'a [u8; N] {
-        self.0[WIRE_KJ_OFF..WIRE_KJ_OFF + N].try_into().unwrap()
     }
 
     fn fors(&self) -> &'a [u8; FORS_SECTION_LEN] {
@@ -568,7 +563,7 @@ impl fmt::Debug for ImprintRef<'_> {
     }
 }
 
-/// A publisher's self-certifying 32-byte `BLINCS-BLAKE3-q40-7-7-7-7-14` identifier and verifying key (`pk_seed || root`).
+/// A publisher's self-certifying 32-byte `BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14` identifier and verifying key (`pk_seed || root`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SignetId([u8; SIGNET_ID_LEN]);
 
@@ -595,59 +590,67 @@ impl SignetId {
         out
     }
 
-    fn derive_k1(&self, r: &[u8; SALT_LEN], ctx: Context<'_>) -> [u8; 32] {
+    fn derive_kv(&self, p: &[u8; 32]) -> [u8; 32] {
+        let mut buf = [0u8; 32];
+        buf[0] = PID;
+        buf[1] = DomainTag::KdfVk as u8;
+        buf[16..32].copy_from_slice(&self.0[N..]);
+        keyed(p, &buf)
+    }
+
+    fn derive_k1(k_v: &[u8; 32], r: &[u8; SALT_LEN], ctx: Context<'_>) -> [u8; 32] {
         let ctx32 = ctx.to_ctx32();
         let mut buf = [0u8; 96];
         buf[0] = PID;
         buf[1] = DomainTag::KdfMsg as u8;
         buf[32..64].copy_from_slice(r);
         buf[64..96].copy_from_slice(&ctx32);
-        keyed(&self.0, &buf)
+        keyed(k_v, &buf)
     }
 
-    /// Verify a 6,720-byte imprint against `ctx` and an in-memory `message` slice (zero allocation).
+    /// Verify a 6,080-byte imprint against `ctx` and an in-memory `message` slice (zero allocation).
     #[must_use = "imprint verification result must be checked"]
     pub fn verify(&self, ctx: Context<'_>, message: &[u8], imprint: ImprintRef<'_>) -> Result<(), InvalidImprint> {
         backend::ensure_init();
-        let mu = self.hash_message_once(imprint.salt(), ctx, message);
-        self.verify_with_mu(&mu, imprint)
+        let p = self.public_key();
+        let k_v = self.derive_kv(&p);
+        let mu = Self::hash_message_once(&k_v, imprint.salt(), ctx, message);
+        self.verify_with_mu(&p, &k_v, &mu, imprint)
     }
 
     #[inline(never)]
-    fn hash_message_once(&self, salt: &[u8; SALT_LEN], ctx: Context<'_>, message: &[u8]) -> [u8; 32] {
-        let k_1 = self.derive_k1(salt, ctx);
+    fn hash_message_once(k_v: &[u8; 32], salt: &[u8; SALT_LEN], ctx: Context<'_>, message: &[u8]) -> [u8; 32] {
+        let k_1 = Self::derive_k1(k_v, salt, ctx);
         keyed(&k_1, message)
     }
 
     /// Begin incremental, single-pass streaming verification of `imprint` under `ctx` (zero allocation).
     pub fn verifier<'a>(&self, ctx: Context<'_>, imprint: ImprintRef<'a>) -> Verifier<'a> {
         backend::ensure_init();
-        let k_1 = self.derive_k1(imprint.salt(), ctx);
-        Verifier { id: *self, imprint, hasher: backend::new_keyed_stream(&k_1), total_bytes: 0, overflowed: false }
+        let p = self.public_key();
+        let k_v = self.derive_kv(&p);
+        let k_1 = Self::derive_k1(&k_v, imprint.salt(), ctx);
+        Verifier { id: *self, p, k_v, imprint, hasher: backend::new_keyed_stream(&k_1), total_bytes: 0, overflowed: false }
     }
 
     #[inline(never)]
-    fn verify_with_mu(&self, mu: &[u8; 32], imprint: ImprintRef<'_>) -> Result<(), InvalidImprint> {
-        let p = self.public_key();
+    fn verify_with_mu(&self, p: &[u8; 32], k_v: &[u8; 32], mu: &[u8; 32], imprint: ImprintRef<'_>) -> Result<(), InvalidImprint> {
         let root = self.root();
-        let j = u64::from_le_bytes(mu[..8].try_into().unwrap()) & HYPER_MASK;
-        let k_j = imprint.subset_key();
 
-        let mut subset_in = [0u8; 60];
+        let mut subset_in = [0u8; 64];
         subset_in[0] = PID;
         subset_in[1] = DomainTag::HSubset as u8;
-        subset_in[4..12].copy_from_slice(&j.to_le_bytes());
-        subset_in[12..28].copy_from_slice(k_j);
-        subset_in[28..60].copy_from_slice(mu);
-        let x = keyed(&self.0, &subset_in);
+        subset_in[32..64].copy_from_slice(mu);
+        let x = keyed(k_v, &subset_in);
+        let j = u64::from_le_bytes(x[..8].try_into().unwrap()) & HYPER_MASK;
 
-        let mut node = fors_verify(&p, j, k_j, &x, imprint.fors());
+        let mut node = fors_verify(p, j, &x, imprint.fors());
         for layer in 0..HT_LAYERS {
             let h_l = if layer == HT_LAYERS - 1 { HT_TOP_HEIGHT } else { HT_LOW_HEIGHT };
             let shift = layer * HT_LOW_HEIGHT;
             let global_idx = j >> shift;
             let digits = encode_wots_peel(&node);
-            node = verify_layer(&p, u8::try_from(layer).unwrap(), h_l, global_idx, &digits, imprint.layer(layer));
+            node = verify_layer(p, u8::try_from(layer).unwrap(), h_l, global_idx, &digits, imprint.layer(layer));
         }
 
         if constant_time_eq::constant_time_eq_16(&node, &root) { Ok(()) } else { Err(InvalidImprint) }
@@ -676,6 +679,8 @@ impl fmt::Debug for SignetId {
 #[must_use = "imprint verification is not complete until finalize() succeeds"]
 pub struct Verifier<'a> {
     id: SignetId,
+    p: [u8; 32],
+    k_v: [u8; 32],
     imprint: ImprintRef<'a>,
     hasher: backend::StreamHasher,
     total_bytes: u64,
@@ -717,15 +722,14 @@ impl Verifier<'_> {
             return Err(StreamVerifyError::MessageTooLong);
         }
         let mu = *self.hasher.finalize().as_bytes();
-        self.id.verify_with_mu(&mu, self.imprint).map_err(|_| StreamVerifyError::InvalidImprint)
+        self.id.verify_with_mu(&self.p, &self.k_v, &mu, self.imprint).map_err(|_| StreamVerifyError::InvalidImprint)
     }
 }
 
 #[inline(never)]
-fn fors_verify(p: &[u8; 32], j: u64, k_j: &[u8; N], x: &[u8; 32], fors_sig: &[u8; FORS_SECTION_LEN]) -> [u8; N] {
+fn fors_verify(p: &[u8; 32], j: u64, x: &[u8; 32], fors_sig: &[u8; FORS_SECTION_LEN]) -> [u8; N] {
     let indices = extract_fors_indices(x);
-    let mut commit = [[0u8; N]; 1 + FORS_K];
-    commit[0] = *k_j;
+    let mut commit = [[0u8; N]; FORS_K];
 
     let mut b32 = [0u8; 32];
     let mut b48 = [0u8; 48];
@@ -750,16 +754,24 @@ fn fors_verify(p: &[u8; 32], j: u64, k_j: &[u8; N], x: &[u8; 32], fors_sig: &[u8
             }
             cur = keyed_n(p, &b48);
         }
-        commit[1 + r] = cur;
+        commit[r] = cur;
     }
 
-    let mut next = [[0u8; N]; FORS_K.div_ceil(2)];
-    let mut width = 1 + FORS_K;
-    for h in 0..4u8 {
+    // Fold 12 -> 6 -> 3 -> 2 -> 1 (odd promotion at h = 2) via 11 calls to `0A H_COMMIT_NODE`.
+    let mut next = [[0u8; N]; FORS_K / 2];
+    let mut width = FORS_K;
+    let mut h = 0u8;
+    while width > 1 {
         let parents = width / 2;
         backend::hash_pairs_16(p, DomainTag::HCommitNode, 0, h, j, &commit[..parents * 2], &mut next[..parents]);
         commit[..parents].copy_from_slice(&next[..parents]);
-        width = parents;
+        if (width & 1) == 1 {
+            commit[parents] = commit[width - 1];
+            width = parents + 1;
+        } else {
+            width = parents;
+        }
+        h += 1;
     }
     commit[0]
 }

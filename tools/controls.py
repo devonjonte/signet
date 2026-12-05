@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Planted-fault positive controls for Signet BLINCS-128-0x58 (BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14, PID = 0x58).
+"""Planted-fault positive controls for Signet BLINCS-128-0x5B (BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14, PID = 0x5B).
 
 Runs all mutations inside a disposable temporary copy (sharing target/ for speed),
 so the main repository checkout is never modified even if interrupted.
@@ -29,10 +29,10 @@ CONTROLS = [
         "coding_winternitz_and_fors_indices_are_exact",
     ),
     (
-        "FORS 12-bit index 14 extraction in extract_fors_indices()",
+        "FORS 12-bit index extraction starts at X[8..26] (not X[0..18]) in extract_fors_indices()",
         "src/coding.rs",
-        "    out[14] = u16::from(x[21]) | ((u16::from(x[22]) & 0x0F) << 8);",
-        "    out[14] = 0;",
+        "        let base = 8 + pair * 3;",
+        "        let base = pair * 3;",
         "coding_winternitz_and_fors_indices_are_exact",
     ),
     (
@@ -71,10 +71,10 @@ CONTROLS = [
         "context_validation_ctx32_and_error_contracts",
     ),
     (
-        "H_COMMIT_NODE binds K_J as leaf 0 in h_commit()",
+        "H_COMMIT_NODE promotes odd 3rd node at h = 2 in h_commit()",
         "src/few_time.rs",
-        "    buf_a[0] = *k_j;",
-        "    let _ = k_j;",
+        "    buf_b[1] = buf_a[2];",
+        "    buf_b[1] = [0u8; N];",
         "every_signature_region_is_checked",
     ),
     (
@@ -181,6 +181,27 @@ CONTROLS = [
         "        blake3_servil_core::initialize();",
         "        // stripped",
         "verify_alone_initializes_blake3_in_fresh_process",
+    ),
+    (
+        "0B KDF_VK binds public root into K_v (kdf_vk_input)",
+        "src/params.rs",
+        "    out[16..32].copy_from_slice(root);",
+        "    let _ = root;",
+        "spec_section_6_1_and_6_3_domain_and_winternitz_kats",
+    ),
+    (
+        "05 H_SUBSET keys under derived K_v (not raw SignetId v) in verify_mu()",
+        "src/lib.rs",
+        "        let x = compute_subset_digest(&self.k_v, mu);",
+        "        let x = compute_subset_digest(&self.bytes, mu);",
+        "spec_pid5b_kats_full_conformance",
+    ),
+    (
+        "BottomAddr J is parsed from X = H_SUBSET(K_v; mu) (not mu) in verify_mu()",
+        "src/lib.rs",
+        "        let x = compute_subset_digest(&self.k_v, mu);\n        let j = BottomAddr::from_x(&x);",
+        "        let x = compute_subset_digest(&self.k_v, mu);\n        let j = BottomAddr::from_x(mu);",
+        "spec_pid5b_kats_full_conformance",
     ),
 ]
 

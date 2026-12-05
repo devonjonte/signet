@@ -1,6 +1,6 @@
 // EDUCATIONAL / SPECIFICATION-CONFORMANCE REFERENCE ONLY — FOR READING, NOT PRODUCTION EXECUTION.
 //
-// BLINCS-128-0x58 (BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14, PID = 0x58) verifier.
+// BLINCS-128-0x5B (BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14, PID = 0x5B) verifier.
 // Runs without dependencies under Node 24 native TypeScript type-stripping.
 
 import { readFileSync } from "node:fs";
@@ -79,13 +79,13 @@ const enc = new TextEncoder();
 export const derive = (ctx: string, m: Uint8Array): Uint8Array =>
   b3(toWords(b3(IV, DK_CTX, enc.encode(ctx)), 0, 32, 8), DK_MAT, m);
 
-// ---------------- BLINCS-128-0x58 (BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14, PID = 0x58) ----------------
-const PID = 0x58, N = 16, SALT_LEN = 32, SIG_LEN = 6720, MAX_CTX = 255;
+// ---------------- BLINCS-128-0x5B (BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14, PID = 0x5B) ----------------
+const PID = 0x5b, N = 16, SALT_LEN = 32, SIG_LEN = 6080, MAX_CTX = 255;
 const HT_HEIGHTS = [7, 7, 7, 7, 14] as const;
 const HT_SHIFTS = [0n, 7n, 14n, 21n, 28n] as const;
 const HYPER_MASK = (1n << 42n) - 1n;
 const WOTS_W = 16, WOTS_STEPS = 15, WOTS_LEN = 36, WOTS_SIGMA = 169;
-const FORS_K = 15, FORS_A = 12, FORS_T = 4096, FORS_LAYER = 0xff;
+const FORS_K = 12, FORS_A = 12, FORS_T = 4096, FORS_LAYER = 0xff;
 
 const CTX_CTX32 = "BLINCS-ctx32-v1";
 const SP = "Signet 2026-11-28 randomness: ";
@@ -93,7 +93,7 @@ const CTX_MIX = SP + "mix", CTX_NEXT_SEED = SP + "next seed",
   CTX_RUN_KEY = SP + "key of this run", CTX_KEYGEN_KEY = SP + "keygen key";
 
 const TAG_KDF_MSG = 0x04, TAG_H_SUBSET = 0x05, TAG_FORS_LEAF = 0x06,
-  TAG_CHAIN_STEP = 0x07, TAG_WOTS_OTK_NODE = 0x08, TAG_NODE = 0x09, TAG_H_COMMIT_NODE = 0x0a;
+  TAG_CHAIN_STEP = 0x07, TAG_WOTS_OTK_NODE = 0x08, TAG_NODE = 0x09, TAG_H_COMMIT_NODE = 0x0a, TAG_KDF_VK = 0x0b;
 
 function cat(...xs: Uint8Array[]): Uint8Array {
   const r = new Uint8Array(xs.reduce((s, x) => s + x.length, 0));
@@ -157,7 +157,7 @@ function encodeWots(y: Uint8Array): number[] {
 
 function extractForsIndices(x: Uint8Array): number[] {
   let val = 0n;
-  for (let i = 31; i >= 0; i--) val = (val << 8n) | BigInt(x[i]);
+  for (let i = 25; i >= 8; i--) val = (val << 8n) | BigInt(x[i]);
   const out: number[] = [];
   for (let r = 0; r < FORS_K; r++) out.push(Number((val >> BigInt(12 * r)) & 0xfffn));
   return out;
@@ -185,21 +185,21 @@ export function verifyCtx32(vk: Uint8Array, ctx32: Uint8Array, message: Uint8Arr
 
   const pKey = cat(vk.slice(0, 16), new Uint8Array(16));
   const root = vk.slice(16, 32);
+  const kV = keyed(pKey, cat(new Uint8Array([PID, TAG_KDF_VK]), new Uint8Array(14), root));
   const r = sig.slice(0, SALT_LEN);
-  const kJ = sig.slice(SALT_LEN, SALT_LEN + N);
 
-  const k1 = keyed(vk, cat(new Uint8Array([PID, TAG_KDF_MSG]), new Uint8Array(30), r, ctx32));
+  const k1 = keyed(kV, cat(new Uint8Array([PID, TAG_KDF_MSG]), new Uint8Array(30), r, ctx32));
   const mu = keyed(k1, message);
+  const x = keyed(kV, cat(new Uint8Array([PID, TAG_H_SUBSET]), new Uint8Array(30), mu));
   let j = 0n;
-  for (let i = 7; i >= 0; i--) j = (j << 8n) | BigInt(mu[i]);
+  for (let i = 7; i >= 0; i--) j = (j << 8n) | BigInt(x[i]);
   j &= HYPER_MASK;
 
-  const x = keyed(vk, cat(new Uint8Array([PID, TAG_H_SUBSET, 0, 0]), u64le(j), kJ, mu));
   const indices = extractForsIndices(x);
 
   // FORS verification
-  let off = SALT_LEN + N;
-  const commit: Uint8Array[] = [kJ];
+  let off = SALT_LEN;
+  const commit: Uint8Array[] = [];
   for (let treeR = 0; treeR < FORS_K; treeR++) {
     const g = treeR * FORS_T + indices[treeR];
     const secret = sig.slice(off, off + N); off += N;
@@ -212,12 +212,16 @@ export function verifyCtx32(vk: Uint8Array, ctx32: Uint8Array, message: Uint8Arr
     commit.push(cur);
   }
   let cLevel = commit;
-  for (let h = 0; h < 4; h++) {
+  let ch = 0;
+  while (cLevel.length > 1) {
+    const parents = cLevel.length >> 1;
     const nxt: Uint8Array[] = [];
-    for (let u = 0; u < cLevel.length / 2; u++) {
-      nxt.push(shortHash(pKey, domainHeader(TAG_H_COMMIT_NODE, 0, h, j, u), cat(cLevel[2 * u], cLevel[2 * u + 1])));
+    for (let u = 0; u < parents; u++) {
+      nxt.push(shortHash(pKey, domainHeader(TAG_H_COMMIT_NODE, 0, ch, j, u), cat(cLevel[2 * u], cLevel[2 * u + 1])));
     }
+    if ((cLevel.length & 1) === 1) nxt.push(cLevel[cLevel.length - 1]);
     cLevel = nxt;
+    ch++;
   }
   let node = cLevel[0];
 

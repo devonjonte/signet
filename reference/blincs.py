@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BLINCS-128-0x58 (BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14, PID = 0x58) — pure-Python specification reference.
+"""BLINCS-128-0x5B (BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14, PID = 0x5B) — pure-Python specification reference.
 
 NOT FOR PRODUCTION USE: pure Python, reads whole messages into RAM, and the CLI accepts test seeds
 on argv (never pass real signing seeds on command lines). Self-contained except reference/blake3.py
@@ -12,8 +12,8 @@ import sys
 
 import blake3
 
-SUITE_NAME = "BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14"
-PID = 0x58
+SUITE_NAME = "BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14"
+PID = 0x5B
 MAX_CONTEXT_LEN = 255
 
 N = 16
@@ -36,7 +36,7 @@ WOTS_LEN = 36
 WOTS_PAIRS = 18
 WOTS_SIGMA = 169
 
-FORS_K = 15
+FORS_K = 12
 FORS_A = 12
 FORS_T = 1 << FORS_A
 FORS_TOTAL_LEAVES = FORS_K * FORS_T
@@ -45,24 +45,23 @@ PRF_ROLE_FORS = 0x00
 PRF_ROLE_WOTS = 0x01
 
 FORS_RECORD_LEN = N + FORS_A * N  # 208
-FORS_SECTION_LEN = FORS_K * FORS_RECORD_LEN  # 3120
+FORS_SECTION_LEN = FORS_K * FORS_RECORD_LEN  # 2496
 HT_LOW_LAYER_LEN = (WOTS_LEN + HT_LOW_HEIGHT) * N  # 688
 HT_TOP_LAYER_LEN = (WOTS_LEN + HT_TOP_HEIGHT) * N  # 800
-IMPRINT_LEN = SALT_LEN + N + FORS_SECTION_LEN + HT_LOW_LAYERS * HT_LOW_LAYER_LEN + HT_TOP_LAYER_LEN  # 6720
+IMPRINT_LEN = SALT_LEN + FORS_SECTION_LEN + HT_LOW_LAYERS * HT_LOW_LAYER_LEN + HT_TOP_LAYER_LEN  # 6080
 
 # Key-derivation contexts (`SPEC.md`, "Key-derivation contexts").
 CTX_CTX32 = "BLINCS-ctx32-v1"
-CTX_SECRET_SEED = "Signet BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14 2026-12-04 secret seed"
-CTX_PUBLIC_SEED = "Signet BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14 2026-12-04 public seed"
-CTX_GENERATE_SIGNET = "Signet BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14 2026-12-04 generate signet"
+CTX_SECRET_SEED = "Signet BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14 2026-12-05 secret seed"
+CTX_PUBLIC_SEED = "Signet BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14 2026-12-05 public seed"
+CTX_GENERATE_SIGNET = "Signet BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14 2026-12-05 generate signet"
 CTX_MIX = "Signet 2026-11-28 randomness: mix"
 CTX_NEXT_SEED = "Signet 2026-11-28 randomness: next seed"
 CTX_RUN_KEY = "Signet 2026-11-28 randomness: key of this run"
 CTX_KEYGEN_KEY = "Signet 2026-11-28 randomness: keygen key"
 
-# Numbered keyed-BLAKE3 domain tags (`BLINCS_SPEC.pdf` §2).
+# Numbered keyed-BLAKE3 domain tags (`BLINCS_SPEC.pdf` §2; 0x02 reserved/unused).
 TAG_PRF_PAIR = 0x01
-TAG_PRF_KEY = 0x02
 TAG_KDF_SALT = 0x03
 TAG_KDF_MSG = 0x04
 TAG_H_SUBSET = 0x05
@@ -71,6 +70,7 @@ TAG_CHAIN_STEP = 0x07
 TAG_WOTS_OTK_NODE = 0x08
 TAG_NODE = 0x09
 TAG_H_COMMIT_NODE = 0x0A
+TAG_KDF_VK = 0x0B
 
 
 def _to_bytes(name, value):
@@ -105,8 +105,9 @@ def prf_pair_input(layer_byte, role, index, pair):
     return domain_header(TAG_PRF_PAIR, layer_byte, role, index, pair)
 
 
-def prf_key_input(j):
-    return domain_header(TAG_PRF_KEY, 0, 0, j, 0)
+def kdf_vk_input(root):
+    root = _check_len("root", root, N)
+    return bytes([PID, TAG_KDF_VK]) + (b"\x00" * 14) + root
 
 
 def kdf_salt_input(vk, opt_rand, ctx32):
@@ -122,10 +123,9 @@ def kdf_msg_input(r, ctx32):
     return bytes([PID, TAG_KDF_MSG]) + (b"\x00" * 30) + r + ctx32
 
 
-def h_subset_input(j, k_j, mu):
-    k_j = _check_len("k_j", k_j, N)
+def h_subset_input(mu):
     mu = _check_len("mu", mu, 32)
-    return bytes([PID, TAG_H_SUBSET, 0, 0]) + j.to_bytes(8, "little") + k_j + mu
+    return bytes([PID, TAG_H_SUBSET]) + (b"\x00" * 30) + mu
 
 
 def fors_leaf_input(j, g, secret):
@@ -198,9 +198,9 @@ def encode_wots(y):
 
 
 def extract_fors_indices(x):
-    """Extract 15 12-bit LSB-first FORS indices from X (`BLINCS_SPEC.pdf` §3.1)."""
+    """Extract 12 12-bit LSB-first FORS indices from X[8:26] (`BLINCS_SPEC.pdf` §3.1)."""
     x = _check_len("x", x, 32)
-    val = int.from_bytes(x, "little")
+    val = int.from_bytes(x[8:26], "little")
     return [(val >> (12 * r)) & 0xFFF for r in range(FORS_K)]
 
 
@@ -232,14 +232,20 @@ def fold_wots_otk(p_key, layer, global_idx, endpoints):
     return cur[0]
 
 
-def fold_h_commit(p_key, j, k_j, roots):
-    """Fold (K_J, root_0..root_14) via 15 calls to H_COMMIT_NODE."""
-    cur = [k_j] + list(roots)
-    for h in range(4):
-        cur = [
+def fold_h_commit(p_key, j, roots):
+    """Fold (root_0..root_11) via 11 calls to H_COMMIT_NODE (`12->6->3->2->1`, odd promotion at h=2)."""
+    cur = list(roots)
+    h = 0
+    while len(cur) > 1:
+        parents = len(cur) // 2
+        nxt = [
             blake3.keyed_hash(p_key, h_commit_node_input(h, j, u, cur[2 * u], cur[2 * u + 1]))[:N]
-            for u in range(len(cur) // 2)
+            for u in range(parents)
         ]
+        if len(cur) & 1:
+            nxt.append(cur[-1])
+        cur = nxt
+        h += 1
     return cur[0]
 
 
@@ -308,6 +314,7 @@ class SignetId:
         self.bytes = id_bytes
         self.pk_seed, self.root = id_bytes[:N], id_bytes[N:]
         self.p_key = self.pk_seed + (b"\x00" * N)
+        self.k_v = blake3.keyed_hash(self.p_key, kdf_vk_input(self.root))
 
     def verify_ctx32(self, ctx32, message, imprint):
         ctx32 = _check_len("ctx32", ctx32, CTX32_LEN)
@@ -317,15 +324,14 @@ class SignetId:
             return False
 
         r = imprint[:SALT_LEN]
-        k_j = imprint[SALT_LEN : SALT_LEN + N]
-        k_1 = blake3.keyed_hash(self.bytes, kdf_msg_input(r, ctx32))
+        k_1 = blake3.keyed_hash(self.k_v, kdf_msg_input(r, ctx32))
         mu = blake3.keyed_hash(k_1, message)
-        j = int.from_bytes(mu[:8], "little") & HYPER_MASK
-        x = blake3.keyed_hash(self.bytes, h_subset_input(j, k_j, mu))
+        x = blake3.keyed_hash(self.k_v, h_subset_input(mu))
+        j = int.from_bytes(x[:8], "little") & HYPER_MASK
 
         # FORS verification
         indices = extract_fors_indices(x)
-        off = SALT_LEN + N
+        off = SALT_LEN
         roots = []
         for tree_r, x_r in enumerate(indices):
             g = tree_r * FORS_T + x_r
@@ -339,7 +345,7 @@ class SignetId:
                 cur = blake3.keyed_hash(self.p_key, node_input(FORS_LAYER_BYTE, h, j, g >> (h + 1), left, right))[:N]
             roots.append(cur)
 
-        node = fold_h_commit(self.p_key, j, k_j, roots)
+        node = fold_h_commit(self.p_key, j, roots)
 
         # Hypertree verification (5 layers: 7, 7, 7, 7, 14)
         for layer, (h_l, shift) in enumerate(zip(HT_HEIGHTS, HT_SHIFTS)):
@@ -384,15 +390,14 @@ class Signet:
 
         k_salt = blake3.keyed_hash(self.s_key, kdf_salt_input(self.id.bytes, opt_rand, ctx32))
         r = blake3.keyed_hash(k_salt, message)
-        k_1 = blake3.keyed_hash(self.id.bytes, kdf_msg_input(r, ctx32))
+        k_1 = blake3.keyed_hash(self.id.k_v, kdf_msg_input(r, ctx32))
         mu = blake3.keyed_hash(k_1, message)
-        j = int.from_bytes(mu[:8], "little") & HYPER_MASK
-        k_j = blake3.keyed_hash(self.s_key, prf_key_input(j))[:N]
-        x = blake3.keyed_hash(self.id.bytes, h_subset_input(j, k_j, mu))
+        x = blake3.keyed_hash(self.id.k_v, h_subset_input(mu))
+        j = int.from_bytes(x[:8], "little") & HYPER_MASK
 
         # FORS signing
         indices = extract_fors_indices(x)
-        out = bytearray(r + k_j)
+        out = bytearray(r)
         roots = []
         for tree_r, x_r in enumerate(indices):
             base_g = tree_r * FORS_T
@@ -420,7 +425,7 @@ class Signet:
                 out.extend(levels[h][(x_r >> h) ^ 1])
             roots.append(levels[-1][0])
 
-        node = fold_h_commit(self.p_key, j, k_j, roots)
+        node = fold_h_commit(self.p_key, j, roots)
 
         # Hypertree signing
         for layer, (h_l, shift) in enumerate(zip(HT_HEIGHTS, HT_SHIFTS)):
@@ -456,29 +461,30 @@ def check_spec_kat_vectors():
     A = bytes(range(0x00, 0x10))
     B = bytes(range(0x10, 0x20))
     V = A + B
-    O = bytes(range(0x20, 0x40))
-    C = bytes(range(0x40, 0x60))
+    O = bytes(range(0x30, 0x50))
+    C = bytes(range(0x50, 0x70))
     S0 = bytes(range(0x80, 0xA0))
     P0 = A + (b"\x00" * 16)
+    KV0 = blake3.keyed_hash(P0, kdf_vk_input(B))
     J = 0x12345
     g = 4096 * 2 + 5
     i = J >> 7
     M0 = bytes.fromhex("0080ff")
 
     cases = [
-        (1, prf_pair(S0, 0xFF, 0, J, g >> 1).hex(), "d00dabf83d489e05691d160057d9fda88ccbe07f36b1fa7ae5a09f1a2593dab6"),
-        (2, prf_pair(S0, 1, 1, i, 5 >> 1).hex(), "c490da7f5d3070153290234c50050f11ca3f8c294d166d4d119bf86b621e81a2"),
-        (3, blake3.keyed_hash(S0, prf_key_input(J))[:N].hex(), "d3064a50f7d14eef3ef9ca4f51da167b"),
-        (4, blake3.keyed_hash(S0, kdf_salt_input(V, O, C)).hex(), "5ce92d29daeeac7f7b36b7a482dd5093ffd43410ffe453cde0e355cc64c16274"),
-        (5, blake3.keyed_hash(O, M0).hex(), "18880ee872879880fc9f88513a7b85cc33a48b5794f8135017f9562d7056190f"),
-        (6, blake3.keyed_hash(V, kdf_msg_input(O, C)).hex(), "8c89bb5f0d952ee713d7818c1ca1539a949137f15f477188f146adafe177372b"),
-        (7, blake3.keyed_hash(V, h_subset_input(J, A, O)).hex(), "7ceda60438147ffc15ac89a11b2e0ef77b8139506a69fd528507fdc15a94163c"),
-        (8, blake3.keyed_hash(C, M0).hex(), "47b9eef9941452e51f05e765a81001d8b6dd98a5ea19e6052a52cc882ddfe4c2"),
-        (9, blake3.keyed_hash(P0, fors_leaf_input(J, g, A))[:N].hex(), "f801c8195f92dad8237c8e88ea80980d"),
-        (10, blake3.keyed_hash(P0, chain_step_input(1, 5, i, 9, A))[:N].hex(), "d182475e3ab588911f7722661c848c7a"),
-        (11, blake3.keyed_hash(P0, wots_otk_node_input(1, 5, i, 0, A, B))[:N].hex(), "2a457add630caae4870c766d0d3b8cfb"),
-        (12, blake3.keyed_hash(P0, node_input(0xFF, 2, J, g >> 3, A, B))[:N].hex(), "3983214cb0e976f784b5c3d95f786e3b"),
-        (13, blake3.keyed_hash(P0, h_commit_node_input(3, J, 0, A, B))[:N].hex(), "b5c96baceb35679356649da8a9d4cdec"),
+        (1, prf_pair(S0, 0xFF, 0, J, g >> 1).hex(), "ef5a4f2eb1dcd560a07bcdb5cbb372d0354056c83ea84ea8ff787d4cb828a901"),
+        (2, prf_pair(S0, 1, 1, i, 5 >> 1).hex(), "495d75eb9c070ad53ca7f1299186ec7c5fc2edbf90568fd8b69ffa1caf4744be"),
+        (3, blake3.keyed_hash(S0, kdf_salt_input(V, O, C)).hex(), "7fe0cf3d8091bae722e4a62a5e25b029b58af6df068bd742b688298e412be07a"),
+        (4, blake3.keyed_hash(O, M0).hex(), "368009da61f7c221dd9de5447c098c7c2c610a01b51ee710c03c67268bc3347a"),
+        (5, KV0.hex(), "83f38a9cb51c6b39785a789d3709f0b4d3986a73178ea63dea29c228b5dd72c9"),
+        (6, blake3.keyed_hash(KV0, kdf_msg_input(O, C)).hex(), "60a2bd80ca4948e885b59a2051df1c63719398187d7077678045bafcc38202b1"),
+        (7, blake3.keyed_hash(KV0, h_subset_input(O)).hex(), "87dd0c5a4777bda05dcd329ebdecd4833d06fd630acde312e008643159623c8e"),
+        (8, blake3.keyed_hash(C, M0).hex(), "73708d0000fb767589c4a9b8ee87576548a709def43fd16bd4934ade90d7c268"),
+        (9, blake3.keyed_hash(P0, fors_leaf_input(J, g, A))[:N].hex(), "a15af91b99b2631ec361654d47e01b35"),
+        (10, blake3.keyed_hash(P0, chain_step_input(1, 5, i, 9, A))[:N].hex(), "fe5274e6a0bb64a6b92e4d2b1f8fa349"),
+        (11, blake3.keyed_hash(P0, wots_otk_node_input(1, 5, i, 0, A, B))[:N].hex(), "0ce1412b7df89487d6d2237b1eddb3b2"),
+        (12, blake3.keyed_hash(P0, node_input(0xFF, 2, J, g >> 3, A, B))[:N].hex(), "2393b27024375808414a0e2bc5fbf53f"),
+        (13, blake3.keyed_hash(P0, h_commit_node_input(3, J, 0, A, B))[:N].hex(), "14f3eda62188c06035cd5c37b4d58168"),
     ]
     for num, got, want in cases:
         if got != want:
@@ -490,11 +496,11 @@ def check_spec_kat_vectors():
         raise RuntimeError("CtxHash example-context mismatch")
 
     for length, want in [
-        (0, "0f98b04f8ae91f2d32500fe8a0fcad43451089e360c0879c93203cb512b52382"),
-        (64, "2d2d85173bdf5622825d93ca90623c16edb2155b1ae59abe3f273b642c484499"),
-        (65, "59d36bf93bd6c6aae8f3d813df8da5e8b08b5badbd9982af871b112b664ca985"),
-        (1024, "e78ab63117ee72bab3b0020ab7514819d8fa4574f20cd99e715e9898b7b4e63d"),
-        (1025, "d310efe52316b4a82746a9c455912b760789f26ec401541e90072b8769fa0ef9"),
+        (0, "e43490a86539a6373a839cf6aa356c1658d91285d215ca2993a716127aea06a8"),
+        (64, "df844d099822e427ba3ff09a7e4c5420d8d1c55575bb39b72b552781378e8e31"),
+        (65, "55e7b4d31048220e9f69b613045545c5bcdb028e6799acc8b8bb94301f1a74cc"),
+        (1024, "b21ff9c40036698d7545824a460610a4e2f16e464cc54b34a9ff4a8bd1b5b5d2"),
+        (1025, "0d5ca056908a2484486143ad3b5406ae5ed8c6fefb42083ea63ddc9b844a2193"),
     ]:
         msg = bytes(k % 251 for k in range(length))
         got = blake3.keyed_hash(C, msg).hex()
@@ -520,9 +526,9 @@ def check_spec_kat_vectors():
     s_kat = bytes(range(0x00, 0x20))
     pk_kat = bytes(range(0x20, 0x30))
     p_kat = pk_kat + (b"\x00" * 16)
-    if wots_leaf_pk(s_kat, p_kat, 4, 0).hex() != "392811c7b111146c30c95fcc4c57d353":
+    if wots_leaf_pk(s_kat, p_kat, 4, 0).hex() != "529b8fe3ac982cc291b5439b59635c58":
         raise RuntimeError("KeyGen leaf 0 KAT mismatch")
-    if wots_leaf_pk(s_kat, p_kat, 4, 1).hex() != "d6d27c52902d02e93c228ee48401765a":
+    if wots_leaf_pk(s_kat, p_kat, 4, 1).hex() != "3db3e28a1a743538909a9104c5da3dbb":
         raise RuntimeError("KeyGen leaf 1 KAT mismatch")
 
 

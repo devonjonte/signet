@@ -5,8 +5,7 @@ use crate::engine::{BULK_BATCH_MIN, Dispatch, HashEngine};
 use crate::few_time::fors_sign;
 use crate::params::{
     BottomAddr, DomainTag, FORS_SECTION_LEN, HT_LAYERS, HT_LOW_HEIGHT, HT_LOW_LAYERS, HT_LOW_LEAVES, HT_TOP_HEIGHT, HT_TOP_LEAVES, IMPRINT_LEN, Layer, N,
-    PublicKey, SALT_LEN, SecretKey, WIRE_FORS_OFF, WIRE_HT_TOP_OFF, WIRE_KJ_OFF, WOTS_LEN, WOTS_PAIRS, WOTS_STEPS, domain_header, domain_prefix12, pack_32,
-    pack_48,
+    PublicKey, SALT_LEN, SecretKey, WIRE_FORS_OFF, WIRE_HT_TOP_OFF, WOTS_LEN, WOTS_PAIRS, WOTS_STEPS, domain_header, domain_prefix12, pack_32, pack_48,
 };
 
 const WOTS_TILE_LEAVES: usize = 128;
@@ -293,14 +292,13 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u
     cache
 }
 
-/// Produce a complete 6,720-byte `BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14` (`PID = 0x58`) signature
+/// Produce a complete 6,080-byte `BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14` (`PID = 0x5B`) signature
 /// using L2-resident `128`-leaf SIMD tiling, zero-copy `hash_pairs_16_trunc16`, and the reusable
-/// thread-local `WotsTileScratch` (`458,714` compressions on 0–64 B messages, zero warm heap allocs).
+/// thread-local `WotsTileScratch` (`427,992` compressions with cached `K_v` on 0–64 B messages, zero warm heap allocs).
 pub(crate) fn sign_superwave(
     secret: &SecretKey,
     public: &PublicKey,
     r: &[u8; SALT_LEN],
-    k_j: &[u8; N],
     j: BottomAddr,
     x: &[u8; 32],
     top_cache: &[[u8; N]],
@@ -311,12 +309,11 @@ pub(crate) fn sign_superwave(
 
     let mut sig = [0u8; IMPRINT_LEN];
     sig[..SALT_LEN].copy_from_slice(r);
-    sig[WIRE_KJ_OFF..WIRE_KJ_OFF + N].copy_from_slice(k_j);
 
     with_tile_scratch(|sc| {
-        // 1. Build the 15 FORS trees at J -> write `[48..3168)` and obtain `val_0`.
+        // 1. Build the 12 FORS trees at J -> write `[32..2528)` and obtain `val_0`.
         let fors_slice: &mut [u8; FORS_SECTION_LEN] = (&mut sig[WIRE_FORS_OFF..WIRE_FORS_OFF + FORS_SECTION_LEN]).try_into().unwrap();
-        let val0 = fors_sign(secret, public, j, k_j, x, sc, fors_slice);
+        let val0 = fors_sign(secret, public, j, x, sc, fors_slice);
 
         // 2. Compute coordinates across all 5 hypertree layers.
         let mut coords = [(0u64, 0u64, 0usize); HT_LAYERS];

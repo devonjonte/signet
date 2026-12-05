@@ -1,8 +1,8 @@
-//! Encoding and bit-extraction primitives for `BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14` (`PID = 0x58`):
+//! Encoding and bit-extraction primitives for `BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14` (`PID = 0x5B`):
 //! - Deterministic Hypercube constant-sum Winternitz unranking (`HC16`: `w = 16, len = 36, Sigma = 169`,
 //!   `BLINCS_SPEC.pdf` §3.2) using a compact reachable-band 2-tier `u128` / `u64` DP table initialized
 //!   once on the heap (`~52 KiB`, zero binary ROM bloat, `< 1 KiB` query stack, zero division).
-//! - LSB-first 12-bit FORS index extraction (`k = 15, a = 12`, `BLINCS_SPEC.pdf` §3.1).
+//! - LSB-first 12-bit FORS index extraction from `X[8..26]` (`k = 12, a = 12`, `BLINCS_SPEC.pdf` §3.1).
 
 use std::sync::OnceLock;
 
@@ -21,7 +21,7 @@ const U128_MAX_M: usize = WOTS_LEN - 1;
 const _: () = {
     assert!(N == 16 && WOTS_W == 16 && MAX_STEP == 15 && WOTS_LEN == 36 && WOTS_SIGMA == 169);
     assert!(U128_MAX_M == 35 && S_LEN == 170);
-    assert!(FORS_K == 15 && FORS_A == 12 && FORS_K * FORS_A == 180);
+    assert!(FORS_K == 12 && FORS_A == 12 && FORS_K * FORS_A == 144);
 };
 
 #[derive(Clone, Copy)]
@@ -205,21 +205,20 @@ pub(crate) fn hc16_row35_bytes() -> Vec<u8> {
     out
 }
 
-/// Extract `k = 15` 12-bit FORS leaf indices `(x_0, ..., x_14)` in `[0, 4096)` from the first
-/// `180` LSB-first bits (`22.5` bytes; top 76 bits unused) of `x = H_SUBSET(...)`.
+/// Extract `k = 12` 12-bit FORS leaf indices `(x_0, ..., x_11)` in `[0, 4096)` LSB-first from
+/// `X[8..26]` (`144` bits = `18` bytes; `X[0..8]` carries `J` and `X[26..32]` are unused).
 #[inline]
 pub(crate) fn extract_fors_indices(x: &[u8; 32]) -> [u16; FORS_K] {
     let mut out = [0u16; FORS_K];
-    // Every pair of 12-bit indices occupies 3 bytes (24 bits): 15 indices = 7 pairs (21 B) + 1 odd (1.5 B).
-    for pair in 0..7usize {
-        let base = pair * 3;
+    // Every pair of 12-bit indices occupies 3 bytes (24 bits): 12 indices = 6 pairs (18 B) starting at X[8].
+    for pair in 0..(FORS_K / 2) {
+        let base = 8 + pair * 3;
         let b0 = u16::from(x[base]);
         let b1 = u16::from(x[base + 1]);
         let b2 = u16::from(x[base + 2]);
         out[2 * pair] = b0 | ((b1 & 0x0F) << 8);
         out[2 * pair + 1] = (b1 >> 4) | (b2 << 4);
     }
-    out[14] = u16::from(x[21]) | ((u16::from(x[22]) & 0x0F) << 8);
     out
 }
 

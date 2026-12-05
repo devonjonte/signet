@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exact parameter, wire-layout, HC16 constant-sum slice, and compression-count checker for
-BLINCS-128-0x58 (BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14, PID = 0x58) (`BLINCS_SPEC.pdf` §§1–4).
+BLINCS-128-0x5B (BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14, PID = 0x5B) (`BLINCS_SPEC.pdf` §§1–4).
 
 Usage:
     python3 tools/optimize.py --check
@@ -12,7 +12,7 @@ import sys
 
 N = 16
 SALT_LEN = 32
-FORS_K = 15
+FORS_K = 12
 FORS_A = 12
 FORS_T = 1 << FORS_A
 HT_HEIGHTS = (7, 7, 7, 7, 14)
@@ -46,12 +46,12 @@ def hc16_slice_size(length, base, sigma):
 
 
 def run_check():
-    # 1. Exact wire layout (`BLINCS_SPEC.pdf` §4.2: 6,720 bytes, zero padding bits, 64-byte multiple).
+    # 1. Exact wire layout (`BLINCS_SPEC.pdf` §4.2: 6,080 bytes, zero padding bits, 64-byte multiple).
     fors_bytes = FORS_K * (N + FORS_A * N)
     low_ht_bytes = 4 * (WOTS_LEN + 7) * N
     top_ht_bytes = (WOTS_LEN + 14) * N
-    sig_bytes = SALT_LEN + N + fors_bytes + low_ht_bytes + top_ht_bytes
-    if (fors_bytes, low_ht_bytes, top_ht_bytes, sig_bytes) != (3120, 2752, 800, 6720):
+    sig_bytes = SALT_LEN + fors_bytes + low_ht_bytes + top_ht_bytes
+    if (fors_bytes, low_ht_bytes, top_ht_bytes, sig_bytes) != (2496, 2752, 800, 6080):
         raise RuntimeError(f"wire layout mismatch: {(fors_bytes, low_ht_bytes, top_ht_bytes, sig_bytes)}")
 
     # 2. Exact HC16 slice cardinality (`BLINCS_SPEC.pdf` §3.2: T[36, 169] > 2^128, minimal Sigma).
@@ -69,22 +69,24 @@ def run_check():
     if keygen_comps != 9_732_095:
         raise RuntimeError(f"KeyGen compression count mismatch: {keygen_comps}")
 
-    fors_sign_comps = (FORS_K * FORS_T) // 2 + (FORS_K * FORS_T) + FORS_K * (FORS_T - 1) + 15
-    if fors_sign_comps != 153_600:
+    fors_sign_comps = (FORS_K * FORS_T) // 2 + (FORS_K * FORS_T) + FORS_K * (FORS_T - 1) + (FORS_K - 1)
+    if fors_sign_comps != 122_879:
         raise RuntimeError(f"FORS build+commit count mismatch: {fors_sign_comps}")
 
     low_subtree_comps = 128 * per_wots_leaf + 127
     if low_subtree_comps != 76_031:
         raise RuntimeError(f"lower subtree count mismatch: {low_subtree_comps}")
 
-    verify_base = 2 + 1 + FORS_K * (1 + FORS_A) + 15 + 5 * WOTS_SIGMA + 5 * (WOTS_LEN - 1) + sum(HT_HEIGHTS)
-    if verify_base != 1_275:
+    # Verify (recomputing K_v): 1 KDF_VK + 2 KDF_MSG + 1 H_SUBSET + 12*13 FORS + 11 H_COMMIT + 5*169 + 5*35 + 42 = 1,233 + c_M
+    verify_base = 1 + 2 + 1 + FORS_K * (1 + FORS_A) + (FORS_K - 1) + 5 * WOTS_SIGMA + 5 * (WOTS_LEN - 1) + sum(HT_HEIGHTS)
+    if verify_base != 1_233:
         raise RuntimeError(f"Verify base count mismatch: {verify_base}")
 
-    # Sign (cached, 0-64 B, c_M = 1):
-    # preamble(6 + 2*c_M) + FORS(153,600) + 4*low(304,124) + L4 active(18 + 540 - 169 = 389) + L4 sib0(593) = 458,712 + 2*c_M
+    # Sign (cached, recomputing K_v, 0-64 B, c_M = 1):
+    # preamble(6 + 2*c_M: 1 KDF_VK + 2 KDF_SALT + 2 KDF_MSG + 1 H_SUBSET) + FORS(122,879) + 4*low(304,124)
+    # + L4 active(18 + 540 - 169 = 389) + L4 sib0(593) = 427,991 + 2*c_M
     sign_base = 6 + fors_sign_comps + 4 * low_subtree_comps + (WOTS_PAIRS + WOTS_LEN * WOTS_STEPS - WOTS_SIGMA) + per_wots_leaf
-    if sign_base != 458_712:
+    if sign_base != 427_991:
         raise RuntimeError(f"Sign base count mismatch: {sign_base}")
 
     if (c_msg(0), c_msg(64), c_msg(1024), c_msg(4096)) != (1, 1, 16, 67):
@@ -93,7 +95,7 @@ def run_check():
     sign_64 = sign_base + 2 * c_msg(64)
     sign_ver_64 = sign_base + verify_base + 3 * c_msg(64)
     verify_64 = verify_base + c_msg(64)
-    if (sign_64, sign_ver_64, verify_64) != (458_714, 459_990, 1_276):
+    if (sign_64, sign_ver_64, verify_64) != (427_993, 429_227, 1_234):
         raise RuntimeError(f"64 B exact count mismatch: {(sign_64, sign_ver_64, verify_64)}")
 
     # 4. Exact layer-4 internal cache size: 16,383 * 16 = 262,128 bytes.
@@ -102,14 +104,14 @@ def run_check():
         raise RuntimeError(f"cache_bytes mismatch: {cache_bytes}")
 
     print(
-        f"optimize.py --check PASSED: BLINCS-BLAKE3-q40-128-hc16-7-7-7-7-14 (PID=0x58, {sig_bytes} B, cache={cache_bytes} B); "
+        f"optimize.py --check PASSED: BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14 (PID=0x5B, {sig_bytes} B, cache={cache_bytes} B); "
         f"V={WOTS_SIGMA} exact; KeyGen={keygen_comps:,}; Sign(64B)={sign_64:,} (cache+ver {sign_ver_64:,}); Verify(64B)={verify_64:,} exact."
     )
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--check", action="store_true", help="verify exact BLINCS-128-0x58 parameters and compression counts")
+    p.add_argument("--check", action="store_true", help="verify exact BLINCS-128-0x5B parameters and compression counts")
     args = p.parse_args()
     if not args.check:
         p.print_help()
