@@ -1,30 +1,30 @@
-# Signet — BLINCS-144-0x59 (`BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14`, `PID = 0x59`)
+# Signet — BLINCS-144-0x5C (`BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14`, `PID = 0x5C`)
 
-**Signet** (`signet` crate, branch `blincs144-pid59`) is a Rust implementation of **BLINCS-144-0x59** (suite **`BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14`**, **`PID = 0x59`**, normative specification [`BLINCS144_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/download/v2026.12/BLINCS144_SPEC.pdf)), a stateless post-quantum digital signature suite targeting **>= 144-bit** whole-scheme classical EU-CMA/SUF-CMA security (`147.36`-bit direct ideal-compression bound) based strictly on BLAKE3 and SPHINCS with deterministic **Hypercube constant-sum (`HC16`)** Winternitz encoding.
+**Signet** (`signet` crate, branch `blincs144-pid5c`) is a Rust implementation of **BLINCS-144-0x5C** (suite **`BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14`**, **`PID = 0x5C`**, normative specification [`BLINCS144_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/download/v2026.12/BLINCS144_SPEC.pdf)), a stateless post-quantum digital signature suite targeting **>= 144-bit** whole-scheme classical EU-CMA/SUF-CMA security based strictly on BLAKE3 and SPHINCS with deterministic **Hypercube constant-sum (`HC16`)** Winternitz encoding.
 
-Each signet (signing key) is sized for a lifetime budget of **2⁴⁰ signatures** (~1.1 trillion), using **20-byte (`160`-bit, `5 × u32`)** tree nodes, a 5-layer `(7, 7, 7, 7, 14)` Hypercube `HC16` Winternitz hypertree (`w = 16, len = 44, Sigma = 219` exact, `320 KiB` cached layer-4 internal Merkle nodes), and a `17 × 2¹²` FORS forest to produce fixed-length **9,712-byte imprints** (`9.484 KiB`, 4-byte aligned throughout, zero padding bits), **40-byte signet IDs** (`pk_seed || root`), zero checksum chains, zero counter-grinding loops, zero-variance verification (**1,595 exact compressions** on 0–64 B messages), native 32-byte application contexts (`ctx32`) plus ergonomic variable-length `Context` labels (`0..=255 B` via `BLAKE3_derive_key("BLINCS-ctx32-v1", ctx)`), single-pass streaming verification, and fail-closed verification (`Result<(), InvalidImprint>` / `Result<(), VerifyError>`). Signet runs strictly on the calling thread (`blake3-servil-core = "=0.15.0"`, zero background worker threads), accompanied by standalone `#![no_std]`, zero-alloc, zero-ROM-table verifier crate `crates/signet-verify` (running `blake3-servil-core = "=0.15.0"` with `default-features = false` on 64-bit little-endian `x86_64`/`aarch64`/`riscv64` Linux/macOS/bare-metal targets, and pure-Rust `blake3 = "=1.8.7"` on `wasm32`, `thumbv7em`, and other targets — **28.0 KiB** freestanding zero-import `wasm32-unknown-unknown`).
+Each signet (signing key) is sized for a lifetime budget of **2⁴⁰ signatures** (~1.1 trillion), using **20-byte (`160`-bit, `5 × u32`)** tree nodes, a 5-layer `(7, 7, 7, 7, 14)` Hypercube `HC16` Winternitz hypertree (`w = 16, len = 44, Sigma = 219` exact, `320 KiB` cached layer-4 internal Merkle nodes), and a `14 × 2¹²` FORS forest to produce fixed-length **8,912-byte imprints** (`8.703 KiB`, 4-byte aligned throughout, zero padding bits), **40-byte signet IDs** (`pk_seed || root`), zero checksum chains, zero counter-grinding loops, zero-variance verification (**1,552 exact compressions** on 0–64 B messages), native 32-byte application contexts (`ctx32`) plus ergonomic variable-length `Context` labels (`0..=255 B` via `BLAKE3_derive_key("BLINCS-ctx32-v1", ctx)`), single-pass streaming verification, and fail-closed verification (`Result<(), InvalidImprint>` / `Result<(), VerifyError>`). Signet runs strictly on the calling thread (`blake3-servil-core`, zero background worker threads), accompanied by standalone `#![no_std]`, zero-alloc, zero-ROM-table verifier crate `crates/signet-verify` (running `blake3-servil-core` with `default-features = false` on supported native targets and pure-Rust `blake3 = "=1.8.7"` on freestanding `wasm32-unknown-unknown` and other targets).
 
 > **Pre-1.0: Experimental & Unsupported.**
 >
-> - **It may change.** `signet 0.1.0` (`BLINCS-144`, `PID = 0x59`) is under active development. Wire formats, context strings, and APIs may change incompatibly before 1.0. There is no commitment to bug fixes or security support.
-> - **No independent human cryptographic audit has been performed.** Do not rely on Signet / BLINCS-144 to protect high-value assets yet.
-> - **Its hash dependency is not upstream BLAKE3.** Signet depends on [`blake3-servil-core`](https://github.com/servil-software-factory/BLAKE3) (`=0.15.0`), Servil Software Factory's single-threaded BLAKE3 implementation. It is a separate crate from upstream [`blake3`](https://github.com/BLAKE3-team/BLAKE3).
+> - **It may change.** `signet 0.1.0` (`BLINCS-144-0x5C`) is under active development. Wire formats, context strings, and APIs may change incompatibly before 1.0. There is no commitment to bug fixes or security support.
+> - **No independent human cryptographic audit has been performed.** Do not rely on Signet / BLINCS-144-0x5C to protect high-value assets yet.
+> - **Its hash dependency is not upstream BLAKE3.** Signet depends on [`blake3-servil-core`](https://github.com/servil-software-factory/BLAKE3), Servil Software Factory's single-threaded BLAKE3 implementation. It is a separate crate from upstream [`blake3`](https://github.com/BLAKE3-team/BLAKE3).
 
 ## Parameters at a glance
 
 | Parameter | Value |
 |---|---|
-| Suite identifier / `PID` | `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14` (`PID = 0x59`) |
-| Security target | >= 144-bit classical EU-CMA/SUF-CMA (`147.36`-bit direct ideal-compression bound) |
+| Suite identifier / `PID` | `BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14` (`PID = 0x5C`) |
+| Security target | >= 144-bit classical EU-CMA/SUF-CMA |
 | Public node width ($n$) | `20` bytes (`160` bits = `5 × u32`) |
 | Verifying key (`SignetId`) | `40` bytes (`pk_seed \|\| root`); derived `K_v = KDF_VK(P; root)` cached once per handle |
-| Signature (`Imprint`) | **`9,712` bytes** (`9.484 KiB`, 4-byte aligned, zero padding bits) |
+| Signature (`Imprint`) | **`8,912` bytes** (`8.703 KiB`, 4-byte aligned, zero padding bits) |
 | Persisted master seed | `32` bytes (expands deterministically to independent `S` and `pk_seed`) |
 | Lifetime signing budget | $q_s \le 2^{40}$ signatures per signet (`1,099,511,627,776`) |
-| FORS forest | $k = 17$ binary trees × height $a = 12$ (`69,632` leaves); 18-leaf `H_COMMIT_NODE` fold |
+| FORS forest | $k = 14$ binary trees × height $a = 12$ (`57,344` leaves); 14-leaf `H_COMMIT_NODE` fold |
 | Hypertree | 5 layers, heights `(7, 7, 7, 7, 14)` (`42`-bit bottom address `J`), Hypercube `HC16` (`w = 16, len = 44`, max steps `15`, exact sum `Sigma = 219`) |
 | Optional layer-4 cache | `16,383` internal nodes (`327,660` bytes; `320 KiB` 1-indexed heap in `Signet`) |
-| Exact zero-variance BLAKE3 compressions (`64 B` msg) | `KeyGen = 11,894,783`; `Sign = 546,985` (`548,580` with self-verify); `Verify = 1,595` exact |
+| Exact zero-variance BLAKE3 compressions (`64 B` msg) | `KeyGen = 11,894,783`; `Sign = 516,263` (`517,815` with self-verify); `Verify = 1,552` exact |
 
 ## Quick Start
 
@@ -40,7 +40,7 @@ fn main() -> Result<(), VerifyError> {
     let pinned_id_bytes: [u8; SIGNET_ID_LEN] = *publisher.id().as_bytes(); // 40 bytes
 
     let message = b"hello, BLINCS-144";
-    let wire = publisher.imprint(&rng, RELEASE_CTX, message).as_bytes().to_vec(); // 9,712 bytes
+    let wire = publisher.imprint(&rng, RELEASE_CTX, message).as_bytes().to_vec(); // 8,912 bytes
 
     let expected = SignetId::from_bytes(&pinned_id_bytes);
     let imprint = Imprint::try_from(wire.as_slice()).map_err(|_| InvalidImprint)?;

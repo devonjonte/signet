@@ -5,8 +5,7 @@ use crate::engine::{BULK_BATCH_MIN, Dispatch, HashEngine};
 use crate::few_time::fors_sign;
 use crate::params::{
     BottomAddr, DomainTag, FORS_SECTION_LEN, HT_LAYERS, HT_LOW_HEIGHT, HT_LOW_LAYERS, HT_LOW_LEAVES, HT_TOP_HEIGHT, HT_TOP_LEAVES, IMPRINT_LEN, Layer, N,
-    PRF_PAIR_LEN, PublicKey, SecretKey, WIRE_FORS_OFF, WIRE_HT_TOP_OFF, WIRE_KJ_OFF, WOTS_LEN, WOTS_PAIRS, WOTS_STEPS, domain_header, domain_prefix12,
-    write_36, write_56,
+    PRF_PAIR_LEN, PublicKey, SecretKey, WIRE_FORS_OFF, WIRE_HT_TOP_OFF, WOTS_LEN, WOTS_PAIRS, WOTS_STEPS, domain_header, domain_prefix12, write_36, write_56,
 };
 
 const WOTS_TILE_LEAVES: usize = 128;
@@ -115,7 +114,7 @@ struct FoldScratch<'a> {
 
 /// Fold `leaves.len()` groups of 44 Winternitz endpoints into `leaves.len()` 20-byte public keys
 /// using 6 SIMD-batched `08 WOTS_OTK_NODE` levels (`Packed<56>` direct loads) with odd-singleton
-/// promotion at `h = 2, 4` (`44 -> 22 -> 11 -> 6 -> 3 -> 2 -> 1`, `BLINCS144_SPEC.pdf` (`PID = 0x59`) §3.2).
+/// promotion at `h = 2, 4` (`44 -> 22 -> 11 -> 6 -> 3 -> 2 -> 1`, `BLINCS144_SPEC.pdf` §3.2).
 fn fold_wots_otk_bulk(engine: &HashEngine, leaves: &[(Layer, u64)], endpoints: &[[u8; N]], sc: &mut FoldScratch<'_>, out: &mut [[u8; N]]) {
     let n_leaves = leaves.len();
     assert_eq!(endpoints.len(), n_leaves * WOTS_LEN);
@@ -216,23 +215,13 @@ fn fold_wots_otk_single(engine: &HashEngine, layer: Layer, global_idx: u64, endp
     // h = 3: 6 -> 3 (buf_a[..6] -> buf_b[..3])
     prefix[3] = 3;
     engine.hash_pairs_20(&prefix, 0, &buf_a[..6], &mut buf_b[..3]);
-    // h = 4: 3 -> pair (buf_b[0], buf_b[1]) -> h4, promote buf_b[2]
-    let mut buf56 = [0u8; 56];
-    prefix[3] = 4;
-    buf56[..12].copy_from_slice(&prefix);
-    buf56[16..36].copy_from_slice(&buf_b[0]);
-    buf56[36..56].copy_from_slice(&buf_b[1]);
-    let h4 = engine.hash_short_n(&buf56);
-    // h = 5: 2 -> pair (h4, buf_b[2]) -> WOTS public key
-    buf56[3] = 5;
-    buf56[16..36].copy_from_slice(&h4);
-    buf56[36..56].copy_from_slice(&buf_b[2]);
-    engine.hash_short_n(&buf56)
+    // h = 4..=5: 3 -> 2 -> 1 via pruned 2-level Merkle climb (zero copy)
+    engine.hash_merkle_path(&prefix, 4, 0, &buf_b[0], &buf_b[1..3])
 }
 
 /// Build the `320 KiB` layer-4 internal-node Merkle cache (`16,383` internal 20-byte nodes stored
 /// in 1-indexed heap slots `[1..16384]`, with `cache[1] == root`) using `128`-leaf L2-resident SIMD
-/// tiling (`BLINCS144_SPEC.pdf` (`PID = 0x59`) §4.1 & §4.4: `11,894,783` compressions exact, zero `Drop`).
+/// tiling (`BLINCS144_SPEC.pdf` §4.1 & §4.4: `11,894,783` compressions exact, zero `Drop`).
 pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u8; N]]> {
     let bulk = public.engine(Dispatch::Bulk);
     let core = public.engine(Dispatch::OnCore);
@@ -277,27 +266,17 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u
     cache
 }
 
-/// Produce a complete 9,712-byte `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14` signature using a single
-/// thread-local L2-resident scratch workspace (zero per-call heap allocations on warm signing).
-pub(crate) fn sign_superwave(
-    secret: &SecretKey,
-    public: &PublicKey,
-    k_j: &[u8; N],
-    j: BottomAddr,
-    x: &[u8; 32],
-    top_cache: &[[u8; N]],
-    sig: &mut [u8; IMPRINT_LEN],
-) {
+/// Produce a complete 8,912-byte `BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14` (`PID = 0x5C`)
+/// signature using a single thread-local L2-resident scratch workspace (zero per-call heap allocations on warm signing).
+pub(crate) fn sign_superwave(secret: &SecretKey, public: &PublicKey, j: BottomAddr, x: &[u8; 32], top_cache: &[[u8; N]], sig: &mut [u8; IMPRINT_LEN]) {
     assert_eq!(top_cache.len(), HT_TOP_LEAVES);
     let bulk = public.engine(Dispatch::Bulk);
     let core = public.engine(Dispatch::OnCore);
 
-    sig[WIRE_KJ_OFF..WIRE_KJ_OFF + N].copy_from_slice(k_j);
-
     with_tile_scratch(|sc| {
-        // 1. Build the 17 FORS trees at J -> write `[52..4472)` and obtain `val_0`.
+        // 1. Build the 14 FORS trees at J -> write `[32..3672)` and obtain `val_0`.
         let fors_slice: &mut [u8; FORS_SECTION_LEN] = (&mut sig[WIRE_FORS_OFF..WIRE_FORS_OFF + FORS_SECTION_LEN]).try_into().unwrap();
-        let val0 = fors_sign(secret, public, j, k_j, x, sc, fors_slice);
+        let val0 = fors_sign(secret, public, j, x, sc, fors_slice);
 
         // 2. Compute coordinates across all 5 hypertree layers.
         let mut coords = [(0u64, 0u64, 0usize); HT_LAYERS];
@@ -422,7 +401,7 @@ pub(crate) fn sign_superwave(
     });
 }
 
-/// Zero-allocation stack verification of one hypertree layer (`BLINCS144_SPEC.pdf` (`PID = 0x59`) §3.2, §3.3 & §4.1):
+/// Zero-allocation stack verification of one hypertree layer (`BLINCS144_SPEC.pdf` §3.2, §3.3 & §4.1):
 /// unranks `val` into `S_{44, 16, 219}`, advances non-zero chains from `15 - v_c` to `15`
 /// (`219` steps exact), folds the 44 endpoints via `WOTS_OTK_NODE`, and climbs `h_l` `NODE` levels.
 pub(crate) fn verify_layer(engine: &HashEngine, layer: Layer, j: BottomAddr, val: &[u8; N], layer_sig: &[u8]) -> [u8; N] {
@@ -448,25 +427,11 @@ pub(crate) fn verify_layer(engine: &HashEngine, layer: Layer, j: BottomAddr, val
     engine.hash_chains_varlen(&init36, &steps, &mut endpoints);
 
     // 2. Fold 44 endpoints -> Winternitz public key.
-    let mut node = fold_wots_otk_single(engine, layer, global_idx, &endpoints);
+    let leaf = fold_wots_otk_single(engine, layer, global_idx, &endpoints);
 
-    // 3. Climb `h_l` Merkle levels via `09 NODE`, pre-filling the constant 12-byte domain prefix once.
-    let sibs = &layer_sig[WOTS_LEN * N..];
-    let mut buf56 = [0u8; 56];
-    buf56[..12].copy_from_slice(&domain_prefix12(DomainTag::Node, l_u8, 0, tree));
-    for h in 0..layer.height() {
-        buf56[3] = u8::try_from(h).unwrap();
-        let u = u32::try_from(local >> (h + 1)).unwrap();
-        buf56[12..16].copy_from_slice(&u.to_le_bytes());
-        let sib = &sibs[h * N..(h + 1) * N];
-        if ((local >> h) & 1) == 0 {
-            buf56[16..36].copy_from_slice(&node);
-            buf56[36..56].copy_from_slice(sib);
-        } else {
-            buf56[16..36].copy_from_slice(sib);
-            buf56[36..56].copy_from_slice(&node);
-        }
-        node = engine.hash_short_n(&buf56);
-    }
-    node
+    // 3. Climb `h_l` Merkle levels via zero-copy `hash_merkle_path_20` (`09 NODE`).
+    let (sibs, rem) = layer_sig[WOTS_LEN * N..].as_chunks::<N>();
+    assert!(rem.is_empty() && sibs.len() == layer.height());
+    let node_pfx = domain_prefix12(DomainTag::Node, l_u8, 0, tree);
+    engine.hash_merkle_path(&node_pfx, 0, u64::try_from(local).unwrap(), &leaf, sibs)
 }

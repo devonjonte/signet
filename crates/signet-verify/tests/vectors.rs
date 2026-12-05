@@ -26,23 +26,23 @@ fn json_u64_field(block: &str, key: &str) -> u64 {
 
 #[test]
 fn reference_and_edge_vectors_verify_oneshot_and_streamed() {
-    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14");
-    assert_eq!(PID, 0x59);
+    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14");
+    assert_eq!(PID, 0x5C);
     assert_eq!(SIGNET_ID_LEN, 40);
     assert_eq!(CTX32_LEN, 32);
-    assert_eq!(IMPRINT_LEN, 9_712);
+    assert_eq!(IMPRINT_LEN, 8_912);
     assert_eq!(MAX_CONTEXT_LEN, 255);
     assert_eq!(Context::try_new(&[0u8; 256]), Err(ContextTooLong { len: 256 }));
     assert_eq!(Context::EMPTY.to_ctx32(), [0u8; 32]);
 
     // 1. Primary reference vector (`test_vectors/reference-imprint-1.bin`).
-    let id_bytes = hex_decode("812a96b47b97eef1f9527a0db07f0dce89cb0fdb6d84d985e471f9e8bd9a127f7fdbf8d2339221b0");
+    let id_bytes = hex_decode("4a536f18e49f28d4f342d05d49e13bb498e5ed5e9fbfa8e28e23dff22b53a7f82fc6e734d42c545f");
     let id = SignetId::try_from(id_bytes.as_slice()).unwrap();
     let imp_bytes = include_bytes!("../../../test_vectors/reference-imprint-1.bin");
     let sig = ImprintRef::try_from(imp_bytes.as_slice()).unwrap();
     assert!(ImprintRef::try_from(&imp_bytes[..IMPRINT_LEN - 1]).is_err());
 
-    let ctx = Context::new(b"BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14 reference vector v1");
+    let ctx = Context::new(b"BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14 reference vector v1");
     let msg = b"hello, BLINCS-144";
     assert_eq!(id.verify(ctx, msg, sig), Ok(()));
 
@@ -54,9 +54,9 @@ fn reference_and_edge_vectors_verify_oneshot_and_streamed() {
     let wrong_id = SignetId::from_bytes(&wrong_id_bytes);
     assert_eq!(wrong_id.verify(ctx, msg, sig), Err(InvalidImprint));
 
-    // Mutate one byte in EVERY 20-byte chunk across all 9,712 B: every mutation rejects!
+    // Mutate one byte in EVERY 20-byte chunk across all 8,912 B: every mutation rejects!
     let mut buf = *sig.as_bytes();
-    for pos in (0..IMPRINT_LEN).step_by(20).chain([31usize, 51, 52, 4_472, 8_552, IMPRINT_LEN - 1]) {
+    for pos in (0..IMPRINT_LEN).step_by(20).chain([31usize, 32, 3_672, 7_752, IMPRINT_LEN - 1]) {
         buf[pos] ^= 0x80;
         assert_eq!(id.verify(ctx, msg, ImprintRef::from_bytes(&buf)), Err(InvalidImprint), "byte {pos} escaped");
         buf[pos] ^= 0x80;

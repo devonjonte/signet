@@ -1,4 +1,4 @@
-//! Signet (`BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14`, `BLINCS-144`, `PID = 0x59`) benchmark using
+//! Signet (`BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14`, `BLINCS-144`, `PID = 0x5C`) benchmark using
 //! bench-hashes' `clocks` crate: wall time and core cycles together, with background-load detection
 //! (`clocks::load`). All summaries are integer arithmetic over the run's totals (`sum(wall_ns) / sum(calls)`).
 

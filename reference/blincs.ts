@@ -1,6 +1,6 @@
 // EDUCATIONAL / SPECIFICATION-CONFORMANCE REFERENCE ONLY — FOR READING, NOT PRODUCTION EXECUTION.
 //
-// BLINCS-144 (BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14, PID = 0x59) verifier.
+// BLINCS-144 (BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14, PID = 0x5C) verifier.
 // Runs without dependencies under Node 24 native TypeScript type-stripping.
 
 import { readFileSync } from "node:fs";
@@ -79,13 +79,13 @@ const enc = new TextEncoder();
 export const derive = (ctx: string, m: Uint8Array): Uint8Array =>
   b3(toWords(b3(IV, DK_CTX, enc.encode(ctx)), 0, 32, 8), DK_MAT, m);
 
-// ---------------- BLINCS-144 (BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14, PID = 0x59) ----------------
-const PID = 0x59, N = 20, VK_LEN = 40, SALT_LEN = 32, SIG_LEN = 9712, MAX_CTX = 255;
+// ---------------- BLINCS-144 (BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14, PID = 0x5C) ----------------
+const PID = 0x5c, N = 20, VK_LEN = 40, SALT_LEN = 32, SIG_LEN = 8912, MAX_CTX = 255;
 const HT_HEIGHTS = [7, 7, 7, 7, 14] as const;
 const HT_SHIFTS = [0n, 7n, 14n, 21n, 28n] as const;
 const HYPER_MASK = (1n << 42n) - 1n;
 const WOTS_W = 16, WOTS_STEPS = 15, WOTS_LEN = 44, WOTS_SIGMA = 219;
-const FORS_K = 17, FORS_A = 12, FORS_T = 4096, FORS_LAYER = 0xff;
+const FORS_K = 14, FORS_A = 12, FORS_T = 4096, FORS_LAYER = 0xff;
 
 const CTX_CTX32 = "BLINCS-ctx32-v1";
 const SP = "Signet 2026-11-28 randomness: ";
@@ -160,7 +160,7 @@ function encodeWots(y: Uint8Array): number[] {
 
 function extractForsIndices(x: Uint8Array): number[] {
   let val = 0n;
-  for (let i = 31; i >= 0; i--) val = (val << 8n) | BigInt(x[i]);
+  for (let i = 28; i >= 8; i--) val = (val << 8n) | BigInt(x[i]);
   const out: number[] = [];
   for (let r = 0; r < FORS_K; r++) out.push(Number((val >> BigInt(12 * r)) & 0xfffn));
   return out;
@@ -190,20 +190,18 @@ export function verifyCtx32(vk: Uint8Array, ctx32: Uint8Array, message: Uint8Arr
   const root = vk.slice(N, VK_LEN);
   const kv = keyed(pKey, cat(new Uint8Array([PID, TAG_KDF_VK]), new Uint8Array(14), root));
   const r = sig.slice(0, SALT_LEN);
-  const kJ = sig.slice(SALT_LEN, SALT_LEN + N);
 
   const k1 = keyed(kv, cat(new Uint8Array([PID, TAG_KDF_MSG]), new Uint8Array(30), r, ctx32));
   const mu = keyed(k1, message);
+  const x = keyed(kv, cat(new Uint8Array([PID, TAG_H_SUBSET]), new Uint8Array(30), mu));
   let j = 0n;
-  for (let i = 7; i >= 0; i--) j = (j << 8n) | BigInt(mu[i]);
+  for (let i = 7; i >= 0; i--) j = (j << 8n) | BigInt(x[i]);
   j &= HYPER_MASK;
-
-  const x = keyed(kv, cat(new Uint8Array([PID, TAG_H_SUBSET, 0, 0]), u64le(j), kJ, mu));
   const indices = extractForsIndices(x);
 
   // FORS verification
-  let off = SALT_LEN + N;
-  const commit: Uint8Array[] = [kJ];
+  let off = SALT_LEN;
+  const commit: Uint8Array[] = [];
   for (let treeR = 0; treeR < FORS_K; treeR++) {
     const g = treeR * FORS_T + indices[treeR];
     const secret = sig.slice(off, off + N); off += N;

@@ -1,9 +1,9 @@
-//! Encoding and bit-extraction primitives for `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14` (`PID = 0x59`):
+//! Encoding and bit-extraction primitives for `BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14` (`PID = 0x5C`):
 //! - Deterministic Hypercube constant-sum Winternitz unranking (`HC16`: `w = 16, len = 44, Sigma = 219`,
-//!   `BLINCS144_SPEC.pdf` (`PID = 0x59`) §3.2) using a compact reachable-band 3-tier `U160` / `u128` / `u64`
+//!   `BLINCS144_SPEC.pdf` §3.2) using a compact reachable-band 3-tier `U160` / `u128` / `u64`
 //!   DP table initialized once on the heap (`~102 KiB`, zero binary ROM bloat, `< 8 KiB` one-time build stack,
 //!   `< 1 KiB` query stack, zero `u128` division).
-//! - LSB-first 12-bit FORS index extraction (`k = 17, a = 12`, `BLINCS144_SPEC.pdf` §3.1).
+//! - LSB-first 12-bit FORS index extraction (`k = 14, a = 12`, `BLINCS144_SPEC.pdf` §3.1).
 
 use std::sync::OnceLock;
 
@@ -28,7 +28,7 @@ const ROW43_MAX_D: usize = 14;
 const _: () = {
     assert!(N == 20 && WOTS_W == 16 && MAX_STEP == 15 && WOTS_LEN == 44 && WOTS_SIGMA == 219);
     assert!(U160_MAX_M == 42 && ROW43_MAX_D == 14 && S_LEN == 220);
-    assert!(FORS_K == 17 && FORS_A == 12 && FORS_K * FORS_A == 204);
+    assert!(FORS_K == 14 && FORS_A == 12 && FORS_K * FORS_A == 168);
 };
 
 #[derive(Clone, Copy)]
@@ -339,21 +339,21 @@ pub(crate) fn hc16_row43_bytes() -> Vec<u8> {
     out
 }
 
-/// Extract `k = 17` 12-bit FORS leaf indices `(x_0, ..., x_16)` in `[0, 4096)` from the first
-/// `204` LSB-first bits (`25.5` bytes; top 52 bits unused) of `x = H_SUBSET(...)`.
+/// Extract `k = 14` 12-bit FORS leaf indices `(x_0, ..., x_13)` in `[0, 4096)` from bytes
+/// `X[8..29]` (`168` LSB-first bits; `X[0..8]` carries `J` and `X[29..32]` is unused) of
+/// `X = 05 H_SUBSET(K_v; mu)` (`BLINCS144_SPEC.pdf` §3.1).
 #[inline]
 pub(crate) fn extract_fors_indices(x: &[u8; 32]) -> [u16; FORS_K] {
     let mut out = [0u16; FORS_K];
-    // Every pair of 12-bit indices occupies 3 bytes (24 bits): 17 indices = 8 pairs (24 B) + 1 odd (1.5 B).
-    for pair in 0..8usize {
-        let base = pair * 3;
+    // Every pair of 12-bit indices occupies 3 bytes (24 bits): 14 indices = 7 pairs = 21 bytes at X[8..29].
+    for pair in 0..7usize {
+        let base = 8 + pair * 3;
         let b0 = u16::from(x[base]);
         let b1 = u16::from(x[base + 1]);
         let b2 = u16::from(x[base + 2]);
         out[2 * pair] = b0 | ((b1 & 0x0F) << 8);
         out[2 * pair + 1] = (b1 >> 4) | (b2 << 4);
     }
-    out[16] = u16::from(x[24]) | ((u16::from(x[25]) & 0x0F) << 8);
     out
 }
 

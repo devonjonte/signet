@@ -1,10 +1,15 @@
-//! Internal BLINCS-144 hashing engine isolating all `blake3-servil-core` single-block, direct-load
-//! `N = 20` packed (`56 B`), Merkle pair-fold (`hash_pairs_20_trunc20`), and fixed/variable-length
-//! `36 B -> 20 B` SIMD chain primitives behind one narrow boundary.
+//! Internal `BLINCS-144-0x5C` hashing engine isolating all `blake3-servil-core` single-block,
+//! direct-load `N = 20` packed (`56 B`), Merkle pair-fold (`hash_pairs_20_trunc20`), Merkle path
+//! climb (`hash_merkle_path_20`), and fixed/variable-length `36 B -> 20 B` SIMD chain primitives
+//! behind one narrow boundary.
 
-use crate::params::{N, WOTS_STEPS, first_n};
+#[cfg(test)]
+use crate::params::first_n;
+use crate::params::{N, WOTS_STEPS};
+#[cfg(test)]
+use blake3_servil_core::BLOCK_LEN;
+use blake3_servil_core::Mode;
 use blake3_servil_core::throughput::TreeHasher;
-use blake3_servil_core::{BLOCK_LEN, Mode};
 
 /// Minimum batch size routed through `Dispatch::Bulk` (below this, `Dispatch::OnCore` avoids
 /// wide-unit setup overhead on tiny Merkle tail levels).
@@ -43,6 +48,7 @@ impl HashEngine {
     }
 
     /// Hash a single-block (`<= 64`-byte) message using the prepared `TreeHasher` key schedule.
+    #[cfg(test)]
     #[inline]
     pub(crate) fn hash_short(&self, bytes: &[u8]) -> [u8; 32] {
         assert!(bytes.len() <= BLOCK_LEN);
@@ -50,6 +56,7 @@ impl HashEngine {
     }
 
     /// Hash a single-block (`<= 64`-byte) message and truncate to `N = 20` bytes.
+    #[cfg(test)]
     #[inline]
     pub(crate) fn hash_short_n(&self, bytes: &[u8]) -> [u8; N] {
         first_n(&self.hash_short(bytes))
@@ -71,6 +78,13 @@ impl HashEngine {
         let count = u32::try_from(out20.len()).expect("pair batch count fits u32");
         assert!(start_u.checked_add(count).is_some(), "hash_pairs_20 start_u + count overflow");
         self.hasher.hash_pairs_20_trunc20(prefix12, start_u, children, out20);
+    }
+
+    /// Climb `siblings.len()` Merkle authentication-path levels (`56 B -> 20 B` per level) via
+    /// `TreeHasher::hash_merkle_path_20`.
+    #[inline]
+    pub(crate) fn hash_merkle_path(&self, prefix12: &[u8; 12], start_h: u8, leaf_index: u64, leaf: &[u8; N], siblings: &[[u8; N]]) -> [u8; N] {
+        self.hasher.hash_merkle_path_20(prefix12, start_h, leaf_index, leaf, siblings)
     }
 
     /// Hash `inits.len()` 36-byte `FORS_LEAF` inputs (`header16 || secret20`) directly into

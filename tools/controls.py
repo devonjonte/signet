@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Planted-fault positive controls for Signet BLINCS-144 (BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14, PID = 0x59).
+"""Planted-fault positive controls for Signet BLINCS-144 (BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14, PID = 0x5C).
 
 Runs all mutations inside a disposable temporary copy (sharing target/ for speed),
 so the main repository checkout is never modified even if interrupted.
@@ -29,10 +29,10 @@ CONTROLS = [
         "coding_winternitz_and_fors_indices_are_exact",
     ),
     (
-        "FORS 12-bit index 16 extraction in extract_fors_indices()",
+        "FORS 12-bit pair extraction reads X[8..29] in extract_fors_indices()",
         "src/coding.rs",
-        "    out[16] = u16::from(x[24]) | ((u16::from(x[25]) & 0x0F) << 8);",
-        "    out[16] = 0;",
+        "        let base = 8 + pair * 3;",
+        "        let base = pair * 3;",
         "coding_winternitz_and_fors_indices_are_exact",
     ),
     (
@@ -71,10 +71,10 @@ CONTROLS = [
         "context_validation_ctx32_and_error_contracts",
     ),
     (
-        "H_COMMIT_NODE binds K_J as leaf 0 in h_commit()",
+        "H_COMMIT_NODE promotes odd 7th node at h = 1 in h_commit()",
         "src/few_time.rs",
-        "    buf_a[0] = *k_j;",
-        "    let _ = k_j;",
+        "    buf_a[3] = buf_b[6];",
+        "    buf_a[3] = [0u8; N];",
         "every_signature_region_is_checked",
     ),
     (

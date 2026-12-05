@@ -1,5 +1,5 @@
 //! Signet (BLINCS-144) — a Rust implementation of **BLINCS-144**
-//! (`BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14`, `PID = 0x59`), a >= 144-bit stateless
+//! (`BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14`, `PID = 0x5C`), a >= 144-bit stateless
 //! hash-based post-quantum signature algorithm on BLAKE3 with deterministic Hypercube (`HC16`) WOTS.
 //!
 //! **Pre-1.0 experimental software (unsupported):** formats, context strings, and APIs may change
@@ -10,13 +10,13 @@
 //! see `SPEC.md` for bounds). Runs strictly on the calling thread (`blake3-servil-core`; no
 //! background worker threads) with 20-byte (`160`-bit, `5 × u32`) tree nodes, a 5-layer
 //! `(7, 7, 7, 7, 14)` Hypercube `HC16` Winternitz hypertree (`w = 16, len = 44, Sigma = 219`,
-//! `320 KiB` cached layer-4 internal Merkle nodes), and a `17 × 2¹²` FORS forest (`9,712`-byte
+//! `320 KiB` cached layer-4 internal Merkle nodes), and a `14 × 2¹²` FORS forest (`8,912`-byte
 //! fixed-length imprints).
 //! Supported platforms: Linux (`x86_64`, `aarch64`) and macOS (`x86_64`, `aarch64`).
 //!
 //! Because a cryptographic key is a transferable bearer authority rather than a person's handwritten
 //! signature, this API calls the secret a [`Signet`], its 40-byte self-certifying identifier a
-//! [`SignetId`] (which names which signet you mean and verifies its imprints), and the 9,712-byte
+//! [`SignetId`] (which names which signet you mean and verifies its imprints), and the 8,912-byte
 //! proof an [`Imprint`]. Pass a domain-separating [`Context`] (either a variable-length `0..=255` B
 //! label mapped via `BLAKE3_derive_key("BLINCS-ctx32-v1", ctx)`, with [`Context::EMPTY`] mapping to
 //! `0^32`, or a raw 32-byte normative `ctx32` via [`Context::from_ctx32`]) and the original message
@@ -77,8 +77,8 @@ use engine::Dispatch;
 use few_time::fors_verify;
 use one_time::{build_top_cache, sign_superwave, verify_layer};
 use params::{
-    BottomAddr, CTX_CTX32, CTX_GENERATE_SIGNET, CTX_PUBLIC_SEED, FORS_SECTION_LEN, Layer, N, PublicKey, SALT_LEN, SecretKey, WIRE_FORS_OFF, WIRE_KJ_OFF,
-    derive_key, ensure_init, first_n, h_subset_input, kdf_msg_input, keyed,
+    BottomAddr, CTX_CTX32, CTX_GENERATE_SIGNET, CTX_PUBLIC_SEED, FORS_SECTION_LEN, Layer, N, PublicKey, SALT_LEN, SecretKey, WIRE_FORS_OFF, derive_key,
+    ensure_init, first_n, h_subset_input, kdf_msg_input, keyed,
 };
 use randomness::read_os_randomness;
 use std::array::TryFromSliceError;
@@ -251,34 +251,30 @@ pub(crate) fn compute_k1(kv: &[u8; 32], r: &[u8; SALT_LEN], ctx32: &[u8; CTX32_L
     keyed(kv, &input)
 }
 
-/// Derive the 32-byte FORS subset digest `X = 05 H_SUBSET(K_v; J, K_J, mu)`.
-pub(crate) fn compute_subset_digest(kv: &[u8; 32], j: BottomAddr, k_j: &[u8; N], mu: &[u8; 32]) -> [u8; 32] {
-    let input = h_subset_input(j, k_j, mu);
+/// Derive the 32-byte joint address and FORS subset digest `X = 05 H_SUBSET(K_v; mu)`.
+pub(crate) fn compute_subset_digest(kv: &[u8; 32], mu: &[u8; 32]) -> [u8; 32] {
+    let input = h_subset_input(mu);
     keyed(kv, &input)
 }
 
-/// A 9,712-byte `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14` imprint (proof produced by pressing a [`Signet`] onto a context and message).
+/// An 8,912-byte `BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14` (`PID = 0x5C`) imprint (proof produced by pressing a [`Signet`] onto a context and message).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Imprint([u8; IMPRINT_LEN]);
 
 impl Imprint {
-    /// Wrap a raw 9,712-byte imprint array.
+    /// Wrap a raw 8,912-byte imprint array.
     #[must_use]
     pub fn from_bytes(bytes: &[u8; IMPRINT_LEN]) -> Self {
         Self(*bytes)
     }
 
-    /// Borrow the raw 9,712 imprint bytes.
+    /// Borrow the raw 8,912 imprint bytes.
     pub fn as_bytes(&self) -> &[u8; IMPRINT_LEN] {
         &self.0
     }
 
     fn salt(&self) -> &[u8; SALT_LEN] {
         self.0[..SALT_LEN].try_into().unwrap()
-    }
-
-    fn subset_key(&self) -> &[u8; N] {
-        self.0[WIRE_KJ_OFF..WIRE_KJ_OFF + N].try_into().unwrap()
     }
 
     fn fors(&self) -> &[u8; FORS_SECTION_LEN] {
@@ -307,7 +303,7 @@ impl fmt::Debug for Imprint {
     }
 }
 
-/// A publisher's self-certifying 40-byte identifier and its complete `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14`
+/// A publisher's self-certifying 40-byte identifier and its complete `BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14`
 /// verifying key (`pk_seed || root`), caching `K_v = KDF_VK(P; root)` once per handle.
 ///
 /// Receiving a `SignetId` does not authenticate the sender: obtain the expected `SignetId` from a
@@ -404,11 +400,10 @@ impl SignetId {
         if !ct_eq_32(imprint.salt(), expected_r) {
             return Err(InvalidImprint);
         }
-        let j = BottomAddr::from_mu(mu);
-        let k_j = imprint.subset_key();
-        let x = compute_subset_digest(&self.kv, j, k_j, mu);
+        let x = compute_subset_digest(&self.kv, mu);
+        let j = BottomAddr::from_x(&x);
         let public = self.public_key.engine(Dispatch::OnCore);
-        let mut node = fors_verify(&public, j, k_j, &x, imprint.fors());
+        let mut node = fors_verify(&public, j, &x, imprint.fors());
         for layer in Layer::ALL {
             node = verify_layer(&public, layer, j, &node, imprint.layer(layer));
         }
@@ -416,7 +411,7 @@ impl SignetId {
     }
 }
 
-/// A `BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14` signet (bearer authority derived from a 32-byte master
+/// A `BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14` (`PID = 0x5C`) signet (bearer authority derived from a 32-byte master
 /// seed, retaining the `320 KiB` cached layer-4 internal Merkle nodes in memory).
 pub struct Signet {
     seed: [u8; SEED_LEN],
@@ -488,12 +483,11 @@ impl Signet {
 
     fn build_imprint(&self, r: &[u8; SALT_LEN], mu: &[u8; 32]) -> Imprint {
         assert!(ct_eq_n(&self.top_cache[1], self.id.root()), "internal error: layer-4 cache root mismatch");
-        let j = BottomAddr::from_mu(mu);
-        let k_j = self.secret_key.derive_subset_key(j);
-        let x = compute_subset_digest(&self.id.kv, j, &k_j, mu);
+        let x = compute_subset_digest(&self.id.kv, mu);
+        let j = BottomAddr::from_x(&x);
         let mut sig = [0u8; IMPRINT_LEN];
         sig[..SALT_LEN].copy_from_slice(r);
-        sign_superwave(&self.secret_key, &self.id.public_key, &k_j, j, &x, &self.top_cache, &mut sig);
+        sign_superwave(&self.secret_key, &self.id.public_key, j, &x, &self.top_cache, &mut sig);
         Imprint(sig)
     }
 

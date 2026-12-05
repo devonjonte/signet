@@ -5,15 +5,15 @@ use crate::params::{
     BottomAddr, DomainTag, FORS_A, FORS_K, FORS_LAYER_BYTE, FORS_RECORD_LEN, FORS_SECTION_LEN, FORS_T, N, PublicKey, SecretKey, domain_prefix12,
 };
 
-const COMMIT_LEAVES: usize = 1 + FORS_K;
+const COMMIT_LEAVES: usize = FORS_K;
 const FORS_TREE_PAIRS: usize = FORS_T / 2;
-/// Height at which per-tree FORS construction hands off its `64`-node frontier (`17 * 64 * 20 B = 21.8 KiB`,
-/// L1-resident) to a single cross-tree SIMD lockstep sweep (`1088 -> 544 -> 272 -> 136 -> 68 -> 34 -> 17`).
+/// Height at which per-tree FORS construction hands off its `64`-node frontier (`14 * 64 * 20 B = 17.9 KiB`,
+/// L1-resident) to a single cross-tree SIMD lockstep sweep (`896 -> 448 -> 224 -> 112 -> 56 -> 28 -> 14`).
 const FORS_SPLIT_HEIGHT: usize = 6;
 const FORS_FRONTIER_WIDTH: usize = FORS_T >> FORS_SPLIT_HEIGHT;
 
 const _: () = {
-    assert!(COMMIT_LEAVES == 18);
+    assert!(COMMIT_LEAVES == 14 && FORS_K == 14);
     assert!(FORS_SPLIT_HEIGHT < FORS_A && FORS_SPLIT_HEIGHT.is_multiple_of(2));
     assert!((FORS_A - FORS_SPLIT_HEIGHT).is_multiple_of(2) && FORS_A.is_multiple_of(2));
     assert!(FORS_T == (1usize << FORS_A));
@@ -28,48 +28,33 @@ const _: () = {
     assert!(WOTS_SCRATCH_BUF_A >= FORS_K * FORS_FRONTIER_WIDTH / 2);
 };
 
-/// Fold the 18-element commitment leaf array `(K_J, root_0, ..., root_16)` via 17 calls to
-/// `0A H_COMMIT_NODE` with odd-singleton promotion at child heights `h = 1, 2, 3`
-/// (`18 -> 9 -> 5 -> 3 -> 2 -> 1`, `BLINCS144_SPEC.pdf` §3.1), ping-ponging without copies.
-pub(crate) fn h_commit(engine: &HashEngine, j: BottomAddr, k_j: &[u8; N], roots: &[[u8; N]; FORS_K]) -> [u8; N] {
-    let mut buf_a = [[0u8; N]; COMMIT_LEAVES];
-    buf_a[0] = *k_j;
-    buf_a[1..].copy_from_slice(roots);
+/// Fold the 14 FORS tree roots `(root_0, ..., root_13)` via 13 calls to `0A H_COMMIT_NODE`
+/// (`14 -> 7 -> 4 -> 2 -> 1`, promoting the odd 7th node at `h = 1`, `BLINCS144_SPEC.pdf` §3.1).
+pub(crate) fn h_commit(engine: &HashEngine, j: BottomAddr, roots: &[[u8; N]; FORS_K]) -> [u8; N] {
     let mut buf_b = [[0u8; N]; COMMIT_LEAVES / 2];
+    let mut buf_a = [[0u8; N]; 4];
 
     let mut prefix = domain_prefix12(DomainTag::HCommitNode, 0, 0, j.as_u64());
-    // h = 0: 18 -> 9 (buf_a -> buf_b)
-    engine.hash_pairs_20(&prefix, 0, &buf_a, &mut buf_b);
-    // h = 1: 9 -> 4 hashed + promote buf_b[8] = 5 (buf_b[..8] -> buf_a[..4], buf_a[4] = buf_b[8])
+    // h = 0: 14 -> 7 (roots -> buf_b[..7])
+    engine.hash_pairs_20(&prefix, 0, roots, &mut buf_b);
+    // h = 1: 7 -> 3 hashed + promote buf_b[6] = 4 (buf_b[..6] -> buf_a[..3], buf_a[3] = buf_b[6])
     prefix[3] = 1;
-    engine.hash_pairs_20(&prefix, 0, &buf_b[..8], &mut buf_a[..4]);
-    buf_a[4] = buf_b[8];
-    // h = 2: 5 -> 2 hashed + promote buf_a[4] = 3 (buf_a[..4] -> buf_b[..2], buf_b[2] = buf_a[4])
+    engine.hash_pairs_20(&prefix, 0, &buf_b[..6], &mut buf_a[..3]);
+    buf_a[3] = buf_b[6];
+    // h = 2: 4 -> 2 (buf_a[..4] -> buf_b[..2])
     prefix[3] = 2;
-    engine.hash_pairs_20(&prefix, 0, &buf_a[..4], &mut buf_b[..2]);
-    buf_b[2] = buf_a[4];
-    // h = 3: 3 -> pair (buf_b[0], buf_b[1]) -> h3, promote buf_b[2]
-    let mut buf56 = [0u8; 56];
-    prefix[3] = 3;
-    buf56[..12].copy_from_slice(&prefix);
-    buf56[16..36].copy_from_slice(&buf_b[0]);
-    buf56[36..56].copy_from_slice(&buf_b[1]);
-    let h3 = engine.hash_short_n(&buf56);
-    // h = 4: 2 -> pair (h3, buf_b[2]) -> val_0
-    buf56[3] = 4;
-    buf56[16..36].copy_from_slice(&h3);
-    buf56[36..56].copy_from_slice(&buf_b[2]);
-    engine.hash_short_n(&buf56)
+    engine.hash_pairs_20(&prefix, 0, &buf_a, &mut buf_b[..2]);
+    // h = 3: 2 -> 1 via pruned 1-level Merkle climb (zero copy)
+    engine.hash_merkle_path(&prefix, 3, 0, &buf_b[0], &buf_b[1..2])
 }
 
-/// Build all `k = 17` FORS trees (`4,096` leaves each, reusing the caller's thread-local
-/// L2-resident `WotsTileScratch` with zero extra allocations), write the 17 × 260-byte FORS
+/// Build all `k = 14` FORS trees (`4,096` leaves each, reusing the caller's thread-local
+/// L2-resident `WotsTileScratch` with zero extra allocations), write the 14 × 260-byte FORS
 /// records (`leaf_secret || 12 siblings bottom-to-top`) into `fors_out`, and return `val_0`.
 pub(crate) fn fors_sign(
     secret: &SecretKey,
     public: &PublicKey,
     j: BottomAddr,
-    k_j: &[u8; N],
     x: &[u8; 32],
     sc: &mut WotsTileScratch,
     fors_out: &mut [u8; FORS_SECTION_LEN],
@@ -137,7 +122,7 @@ pub(crate) fn fors_sign(
         frontier[r * FORS_FRONTIER_WIDTH..(r + 1) * FORS_FRONTIER_WIDTH].copy_from_slice(&cur[..FORS_FRONTIER_WIDTH]);
     }
 
-    // 4. Climb upper heights `6..12` across all 17 FORS trees in lockstep (`544 -> 272 -> 136 -> 68 -> 34 -> 17`),
+    // 4. Climb upper heights `6..12` across all 14 FORS trees in lockstep (`448 -> 224 -> 112 -> 56 -> 28 -> 14`),
     //    ping-ponging `frontier` (`buf_b`) and `next` (`buf_a`) with zero copies.
     let mut width = FORS_FRONTIER_WIDTH;
     let mut in_frontier = true;
@@ -165,16 +150,16 @@ pub(crate) fn fors_sign(
     assert!(in_frontier && width == 1);
 
     let roots: [[u8; N]; FORS_K] = frontier[..FORS_K].try_into().unwrap();
-    h_commit(&core, j, k_j, &roots)
+    h_commit(&core, j, &roots)
 }
 
-/// Zero-allocation stack-batched FORS verifier: recovers `root_0..root_16` from the 17 × 260-byte
-/// FORS wire records and folds `(K_J, root_0, ..., root_16)` into `val_0`.
-pub(crate) fn fors_verify(engine: &HashEngine, j: BottomAddr, k_j: &[u8; N], x: &[u8; 32], fors_sig: &[u8; FORS_SECTION_LEN]) -> [u8; N] {
+/// Zero-allocation stack-batched FORS verifier: recovers `root_0..root_13` from the 14 × 260-byte
+/// FORS wire records and folds `(root_0, ..., root_13)` into `val_0`.
+pub(crate) fn fors_verify(engine: &HashEngine, j: BottomAddr, x: &[u8; 32], fors_sig: &[u8; FORS_SECTION_LEN]) -> [u8; N] {
     let indices = extract_fors_indices(x);
     let j_u64 = j.as_u64();
 
-    // 1. Batch all 17 FORS_LEAF hashes (36 B -> 20 B) on stack.
+    // 1. Batch all 14 FORS_LEAF hashes (36 B -> 20 B) on stack.
     let leaf_pfx = domain_prefix12(DomainTag::ForsLeaf, 0, 0, j_u64);
     let mut leaf_in = [[0u8; 36]; FORS_K];
     let mut cur = [[0u8; N]; FORS_K];
@@ -187,7 +172,7 @@ pub(crate) fn fors_verify(engine: &HashEngine, j: BottomAddr, k_j: &[u8; N], x: 
     }
     engine.hash_fors_leaves(&leaf_in, &mut cur);
 
-    // 2. Climb all 12 levels across all 17 trees in 12 stack-batched SIMD calls (56 B -> 20 B),
+    // 2. Climb all 12 levels across all 14 trees in 12 stack-batched SIMD calls (56 B -> 20 B),
     //    pre-filling the constant 12-byte domain prefix once and ping-ponging `cur` / `next`.
     let node_pfx = domain_prefix12(DomainTag::Node, FORS_LAYER_BYTE, 0, j_u64);
     let mut msgs56 = [[0u8; 56]; FORS_K];
@@ -221,5 +206,5 @@ pub(crate) fn fors_verify(engine: &HashEngine, j: BottomAddr, k_j: &[u8; N], x: 
         }
     }
 
-    h_commit(engine, j, k_j, &cur)
+    h_commit(engine, j, &cur)
 }

@@ -19,7 +19,7 @@ cast_possible_wrap = "deny"
 name = "signet"
 version = "0.1.0"
 edition = "2024"
-description = "Signet (BLINCS-144-0x59): Rust implementation of BLINCS-144-0x59 Hypercube HC16 (BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14, PID = 0x59), stateless hash-based post-quantum signatures on BLAKE3."
+description = "Signet (BLINCS-144-0x5C): Rust implementation of BLINCS-144-0x5C Hypercube HC16 (BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14, PID = 0x5C), stateless hash-based post-quantum signatures on BLAKE3."
 repository = "https://github.com/servil-software-factory/signet"
 license = "MIT OR Apache-2.0 OR TGPPL-1.0" # OR BOSL-1.0, see LICENSE-BOSL.txt
 readme = "README.md"
