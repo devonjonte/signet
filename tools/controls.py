@@ -175,6 +175,13 @@ CONTROLS = [
         "        let _ = (node, root);\n        Ok(())",
         "reference_and_edge_vectors_verify_oneshot_and_streamed",
     ),
+    (
+        "signet-verify backend::ensure_init initializes blake3-servil-core",
+        "crates/signet-verify/src/lib.rs",
+        "        blake3_servil_core::initialize();",
+        "        // stripped",
+        "verify_alone_initializes_blake3_in_fresh_process",
+    ),
 ]
 
 

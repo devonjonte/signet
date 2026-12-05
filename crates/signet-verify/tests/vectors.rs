@@ -118,3 +118,49 @@ fn reference_and_edge_vectors_verify_oneshot_and_streamed() {
         }
     }
 }
+
+#[test]
+fn verify_alone_initializes_blake3_in_fresh_process() {
+    let id = SignetId::from_bytes(&[0u8; SIGNET_ID_LEN]);
+    let imp = [0u8; IMPRINT_LEN];
+    assert_eq!(id.verify(Context::EMPTY, b"hello", ImprintRef::from_bytes(&imp)), Err(InvalidImprint));
+}
+
+#[test]
+fn verifier_alone_initializes_blake3_in_fresh_process() {
+    let id = SignetId::from_bytes(&[0u8; SIGNET_ID_LEN]);
+    let imp = [0u8; IMPRINT_LEN];
+    let mut v = id.verifier(Context::EMPTY, ImprintRef::from_bytes(&imp));
+    v.update(b"hello").unwrap();
+    assert_eq!(v.finalize(), Err(StreamVerifyError::InvalidImprint));
+}
+
+#[test]
+fn context_to_ctx32_alone_initializes_blake3_in_fresh_process() {
+    let ctx32 = Context::new(b"example-context").to_ctx32();
+    let want: [u8; CTX32_LEN] = hex_decode("0f5347afd4de58315f8fbd1046730c70b6cfd8fbf1a68ba4a53affe91c962bc6").try_into().unwrap();
+    assert_eq!(ctx32, want);
+}
+
+#[test]
+fn verifier_auto_traits_and_128kib_stack_budget() {
+    fn assert_ssu<T: Send + Sync + Unpin>() {}
+    assert_ssu::<SignetId>();
+    assert_ssu::<Context<'_>>();
+    assert_ssu::<ImprintRef<'_>>();
+    assert_ssu::<signet_verify::Verifier<'_>>();
+    assert!(core::mem::size_of::<signet_verify::Verifier<'_>>() <= 32 * 1024);
+
+    let handle = std::thread::Builder::new()
+        .stack_size(128 * 1024)
+        .spawn(|| {
+            let id = SignetId::from_bytes(&[0u8; SIGNET_ID_LEN]);
+            let imp = [0u8; IMPRINT_LEN];
+            assert_eq!(id.verify(Context::EMPTY, b"stack-check", ImprintRef::from_bytes(&imp)), Err(InvalidImprint));
+            let mut v = id.verifier(Context::new(b"example-context"), ImprintRef::from_bytes(&imp));
+            v.update(b"stack-check").unwrap();
+            assert_eq!(v.finalize(), Err(StreamVerifyError::InvalidImprint));
+        })
+        .unwrap();
+    handle.join().unwrap();
+}

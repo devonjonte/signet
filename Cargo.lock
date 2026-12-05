@@ -117,6 +117,7 @@ name = "signet-verify"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "blake3-servil-core",
  "constant_time_eq",
 ]
 
