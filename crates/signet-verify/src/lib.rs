@@ -7,11 +7,15 @@
 //! This crate verifies [`ImprintRef`] signatures against an expected [`SignetId`] and application
 //! [`Context`] (either a variable-length `0..=255` B label mapped via
 //! `BLAKE3_derive_key("BLINCS-ctx32-v1", ctx)`, with [`Context::EMPTY`] mapping to `0^32`, or a
-//! raw 32-byte normative `ctx32` via [`Context::from_ctx32`]) using pure-Rust BLAKE3 (`blake3`
-//! with `default-features = false`, `features = ["pure"]`), zero static ROM tables (deriving the
-//! 4,400-byte `T[43, 0..219]` Hypercube row in-place on the stack — ~8.8 KiB peak with the
-//! working peel copy — and peeling rows per `BLINCS144_SPEC.pdf` (`PID = 0x59`) §3.2), zero `std`, zero
-//! `alloc`, and zero `unsafe`.
+//! raw 32-byte normative `ctx32` via [`Context::from_ctx32`]) using strictly single-threaded
+//! `#![no_std]` [`blake3_servil_core`] (`=0.15.0`, `default-features = false`) on 64-bit
+//! little-endian `x86_64`, `aarch64`, and `riscv64` targets (Linux GNU/musl, macOS `aarch64`, and
+//! bare-metal `none`) — and pure-Rust `blake3` (`=1.8.7`, `default-features = false`,
+//! `features = ["pure"]`) on all other targets including freestanding `wasm32-unknown-unknown` and
+//! `thumbv7em-none-eabihf` — with zero static ROM tables (deriving the 4,400-byte
+//! `T[43, 0..=219]` Hypercube row in-place on the stack and peeling rows per `BLINCS144_SPEC.pdf`
+//! (`PID = 0x59`) §3.2), zero `std`, zero `alloc`, and zero `unsafe` in this crate
+//! (`#![forbid(unsafe_code)]`).
 //!
 //! Both one-shot slice verification ([`SignetId::verify`]) and single-pass incremental streaming
 //! verification ([`SignetId::verifier`] -> [`Verifier::update`] -> [`Verifier::finalize`]) are
@@ -90,6 +94,148 @@ enum DomainTag {
     KdfVk = 0x0B,
 }
 
+#[cfg(all(
+    target_endian = "little",
+    target_pointer_width = "64",
+    any(
+        all(target_arch = "x86_64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "none")),
+        all(target_arch = "aarch64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "macos", target_os = "none")),
+        all(target_arch = "riscv64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "none")),
+    )
+))]
+mod backend {
+    use super::{DomainTag, N, PID, WOTS_LEN, WOTS_STEPS, domain_header};
+    use blake3_servil_core::{Mode, convenience, throughput::TreeHasher};
+
+    pub(super) type StreamHasher = convenience::Hasher;
+
+    #[inline]
+    fn domain_prefix12(tag: DomainTag, a: u8, b: u8, index: u64) -> [u8; 12] {
+        let mut out = [0u8; 12];
+        out[0] = PID;
+        out[1] = tag as u8;
+        out[2] = a;
+        out[3] = b;
+        out[4..12].copy_from_slice(&index.to_le_bytes());
+        out
+    }
+
+    #[inline]
+    pub(super) fn ensure_init() {
+        blake3_servil_core::initialize();
+    }
+
+    #[inline]
+    pub(super) fn derive_key(ctx: &str, data: &[u8]) -> [u8; 32] {
+        *convenience::hash_with(Mode::DeriveKey(ctx), data).as_bytes()
+    }
+
+    #[inline]
+    pub(super) fn keyed(key: &[u8; 32], data: &[u8]) -> [u8; 32] {
+        *convenience::hash_with(Mode::Keyed(key), data).as_bytes()
+    }
+
+    #[inline]
+    pub(super) fn new_keyed_stream(key: &[u8; 32]) -> StreamHasher {
+        // `None`: strictly single-threaded, no worker pool.
+        convenience::Hasher::new(Mode::Keyed(key), None)
+    }
+
+    // Contract (`blake3-servil-core`): `hash_pairs_20_trunc20(&pfx12, 0, children, parents)`
+    // hashes `pfx12 || LE32(u) || children[2u] || children[2u + 1]` (56 B) -> first 20 B.
+    #[inline(never)]
+    pub(super) fn hash_pairs_20(p: &[u8; 32], tag: DomainTag, layer: u8, h: u8, index: u64, children: &[[u8; N]], parents: &mut [[u8; N]]) {
+        let pfx = domain_prefix12(tag, layer, h, index);
+        TreeHasher::new(Mode::Keyed(p)).on_this_core().hash_pairs_20_trunc20(&pfx, 0, children, parents);
+    }
+
+    // Contract (`blake3-servil-core`): `hash_chains_varlen_36_trunc20(&init, &steps, out)`
+    // iterates `init[c][12..16]` as LE32 counter + feeds truncated 20 B digest back into
+    // `init[c][16..36]` for `steps[c]` rounds, returning `init[c][16..36]` unchanged if `steps[c] == 0`.
+    #[inline(never)]
+    pub(super) fn verify_wots_chains(p: &[u8; 32], layer: u8, global_idx: u64, digits: &[u8; WOTS_LEN], layer_sig: &[u8], out: &mut [[u8; N]; WOTS_LEN]) {
+        let mut init = [[0u8; 36]; WOTS_LEN];
+        let mut steps = [0u32; WOTS_LEN];
+        for (c, &v_c) in digits.iter().enumerate() {
+            let start = WOTS_STEPS - v_c;
+            init[c][..16].copy_from_slice(&domain_header(DomainTag::ChainStep, layer, u8::try_from(c).unwrap(), global_idx, u32::from(start)));
+            init[c][16..36].copy_from_slice(&layer_sig[c * N..(c + 1) * N]);
+            steps[c] = u32::from(v_c);
+        }
+        TreeHasher::new(Mode::Keyed(p)).on_this_core().hash_chains_varlen_36_trunc20(&init, &steps, out);
+    }
+
+    #[cfg(test)]
+    pub(super) fn hash_plain(data: &[u8]) -> [u8; 32] {
+        *convenience::hash(data).as_bytes()
+    }
+}
+
+#[cfg(not(all(
+    target_endian = "little",
+    target_pointer_width = "64",
+    any(
+        all(target_arch = "x86_64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "none")),
+        all(target_arch = "aarch64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "macos", target_os = "none")),
+        all(target_arch = "riscv64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "none")),
+    )
+)))]
+mod backend {
+    use super::{DomainTag, N, WOTS_LEN, WOTS_STEPS, domain_header, first_n};
+
+    pub(super) type StreamHasher = blake3::Hasher;
+
+    #[inline]
+    pub(super) fn ensure_init() {}
+
+    #[inline]
+    pub(super) fn derive_key(ctx: &str, data: &[u8]) -> [u8; 32] {
+        blake3::derive_key(ctx, data)
+    }
+
+    #[inline]
+    pub(super) fn keyed(key: &[u8; 32], data: &[u8]) -> [u8; 32] {
+        *blake3::keyed_hash(key, data).as_bytes()
+    }
+
+    #[inline]
+    pub(super) fn new_keyed_stream(key: &[u8; 32]) -> StreamHasher {
+        blake3::Hasher::new_keyed(key)
+    }
+
+    #[inline(never)]
+    pub(super) fn hash_pairs_20(p: &[u8; 32], tag: DomainTag, layer: u8, h: u8, index: u64, children: &[[u8; N]], parents: &mut [[u8; N]]) {
+        let mut b56 = [0u8; 56];
+        for (u, dst) in parents.iter_mut().enumerate() {
+            b56[..16].copy_from_slice(&domain_header(tag, layer, h, index, u32::try_from(u).unwrap()));
+            b56[16..36].copy_from_slice(&children[2 * u]);
+            b56[36..56].copy_from_slice(&children[2 * u + 1]);
+            *dst = first_n(&keyed(p, &b56));
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn verify_wots_chains(p: &[u8; 32], layer: u8, global_idx: u64, digits: &[u8; WOTS_LEN], layer_sig: &[u8], out: &mut [[u8; N]; WOTS_LEN]) {
+        let mut b36 = [0u8; 36];
+        for (c, &v_c) in digits.iter().enumerate() {
+            let mut cur = [0u8; N];
+            cur.copy_from_slice(&layer_sig[c * N..(c + 1) * N]);
+            let start = WOTS_STEPS - v_c;
+            for pos in start..WOTS_STEPS {
+                b36[..16].copy_from_slice(&domain_header(DomainTag::ChainStep, layer, u8::try_from(c).unwrap(), global_idx, u32::from(pos)));
+                b36[16..36].copy_from_slice(&cur);
+                cur = first_n(&keyed(p, &b36));
+            }
+            out[c] = cur;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn hash_plain(data: &[u8]) -> [u8; 32] {
+        *blake3::hash(data).as_bytes()
+    }
+}
+
 #[inline]
 fn first_n(full: &[u8; 32]) -> [u8; N] {
     let mut out = [0u8; N];
@@ -99,7 +245,7 @@ fn first_n(full: &[u8; 32]) -> [u8; N] {
 
 #[inline]
 fn keyed(key: &[u8; 32], data: &[u8]) -> [u8; 32] {
-    *blake3::keyed_hash(key, data).as_bytes()
+    backend::keyed(key, data)
 }
 
 #[inline]
@@ -278,16 +424,12 @@ fn extract_fors_indices(x: &[u8; 32]) -> [u16; FORS_K] {
 /// Fold `nodes[..width]` in adjacent ordered pairs under `tag` and `layer`, promoting any
 /// trailing unpaired node unchanged (`H_COMMIT_NODE` 18 -> 1 and `WOTS_OTK_NODE` 44 -> 1).
 fn fold_odd_promote(p: &[u8; 32], tag: DomainTag, layer: u8, index: u64, nodes: &mut [[u8; N]], mut width: usize) -> [u8; N] {
-    let mut b56 = [0u8; 56];
+    let mut next = [[0u8; N]; WOTS_LEN / 2];
     let mut h = 0u8;
     while width > 1 {
         let parents = width / 2;
-        for u in 0..parents {
-            b56[..16].copy_from_slice(&domain_header(tag, layer, h, index, u32::try_from(u).unwrap()));
-            b56[16..36].copy_from_slice(&nodes[2 * u]);
-            b56[36..56].copy_from_slice(&nodes[2 * u + 1]);
-            nodes[u] = keyed_n(p, &b56);
-        }
+        backend::hash_pairs_20(p, tag, layer, h, index, &nodes[..parents * 2], &mut next[..parents]);
+        nodes[..parents].copy_from_slice(&next[..parents]);
         if (width & 1) == 1 {
             nodes[parents] = nodes[width - 1];
             width = parents + 1;
@@ -362,7 +504,10 @@ impl<'a> Context<'a> {
     pub fn to_ctx32(&self) -> [u8; CTX32_LEN] {
         match self.0 {
             ContextKind::Label([]) => [0u8; CTX32_LEN],
-            ContextKind::Label(b) => blake3::derive_key(CTX_CTX32, b),
+            ContextKind::Label(b) => {
+                backend::ensure_init();
+                backend::derive_key(CTX_CTX32, b)
+            }
             ContextKind::Raw32(c) => *c,
         }
     }
@@ -497,6 +642,7 @@ impl SignetId {
     /// Verify a 9,712-byte imprint against `ctx` and an in-memory `message` slice (zero allocation).
     #[must_use = "imprint verification result must be checked"]
     pub fn verify(&self, ctx: Context<'_>, message: &[u8], imprint: ImprintRef<'_>) -> Result<(), InvalidImprint> {
+        backend::ensure_init();
         let p = self.public_key();
         let kv = self.derive_kv(&p);
         let mu = Self::hash_message_once(&kv, imprint.salt(), ctx, message);
@@ -511,10 +657,11 @@ impl SignetId {
 
     /// Begin incremental, single-pass streaming verification of `imprint` under `ctx` (zero allocation).
     pub fn verifier<'a>(&self, ctx: Context<'_>, imprint: ImprintRef<'a>) -> Verifier<'a> {
+        backend::ensure_init();
         let p = self.public_key();
         let kv = self.derive_kv(&p);
         let k_1 = Self::derive_k1(&kv, imprint.salt(), ctx);
-        Verifier { id: *self, p, kv, imprint, hasher: blake3::Hasher::new_keyed(&k_1), total_bytes: 0, overflowed: false }
+        Verifier { id: *self, p, kv, imprint, hasher: backend::new_keyed_stream(&k_1), total_bytes: 0, overflowed: false }
     }
 
     #[inline(never)]
@@ -569,7 +716,7 @@ pub struct Verifier<'a> {
     p: [u8; 32],
     kv: [u8; 32],
     imprint: ImprintRef<'a>,
-    hasher: blake3::Hasher,
+    hasher: backend::StreamHasher,
     total_bytes: u64,
     overflowed: bool,
 }
@@ -650,20 +797,8 @@ fn fors_verify(p: &[u8; 32], j: u64, k_j: &[u8; N], x: &[u8; 32], fors_sig: &[u8
 
 #[inline(never)]
 fn verify_layer(p: &[u8; 32], layer: u8, h_l: usize, global_idx: u64, digits: &[u8; WOTS_LEN], layer_sig: &[u8]) -> [u8; N] {
-    let mut b36 = [0u8; 36];
     let mut nodes = [[0u8; N]; WOTS_LEN];
-
-    for (c, &v_c) in digits.iter().enumerate() {
-        let mut cur = [0u8; N];
-        cur.copy_from_slice(&layer_sig[c * N..(c + 1) * N]);
-        let start = WOTS_STEPS - v_c;
-        for pos in start..WOTS_STEPS {
-            b36[..16].copy_from_slice(&domain_header(DomainTag::ChainStep, layer, u8::try_from(c).unwrap(), global_idx, u32::from(pos)));
-            b36[16..36].copy_from_slice(&cur);
-            cur = keyed_n(p, &b36);
-        }
-        nodes[c] = cur;
-    }
+    backend::verify_wots_chains(p, layer, global_idx, digits, layer_sig, &mut nodes);
 
     // Fold 44 -> 22 -> 11 -> 6 -> 3 -> 2 -> 1 via `08 WOTS_OTK_NODE`.
     let mut cur = fold_odd_promote(p, DomainTag::WotsOtkNode, layer, global_idx, &mut nodes, WOTS_LEN);
@@ -727,14 +862,71 @@ mod tests {
         );
 
         // Sum == 219 and digits in 0..=15 across 256 deterministic digests.
+        backend::ensure_init();
         for idx in 0u32..256 {
-            let h = blake3::hash(&idx.to_le_bytes());
-            let y: [u8; N] = h.as_bytes()[..N].try_into().unwrap();
+            let h = backend::hash_plain(&idx.to_le_bytes());
+            let y: [u8; N] = h[..N].try_into().unwrap();
             let digits = encode_wots_peel(&y);
             let sum: usize = digits.iter().map(|&d| usize::from(d)).sum();
             assert_eq!(sum, WOTS_SIGMA);
             for &d in &digits {
                 assert!(d <= WOTS_STEPS);
+            }
+        }
+    }
+
+    #[test]
+    fn backend_matches_scalar_reference_on_edge_cases() {
+        backend::ensure_init();
+        let p: [u8; 32] = core::array::from_fn(|i| u8::try_from(0xA0 + i).unwrap());
+        let layer = 3u8;
+        let global_idx = 0x0000_02AB_CDEF_1234u64;
+        let mut layer_sig = [0u8; WOTS_LEN * N];
+        for (i, b) in layer_sig.iter_mut().enumerate() {
+            *b = u8::try_from((i * 37 + 11) & 0xFF).unwrap();
+        }
+
+        // Crafted edge digit schedules: all-zero, single non-zero, unique max, all-equal, mixed.
+        let mut single_nz = [0u8; WOTS_LEN];
+        single_nz[17] = 15;
+        let mut unique_max = [0u8; WOTS_LEN];
+        for (i, d) in unique_max.iter_mut().enumerate() {
+            *d = u8::try_from(i % 5).unwrap();
+        }
+        unique_max[37] = 15;
+        let mixed: [u8; WOTS_LEN] = core::array::from_fn(|i| u8::try_from((i * 7 + 3) % 16).unwrap());
+
+        for digits in [[0u8; WOTS_LEN], single_nz, unique_max, [7u8; WOTS_LEN], mixed] {
+            let mut got = [[0u8; N]; WOTS_LEN];
+            backend::verify_wots_chains(&p, layer, global_idx, &digits, &layer_sig, &mut got);
+
+            let mut want = [[0u8; N]; WOTS_LEN];
+            let mut b36 = [0u8; 36];
+            for (c, &v_c) in digits.iter().enumerate() {
+                let mut cur = [0u8; N];
+                cur.copy_from_slice(&layer_sig[c * N..(c + 1) * N]);
+                let start = WOTS_STEPS - v_c;
+                for pos in start..WOTS_STEPS {
+                    b36[..16].copy_from_slice(&domain_header(DomainTag::ChainStep, layer, u8::try_from(c).unwrap(), global_idx, u32::from(pos)));
+                    b36[16..36].copy_from_slice(&cur);
+                    cur = keyed_n(&p, &b36);
+                }
+                want[c] = cur;
+            }
+            assert_eq!(got, want);
+        }
+
+        // Every pair count 1..=WOTS_LEN / 2 (including odd-promotion boundaries and count == 1).
+        let children: [[u8; N]; WOTS_LEN] = core::array::from_fn(|i| core::array::from_fn(|j| u8::try_from((i * 19 + j * 5 + 1) & 0xFF).unwrap()));
+        for parents_len in 1..=(WOTS_LEN / 2) {
+            let mut got = [[0u8; N]; WOTS_LEN / 2];
+            backend::hash_pairs_20(&p, DomainTag::WotsOtkNode, layer, 2, global_idx, &children[..parents_len * 2], &mut got[..parents_len]);
+            let mut b56 = [0u8; 56];
+            for u in 0..parents_len {
+                b56[..16].copy_from_slice(&domain_header(DomainTag::WotsOtkNode, layer, 2, global_idx, u32::try_from(u).unwrap()));
+                b56[16..36].copy_from_slice(&children[2 * u]);
+                b56[36..56].copy_from_slice(&children[2 * u + 1]);
+                assert_eq!(got[u], keyed_n(&p, &b56));
             }
         }
     }
