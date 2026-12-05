@@ -1,10 +1,15 @@
 //! Internal `BLINCS-128-0x5B` hashing engine isolating all `blake3-servil-core` single-block,
-//! direct-load `N = 16` packed (`32 B` / `48 B`), Merkle pair-fold (`hash_pairs_16_trunc16`), and
-//! fixed/variable-length `32 B -> 16 B` SIMD chain primitives behind one narrow boundary.
+//! direct-load `N = 16` packed (`32 B` / `48 B`), Merkle pair-fold (`hash_pairs_16_trunc16`),
+//! sequential Merkle path climb (`hash_merkle_path_16`), and fixed/variable-length `32 B -> 16 B`
+//! SIMD chain primitives behind one narrow boundary.
 
-use crate::params::{N, WOTS_STEPS, first_n};
+#[cfg(test)]
+use crate::params::first_n;
+use crate::params::{N, WOTS_STEPS};
+#[cfg(test)]
+use blake3_servil_core::BLOCK_LEN;
+use blake3_servil_core::Mode;
 use blake3_servil_core::throughput::TreeHasher;
-use blake3_servil_core::{BLOCK_LEN, Mode};
 
 /// Minimum batch size routed through `Dispatch::Bulk` (below this, `Dispatch::OnCore` avoids
 /// wide-unit setup overhead on tiny Merkle tail levels).
@@ -43,6 +48,7 @@ impl HashEngine {
     }
 
     /// Hash a single-block (`<= 64`-byte) message using the prepared `TreeHasher` key schedule.
+    #[cfg(test)]
     #[inline]
     pub(crate) fn hash_short(&self, bytes: &[u8]) -> [u8; 32] {
         assert!(bytes.len() <= BLOCK_LEN);
@@ -50,9 +56,19 @@ impl HashEngine {
     }
 
     /// Hash a single-block (`<= 64`-byte) message and truncate to `N = 16` bytes.
+    #[cfg(test)]
     #[inline]
     pub(crate) fn hash_short_n(&self, bytes: &[u8]) -> [u8; N] {
         first_n(&self.hash_short(bytes))
+    }
+
+    /// Climb `siblings.len()` sequential 16-byte Merkle path levels (`prefix12` with `prefix12[3] = start_h + k`,
+    /// `u = start_leaf_index >> (k + 1)`, child order by `(start_leaf_index >> k) & 1`) directly
+    /// via `TreeHasher::hash_merkle_path_16`.
+    #[inline]
+    pub(crate) fn hash_merkle_path(&self, prefix12: &[u8; 12], start_h: u8, start_leaf_index: u64, start: &[u8; N], siblings: &[[u8; N]]) -> [u8; N] {
+        assert!(siblings.len() <= usize::from(u8::MAX - start_h) + 1);
+        self.hasher.hash_merkle_path_16(prefix12, start_h, start_leaf_index, start, siblings)
     }
 
     /// Hash `msgs.len()` contiguous 32-byte `FORS_LEAF` inputs directly into 16-byte digests via

@@ -224,18 +224,8 @@ fn fold_wots_otk_single(engine: &HashEngine, layer: Layer, global_idx: u64, endp
     prefix[3] = 3;
     engine.hash_pairs_16(&prefix, 0, &buf_a[..4], &mut buf_b[..2]);
     buf_b[2] = buf_a[4];
-    // h = 4: 3 -> pair (buf_b[0], buf_b[1]) -> h4, promote buf_b[2]
-    let mut buf48 = [0u8; 48];
-    prefix[3] = 4;
-    buf48[..12].copy_from_slice(&prefix);
-    buf48[16..32].copy_from_slice(&buf_b[0]);
-    buf48[32..48].copy_from_slice(&buf_b[1]);
-    let h4 = engine.hash_short_n(&buf48);
-    // h = 5: 2 -> pair (h4, buf_b[2]) -> WOTS public key
-    buf48[3] = 5;
-    buf48[16..32].copy_from_slice(&h4);
-    buf48[32..48].copy_from_slice(&buf_b[2]);
-    engine.hash_short_n(&buf48)
+    // h = 4..=5: 3 -> 2 (pair buf_b[0..2], promote buf_b[2]) -> 1 (WOTS public key) via pruned 2-level Merkle climb.
+    engine.hash_merkle_path(&prefix, 4, 0, &buf_b[0], &buf_b[1..3])
 }
 
 /// Build the `256 KiB` layer-4 internal-node Merkle cache (`16,383` internal nodes stored in
@@ -271,17 +261,15 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u
 
     let mut child_start = half;
     let mut child_count = half;
-    let mut buf48 = [0u8; 48];
     for h in 1..HT_TOP_HEIGHT {
         let h_u8 = u8::try_from(h).unwrap();
         let parents = child_count / 2;
         let parent_start = child_start / 2;
         let (parent_area, child_area) = cache.split_at_mut(child_start);
+        let prefix = domain_prefix12(DomainTag::Node, top_u8, h_u8, 0);
         if parents == 1 {
-            pack_48(&mut buf48, domain_header(DomainTag::Node, top_u8, h_u8, 0, 0), &child_area[0], &child_area[1]);
-            parent_area[parent_start] = core.hash_short_n(&buf48);
+            parent_area[parent_start] = core.hash_merkle_path(&prefix, h_u8, 0, &child_area[0], &child_area[1..2]);
         } else {
-            let prefix = domain_prefix12(DomainTag::Node, top_u8, h_u8, 0);
             let eng = if parents >= BULK_BATCH_MIN { &bulk } else { &core };
             eng.hash_pairs_16(&prefix, 0, &child_area[..child_count], &mut parent_area[parent_start..parent_start + parents]);
         }
@@ -454,25 +442,11 @@ pub(crate) fn verify_layer(engine: &HashEngine, layer: Layer, j: BottomAddr, val
     engine.hash_chains_varlen(&init32, &steps, &mut endpoints);
 
     // 2. Fold 36 endpoints -> Winternitz public key.
-    let mut node = fold_wots_otk_single(engine, layer, global_idx, &endpoints);
+    let node = fold_wots_otk_single(engine, layer, global_idx, &endpoints);
 
-    // 3. Climb `h_l` Merkle levels via `09 NODE`, pre-filling the constant 12-byte domain prefix once.
-    let sibs = &layer_sig[WOTS_LEN * N..];
-    let mut buf48 = [0u8; 48];
-    buf48[..12].copy_from_slice(&domain_prefix12(DomainTag::Node, l_u8, 0, tree));
-    for h in 0..layer.height() {
-        buf48[3] = u8::try_from(h).unwrap();
-        let u = u32::try_from(local >> (h + 1)).unwrap();
-        buf48[12..16].copy_from_slice(&u.to_le_bytes());
-        let sib = &sibs[h * N..(h + 1) * N];
-        if ((local >> h) & 1) == 0 {
-            buf48[16..32].copy_from_slice(&node);
-            buf48[32..48].copy_from_slice(sib);
-        } else {
-            buf48[16..32].copy_from_slice(sib);
-            buf48[32..48].copy_from_slice(&node);
-        }
-        node = engine.hash_short_n(&buf48);
-    }
-    node
+    // 3. Climb `h_l` Merkle levels via `09 NODE` (`hash_merkle_path_16`, zero per-level staging).
+    let (sibs, rest) = layer_sig[WOTS_LEN * N..].as_chunks::<N>();
+    assert!(rest.is_empty() && sibs.len() == layer.height());
+    let pfx = domain_prefix12(DomainTag::Node, l_u8, 0, tree);
+    engine.hash_merkle_path(&pfx, 0, u64::try_from(local).unwrap(), &node, sibs)
 }

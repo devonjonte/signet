@@ -7,18 +7,18 @@ Signet runs strictly single-threaded on the calling thread via crates.io **`blak
 
 ## Exact Zero-Variance BLAKE3 Compression Counts (`BLINCS_SPEC.pdf` §4.4)
 
-Because Hypercube constant-sum Winternitz (`HC16`, `w = 16, len = 36, max_step = 15, Sigma = 169`) fixes the exact sum of every WOTS digit vector to `169` across all `5` hypertree layers and `0x5B` trims FORS from `15 × 2¹²` (`6,720 B`) to `12 × 2¹²` (`6,080 B`, `-640 B`, dropping per-slot `K_J` and adding `0B KDF_VK`), verification has **zero timing variance** from digit values (`1,234` compressions exact on `0–64 B` messages, or `1,233` with cached `K_v` inside `signet::SignetId`):
+Because Hypercube constant-sum Winternitz (`HC16`, `w = 16, len = 36, max_step = 15, Sigma = 169`) fixes the exact sum of every WOTS digit vector to `169` across all `5` hypertree layers and `0x5B` uses a `12 × 2¹²` FORS forest (`6,080 B` imprints) with unified `0B KDF_VK` + `05 H_SUBSET`, verification has **zero timing variance** from digit values (`1,234` compressions exact on `0–64 B` messages, or `1,233` with cached `K_v` inside `signet::SignetId`):
 
-| Operation | Exact formula (`c_M = c(\|M\|)`) | `0` or `64 B` (exact) | `1 KiB` / `4 KiB` (exact) | Delta vs `BLINCS-128-0x58` (`64 B`) |
-|---|---|---:|---:|---:|
-| `Signet::from_seed` (`KeyGen`, `256 KiB` cache) | `16,384 × 593 + 16,383` | `9,732,095` | `9,732,095` | `0.0%` |
-| `Signet::imprint` (`256 KiB` cache, recomputing `K_v`) | `427,991 + 2·c_M` *(excl. self-verify)* | `427,993` | `428,023` / `428,125` | **`-6.7%`** (`-30,721` comps) |
-| `Signet::imprint` (`256 KiB` cache + pre-release self-verify) | `429,224 + 3·c_M` | `429,227` | `429,272` / `429,425` | **`-6.7%`** (`-30,763` comps) |
-| `SignetId::verify` (zero-variance; `-1` cached `K_v`) | `1,233 + c_M` | `1,234` (`1,233` cached) | `1,249` / `1,300` | **`-3.3%`** (`-42` comps) |
+| Operation | Exact formula (`c_M = c(\|M\|)`) | `0` or `64 B` (exact) | `1 KiB` / `4 KiB` (exact) |
+|---|---|---:|---:|
+| `Signet::from_seed` (`KeyGen`, `256 KiB` cache) | `16,384 × 593 + 16,383` | `9,732,095` | `9,732,095` |
+| `Signet::imprint` (`256 KiB` cache, recomputing `K_v`) | `427,991 + 2·c_M` *(excl. self-verify)* | `427,993` | `428,023` / `428,125` |
+| `Signet::imprint` (`256 KiB` cache + pre-release self-verify) | `429,224 + 3·c_M` | `429,227` | `429,272` / `429,425` |
+| `SignetId::verify` (zero-variance; `-1` cached `K_v`) | `1,233 + c_M` | `1,234` (`1,233` cached) | `1,249` / `1,300` |
 
 ## 7-Host Measurements (`2026-12-05`, Single Core)
 
-Measured across **6 quiet bare-metal hosts** (Apple M6 & Apple M4 on AC power with `lowpowermode 0`; 4 Linux x86-64 hosts on `performance` governor) plus **1 Linux ARM64 cloud VM** (`AmpereOne (VM)`) via [`devonjonte/bench-sigs@35ff5104`](https://github.com/devonjonte/bench-sigs/tree/35ff5104ea046373ffd2352cf81d490737a72c96) (`4` alternating fresh-process layouts per host, multi-key distinct-signature pools, `blake3-servil-core` `next` `0.16.0-pre` @ `3fb7f938`; archived with raw TSVs and checksums at [`devonjonte/bench-hashes:data@7fc13f023`](https://github.com/devonjonte/bench-hashes/tree/7fc13f023f46c8c710318b63e4fa5fd919d6b1ce/2026-12-05/blincs-0x5b-0x59-7host-bench)):
+Measured across **6 quiet bare-metal hosts** (Apple M6 & Apple M4 on AC power with `lowpowermode 0`; 4 Linux x86-64 hosts on `performance` governor) plus **1 Linux ARM64 cloud VM** (`AmpereOne (VM)`) via [`devonjonte/bench-sigs`](https://devonjonte.github.io/bench-sigs/) (`4` alternating fresh-process layouts per host, multi-key distinct-signature pools; to be refreshed with `blake3-servil-core 0.16.0` including `hash_merkle_path_16`):
 
 | Host | KeyGen | Sign 64 B | Verify 64 B | Sign 1 MiB | Verify 1 MiB |
 |---|---:|---:|---:|---:|---:|

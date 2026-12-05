@@ -40,20 +40,8 @@ pub(crate) fn h_commit(engine: &HashEngine, j: BottomAddr, roots: &[[u8; N]; FOR
     // h = 1: 6 -> 3 (buf_b[..6] -> buf_a[..3])
     prefix[3] = 1;
     engine.hash_pairs_16(&prefix, 0, &buf_b, &mut buf_a);
-    // h = 2: 3 -> 2 (pair buf_a[0..2] -> buf_b[0]; promote odd node buf_a[2] -> buf_b[1])
-    let mut buf48 = [0u8; 48];
-    prefix[3] = 2;
-    buf48[..12].copy_from_slice(&prefix);
-    buf48[16..32].copy_from_slice(&buf_a[0]);
-    buf48[32..48].copy_from_slice(&buf_a[1]);
-    buf_b[0] = engine.hash_short_n(&buf48);
-    buf_b[1] = buf_a[2];
-    // h = 3: 2 -> 1 (single-block root)
-    prefix[3] = 3;
-    buf48[..12].copy_from_slice(&prefix);
-    buf48[16..32].copy_from_slice(&buf_b[0]);
-    buf48[32..48].copy_from_slice(&buf_b[1]);
-    engine.hash_short_n(&buf48)
+    // h = 2..=3: 3 -> 2 (pair buf_a[0..2], promote buf_a[2]) -> 1 via pruned 2-level Merkle climb.
+    engine.hash_merkle_path(&prefix, 2, 0, &buf_a[0], &buf_a[1..3])
 }
 
 /// Build all `k = 12` FORS trees (`4,096` leaves each, reusing the caller's `WotsTileScratch` with

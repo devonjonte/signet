@@ -71,10 +71,10 @@ CONTROLS = [
         "context_validation_ctx32_and_error_contracts",
     ),
     (
-        "H_COMMIT_NODE promotes odd 3rd node at h = 2 in h_commit()",
+        "H_COMMIT_NODE tail h=2..=3 combines all 3 nodes via hash_merkle_path() in h_commit()",
         "src/few_time.rs",
-        "    buf_b[1] = buf_a[2];",
-        "    buf_b[1] = [0u8; N];",
+        "    engine.hash_merkle_path(&prefix, 2, 0, &buf_a[0], &buf_a[1..3])",
+        "    let _ = &prefix;\n    buf_a[0]",
         "every_signature_region_is_checked",
     ),
     (
