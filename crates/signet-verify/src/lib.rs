@@ -1,5 +1,5 @@
 //! Standalone `#![no_std]`, zero-allocation, zero-ROM-table verifier for
-//! **`BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14`** (`BLINCS-160`, `PID = 0x5A`) signatures (`13,232` bytes).
+//! **`BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14`** (`BLINCS-160`, `PID = 0x5D`) signatures (`12,272` bytes).
 //!
 //! **Pre-1.0 experimental software (unsupported):** wire formats, context strings, and APIs may
 //! change before 1.0, and no independent human cryptographic audit has been performed.
@@ -8,13 +8,13 @@
 //! [`Context`] (either a variable-length `0..=255` B label mapped via
 //! `BLAKE3_derive_key("BLINCS-ctx32-v1", ctx)`, with [`Context::EMPTY`] mapping to `0^32`, or a
 //! raw 32-byte normative `ctx32` via [`Context::from_ctx32`]) using strictly single-threaded
-//! `#![no_std]` [`blake3_servil_core`] (`=0.15.0`, `default-features = false`) on 64-bit
-//! little-endian `x86_64`, `aarch64`, and `riscv64` targets (Linux GNU/musl, macOS `aarch64`, and
-//! bare-metal `none`) — and pure-Rust `blake3` (`=1.8.7`, `default-features = false`,
-//! `features = ["pure"]`) on all other targets including freestanding `wasm32-unknown-unknown` and
-//! `thumbv7em-none-eabihf` — with zero static ROM tables (deriving the 6,504-byte
-//! `T[51, 0..=270]` Hypercube row in-place on the stack and peeling rows per `BLINCS160_SPEC.pdf`
-//! §3.2), zero `std`, zero `alloc`, and zero `unsafe` in this crate (`#![forbid(unsafe_code)]`).
+//! `#![no_std]` [`blake3_servil_core`] (`default-features = false`) on 64-bit little-endian
+//! `x86_64`, `aarch64`, and `riscv64` targets (Linux GNU/musl, macOS `aarch64`, and bare-metal
+//! `none`) — and pure-Rust `blake3` (`=1.8.7`, `default-features = false`, `features = ["pure"]`)
+//! on all other targets including freestanding `wasm32-unknown-unknown` and `thumbv7em-none-eabihf`
+//! — with zero static ROM tables (deriving the 6,504-byte `T[51, 0..=270]` Hypercube row in-place
+//! on the stack and peeling rows per `BLINCS160_SPEC.pdf` §3.2), zero `std`, zero `alloc`, and
+//! zero `unsafe` in this crate (`#![forbid(unsafe_code)]`).
 //!
 //! Both one-shot slice verification ([`SignetId::verify`]) and single-pass incremental streaming
 //! verification ([`SignetId::verifier`] -> [`Verifier::update`] -> [`Verifier::finalize`]) are
@@ -27,16 +27,16 @@ use core::array::TryFromSliceError;
 use core::error::Error;
 use core::fmt;
 
-/// Permanent suite identifier (`BLINCS160_SPEC.pdf`, `PID = 0x5A`, `2^40` budget).
-pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14";
-/// Single-byte protocol identifier (`PID = 0x5A`).
-pub const PID: u8 = 0x5A;
+/// Permanent suite identifier (`BLINCS160_SPEC.pdf`, `PID = 0x5D`, `2^40` budget).
+pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14";
+/// Single-byte protocol identifier (`PID = 0x5D`).
+pub const PID: u8 = 0x5D;
 /// Byte length of a [`SignetId`] wire encoding (`48` bytes: `pk_seed || root`).
 pub const SIGNET_ID_LEN: usize = 48;
 /// Byte length of the normative fixed-width application context (`ctx32`: `32` bytes).
 pub const CTX32_LEN: usize = 32;
-/// Byte length of a `BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14` signature (`13,232` bytes).
-pub const IMPRINT_LEN: usize = 13_232;
+/// Byte length of a `BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14` (`PID = 0x5D`) signature (`12,272` bytes).
+pub const IMPRINT_LEN: usize = 12_272;
 /// Maximum byte length of a variable-length [`Context`] label (`255` bytes).
 pub const MAX_CONTEXT_LEN: usize = 255;
 
@@ -55,7 +55,7 @@ const WOTS_LEN: usize = 52;
 const WOTS_SIGMA: usize = 270;
 const HC16_S_LEN: usize = WOTS_SIGMA + 1;
 
-const FORS_K: usize = 19;
+const FORS_K: usize = 16;
 const FORS_A: usize = 12;
 const FORS_T: usize = 1 << FORS_A;
 const FORS_LAYER_BYTE: u8 = 0xFF;
@@ -64,18 +64,17 @@ const FORS_RECORD_LEN: usize = N + FORS_A * N;
 const FORS_SECTION_LEN: usize = FORS_K * FORS_RECORD_LEN;
 const HT_LOW_LAYER_LEN: usize = (WOTS_LEN + HT_LOW_HEIGHT) * N;
 const HT_TOP_LAYER_LEN: usize = (WOTS_LEN + HT_TOP_HEIGHT) * N;
-const WIRE_KJ_OFF: usize = SALT_LEN;
-const WIRE_FORS_OFF: usize = WIRE_KJ_OFF + N;
+const WIRE_FORS_OFF: usize = SALT_LEN;
 const WIRE_HT_OFF: usize = WIRE_FORS_OFF + FORS_SECTION_LEN;
 const WIRE_HT_TOP_OFF: usize = WIRE_HT_OFF + HT_LOW_LAYERS * HT_LOW_LAYER_LEN;
 
 const _: () = {
     assert!(N == 24 && SIGNET_ID_LEN == 48 && WOTS_W == 16 && WOTS_LEN == 52 && WOTS_STEPS == 15 && WOTS_SIGMA == 270);
     assert!(
-        HYPER_BITS == 42 && FORS_K == 19 && FORS_A == 12 && FORS_A.is_multiple_of(2) && FORS_T == 4_096 && FORS_RECORD_LEN == 312 && FORS_SECTION_LEN == 5_928
+        HYPER_BITS == 42 && FORS_K == 16 && FORS_A == 12 && FORS_A.is_multiple_of(2) && FORS_T == 4_096 && FORS_RECORD_LEN == 312 && FORS_SECTION_LEN == 4_992
     );
     assert!(HT_LOW_LAYER_LEN == 1_416 && HT_TOP_LAYER_LEN == 1_584);
-    assert!(WIRE_KJ_OFF == 32 && WIRE_FORS_OFF == 56 && WIRE_HT_OFF == 5_984 && WIRE_HT_TOP_OFF == 11_648);
+    assert!(WIRE_FORS_OFF == 32 && WIRE_HT_OFF == 5_024 && WIRE_HT_TOP_OFF == 10_688);
     assert!(WIRE_HT_TOP_OFF + HT_TOP_LAYER_LEN == IMPRINT_LEN);
 };
 
@@ -95,6 +94,7 @@ enum DomainTag {
     KdfVk = 0x0B,
 }
 
+#[cfg(any(test, not(signet_servil_core)))]
 #[inline]
 fn first_n(full: &[u8; 32]) -> [u8; N] {
     let mut out = [0u8; N];
@@ -102,17 +102,11 @@ fn first_n(full: &[u8; 32]) -> [u8; N] {
     out
 }
 
-#[cfg(all(
-    target_endian = "little",
-    target_pointer_width = "64",
-    any(
-        all(target_arch = "x86_64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "none")),
-        all(target_arch = "aarch64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "macos", target_os = "none")),
-        all(target_arch = "riscv64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "none")),
-    )
-))]
+#[cfg(signet_servil_core)]
 mod backend {
-    use super::{DomainTag, FORS_K, N, WOTS_LEN, WOTS_STEPS, domain_prefix12, first_n};
+    #[cfg(test)]
+    use super::first_n;
+    use super::{DomainTag, FORS_K, N, WOTS_LEN, WOTS_STEPS, domain_prefix12};
     use blake3_servil_core::{
         Mode, convenience,
         throughput::{Batch, Block, TreeHasher},
@@ -151,6 +145,7 @@ mod backend {
             Self(TreeHasher::new(Mode::Keyed(p)).on_this_core())
         }
 
+        #[cfg(test)]
         #[inline]
         pub(super) fn hash_short_n(&self, data: &[u8]) -> [u8; N] {
             first_n(self.0.hash(data).as_bytes())
@@ -159,18 +154,10 @@ mod backend {
         #[inline(never)]
         pub(super) fn hash_many_40(&self, msgs: &[[u8; 40]], out: &mut [[u8; N]]) {
             assert_eq!(msgs.len(), out.len());
-            assert!(msgs.len() <= FORS_K);
-            let mut blocks = [Block([0u8; 64]); FORS_K];
-            let mut out32 = [[0u8; 32]; FORS_K];
-            let count = msgs.len();
-            for (blk, msg) in blocks[..count].iter_mut().zip(msgs.iter()) {
-                blk.0[..40].copy_from_slice(msg);
+            if msgs.is_empty() {
+                return;
             }
-            let batch = Batch::from_blocks_with(&mut blocks[..count], 40, |_, _| {});
-            self.0.hash_many(&batch, &mut out32[..count]);
-            for (dst, src) in out.iter_mut().zip(out32[..count].iter()) {
-                *dst = first_n(src);
-            }
+            self.0.hash_chains_40_trunc24(msgs, 1, out);
         }
 
         #[inline(never)]
@@ -178,115 +165,71 @@ mod backend {
             assert_eq!(msgs.len(), out.len());
             assert!(msgs.len() <= FORS_K);
             let mut blocks = [Block([0u8; 64]); FORS_K];
-            let mut out32 = [[0u8; 32]; FORS_K];
             let count = msgs.len();
             for (blk, msg) in blocks[..count].iter_mut().zip(msgs.iter()) {
                 blk.0 = *msg;
             }
             let batch = Batch::from_blocks(&blocks[..count], 64);
-            self.0.hash_many(&batch, &mut out32[..count]);
-            for (dst, src) in out.iter_mut().zip(out32[..count].iter()) {
-                *dst = first_n(src);
-            }
+            self.0.hash_many_trunc24(&batch, out);
         }
 
-        // Contract (`blake3-servil-core`): `Batch::from_blocks(&blocks[..count], 64)` hashes each
-        // full 64-byte block `header(16) || left(24) || right(24)` independently under `Mode::Keyed(p)`.
+        // Contract (`blake3-servil-core`): `hash_pairs_24_trunc24(&pfx12, 0, children, parents)`
+        // hashes `pfx12 || LE32(u) || children[2u] || children[2u + 1]` (64 B) -> first 24 B.
         #[inline(never)]
         pub(super) fn hash_pairs_24(&self, tag: DomainTag, layer: u8, h: u8, index: u64, children: &[[u8; N]], parents: &mut [[u8; N]]) {
-            let count = parents.len();
             let pfx = domain_prefix12(tag, layer, h, index);
-            let mut blocks = [Block([0u8; 64]); WOTS_LEN / 2];
-            let mut out32 = [[0u8; 32]; WOTS_LEN / 2];
-            for (u, blk) in blocks[..count].iter_mut().enumerate() {
-                blk.0[..12].copy_from_slice(&pfx);
-                blk.0[12..16].copy_from_slice(&u32::try_from(u).unwrap().to_le_bytes());
-                blk.0[16..40].copy_from_slice(&children[2 * u]);
-                blk.0[40..64].copy_from_slice(&children[2 * u + 1]);
-            }
-            let batch = Batch::from_blocks(&blocks[..count], 64);
-            self.0.hash_many(&batch, &mut out32[..count]);
-            for (dst, src) in parents.iter_mut().zip(out32[..count].iter()) {
-                *dst = first_n(src);
-            }
+            self.0.hash_pairs_24_trunc24(&pfx, 0, children, parents);
         }
 
-        // Contract (`blake3-servil-core`): `Batch::from_blocks_with(&mut blocks[..active], 40, |_, _| {})`
-        // zeroes trailing padding bytes `40..64` (preserving `0..40`) and hashes each 40-byte message
-        // independently under `Mode::Keyed(p)`. Bounded to 32-lane waves (`~3.4 KiB` stack).
+        // Contract (`blake3-servil-core`): `hash_merkle_path_24` climbs `siblings.len()` levels
+        // of 64 B -> 24 B Merkle pairs starting at `start_h` and `leaf_index`.
+        #[inline(never)]
+        pub(super) fn hash_merkle_path(&self, pfx: &[u8; 12], start_h: u8, leaf_index: u64, leaf: &[u8; N], siblings: &[[u8; N]]) -> [u8; N] {
+            self.0.hash_merkle_path_24(pfx, start_h, leaf_index, leaf, siblings)
+        }
+
+        // Contract (`blake3-servil-core`): `hash_chains_varlen_40_trunc24(&init, &steps, out)`
+        // iterates `init[c][12..16]` as LE32 counter + feeds truncated 24 B digest back into
+        // `init[c][16..40]` for `steps[c]` rounds, returning `init[c][16..40]` unchanged if `steps[c] == 0`.
         #[inline(never)]
         pub(super) fn verify_wots_chains(&self, layer: u8, global_idx: u64, digits: &[u8; WOTS_LEN], layer_sig: &[u8], out: &mut [[u8; N]; WOTS_LEN]) {
-            const WAVE_MAX: usize = 32;
             let pfx = domain_prefix12(DomainTag::ChainStep, layer, 0, global_idx);
-            let mut blocks = [Block([0u8; 64]); WAVE_MAX];
-            let mut active_idx = [0usize; WAVE_MAX];
-            let mut active_rem = [0u32; WAVE_MAX];
-            let mut out32 = [[0u8; 32]; WAVE_MAX];
-
-            let mut base = 0usize;
-            while base < WOTS_LEN {
-                let end = (base + WAVE_MAX).min(WOTS_LEN);
-                let mut active = 0usize;
-                for c in base..end {
-                    let v_c = digits[c];
-                    let state = &layer_sig[c * N..(c + 1) * N];
-                    if v_c == 0 {
-                        out[c].copy_from_slice(state);
-                    } else {
+            #[cfg(target_arch = "arm")]
+            {
+                // Chunk 4 chains at a time on Cortex-M (exact multiple of 52: full 4-lane Helium MVE
+                // on Cortex-M55 and 1-at-a-time Thumb-2 on Cortex-M33, saving ~1.9 KiB of stack).
+                const CHUNK: usize = 4;
+                let mut init = [[0u8; 40]; CHUNK];
+                let mut steps = [0u32; CHUNK];
+                for base in (0..WOTS_LEN).step_by(CHUNK) {
+                    for k in 0..CHUNK {
+                        let c = base + k;
+                        let v_c = digits[c];
                         let start = u32::from(WOTS_STEPS - v_c);
-                        let dst = &mut blocks[active].0;
+                        let dst = &mut init[k];
                         dst[..12].copy_from_slice(&pfx);
                         dst[3] = u8::try_from(c).unwrap();
                         dst[12..16].copy_from_slice(&start.to_le_bytes());
-                        dst[16..40].copy_from_slice(state);
-                        dst[40..64].fill(0);
-                        active_idx[active] = c;
-                        active_rem[active] = u32::from(v_c);
-                        active += 1;
+                        dst[16..40].copy_from_slice(&layer_sig[c * N..(c + 1) * N]);
+                        steps[k] = u32::from(v_c);
                     }
+                    self.0.hash_chains_varlen_40_trunc24(&init, &steps, &mut out[base..base + CHUNK]);
                 }
-
-                while active > 0 {
-                    if active == 1 {
-                        let c = active_idx[0];
-                        let mut b = blocks[0].0;
-                        let mut rem = active_rem[0];
-                        while rem > 0 {
-                            let digest = self.hash_short_n(&b[..40]);
-                            rem -= 1;
-                            if rem > 0 {
-                                let next_pos = u32::from_le_bytes(b[12..16].try_into().unwrap()) + 1;
-                                b[12..16].copy_from_slice(&next_pos.to_le_bytes());
-                                b[16..40].copy_from_slice(&digest);
-                            } else {
-                                out[c] = digest;
-                            }
-                        }
-                        break;
-                    }
-                    let batch = Batch::from_blocks_with(&mut blocks[..active], 40, |_, _| {});
-                    self.0.hash_many(&batch, &mut out32[..active]);
-                    let mut next_active = 0usize;
-                    for k in 0..active {
-                        let rem = active_rem[k] - 1;
-                        if rem == 0 {
-                            out[active_idx[k]].copy_from_slice(&out32[k][..N]);
-                        } else {
-                            if next_active != k {
-                                blocks[next_active] = blocks[k];
-                            }
-                            let blk = &mut blocks[next_active].0;
-                            let next_pos = u32::from_le_bytes(blk[12..16].try_into().unwrap()) + 1;
-                            blk[12..16].copy_from_slice(&next_pos.to_le_bytes());
-                            blk[16..40].copy_from_slice(&out32[k][..N]);
-                            active_idx[next_active] = active_idx[k];
-                            active_rem[next_active] = rem;
-                            next_active += 1;
-                        }
-                    }
-                    active = next_active;
+            }
+            #[cfg(not(target_arch = "arm"))]
+            {
+                let mut init = [[0u8; 40]; WOTS_LEN];
+                let mut steps = [0u32; WOTS_LEN];
+                for (c, &v_c) in digits.iter().enumerate() {
+                    let start = u32::from(WOTS_STEPS - v_c);
+                    let dst = &mut init[c];
+                    dst[..12].copy_from_slice(&pfx);
+                    dst[3] = u8::try_from(c).unwrap();
+                    dst[12..16].copy_from_slice(&start.to_le_bytes());
+                    dst[16..40].copy_from_slice(&layer_sig[c * N..(c + 1) * N]);
+                    steps[c] = u32::from(v_c);
                 }
-                base = end;
+                self.0.hash_chains_varlen_40_trunc24(&init, &steps, out);
             }
         }
     }
@@ -302,15 +245,7 @@ mod backend {
     }
 }
 
-#[cfg(not(all(
-    target_endian = "little",
-    target_pointer_width = "64",
-    any(
-        all(target_arch = "x86_64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "none")),
-        all(target_arch = "aarch64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "macos", target_os = "none")),
-        all(target_arch = "riscv64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "none")),
-    )
-)))]
+#[cfg(not(signet_servil_core))]
 mod backend {
     use super::{DomainTag, N, WOTS_LEN, WOTS_STEPS, domain_prefix12, first_n};
 
@@ -374,6 +309,28 @@ mod backend {
                 b64[40..64].copy_from_slice(&children[2 * u + 1]);
                 *dst = self.hash_short_n(&b64);
             }
+        }
+
+        #[inline(never)]
+        pub(super) fn hash_merkle_path(&self, pfx: &[u8; 12], start_h: u8, leaf_index: u64, leaf: &[u8; N], siblings: &[[u8; N]]) -> [u8; N] {
+            let mut cur = *leaf;
+            let mut b64 = [0u8; 64];
+            b64[..12].copy_from_slice(pfx);
+            for (step, sib) in siblings.iter().enumerate() {
+                let h = u32::from(start_h) + u32::try_from(step).unwrap();
+                let u = u32::try_from(leaf_index >> (step + 1)).unwrap();
+                b64[3] = u8::try_from(h).unwrap();
+                b64[12..16].copy_from_slice(&u.to_le_bytes());
+                if ((leaf_index >> step) & 1) == 0 {
+                    b64[16..40].copy_from_slice(&cur);
+                    b64[40..64].copy_from_slice(sib);
+                } else {
+                    b64[16..40].copy_from_slice(sib);
+                    b64[40..64].copy_from_slice(&cur);
+                }
+                cur = self.hash_short_n(&b64);
+            }
+            cur
         }
 
         #[inline(never)]
@@ -700,35 +657,26 @@ fn encode_wots_peel_from_row51(row51: &[U192; HC16_S_LEN], y: &[u8; N]) -> [u8; 
 #[inline]
 fn extract_fors_indices(x: &[u8; 32]) -> [u16; FORS_K] {
     let mut out = [0u16; FORS_K];
-    for pair in 0..9usize {
-        let base = pair * 3;
+    for pair in 0..8usize {
+        let base = 8 + pair * 3;
         let b0 = u16::from(x[base]);
         let b1 = u16::from(x[base + 1]);
         let b2 = u16::from(x[base + 2]);
         out[2 * pair] = b0 | ((b1 & 0x0F) << 8);
         out[2 * pair + 1] = (b1 >> 4) | (b2 << 4);
     }
-    out[18] = u16::from(x[27]) | ((u16::from(x[28]) & 0x0F) << 8);
     out
 }
 
 /// Fold `nodes[..width]` in adjacent ordered pairs under `tag` and `layer`, promoting any
-/// trailing unpaired node unchanged (`H_COMMIT_NODE` 20 -> 1 and `WOTS_OTK_NODE` 52 -> 1).
+/// trailing unpaired node unchanged (`H_COMMIT_NODE` 16 -> 1 and `WOTS_OTK_NODE` 52 -> 1).
 fn fold_odd_promote(engine: &backend::KeyedEngine, tag: DomainTag, layer: u8, index: u64, nodes: &mut [[u8; N]], mut width: usize) -> [u8; N] {
     let mut next = [[0u8; N]; WOTS_LEN / 2];
     let mut h = 0u8;
-    while width > 1 {
+    while width > 3 {
         let parents = width / 2;
-        if parents == 1 {
-            let mut b64 = [0u8; 64];
-            b64[..12].copy_from_slice(&domain_prefix12(tag, layer, h, index));
-            b64[16..40].copy_from_slice(&nodes[0]);
-            b64[40..64].copy_from_slice(&nodes[1]);
-            nodes[0] = engine.hash_short_n(&b64);
-        } else {
-            engine.hash_pairs_24(tag, layer, h, index, &nodes[..parents * 2], &mut next[..parents]);
-            nodes[..parents].copy_from_slice(&next[..parents]);
-        }
+        engine.hash_pairs_24(tag, layer, h, index, &nodes[..parents * 2], &mut next[..parents]);
+        nodes[..parents].copy_from_slice(&next[..parents]);
         if (width & 1) == 1 {
             nodes[parents] = nodes[width - 1];
             width = parents + 1;
@@ -737,7 +685,13 @@ fn fold_odd_promote(engine: &backend::KeyedEngine, tag: DomainTag, layer: u8, in
         }
         h += 1;
     }
-    nodes[0]
+    let pfx = domain_prefix12(tag, layer, 0, index);
+    match width {
+        1 => nodes[0],
+        2 => engine.hash_merkle_path(&pfx, h, 0, &nodes[0], &nodes[1..2]),
+        3 => engine.hash_merkle_path(&pfx, h, 0, &nodes[0], &nodes[1..3]),
+        _ => unreachable!(),
+    }
 }
 
 /// Returned by [`Context::try_new`] when a variable-length context slice exceeds [`MAX_CONTEXT_LEN`] (`255`) bytes.
@@ -845,27 +799,23 @@ impl fmt::Display for StreamVerifyError {
 
 impl Error for StreamVerifyError {}
 
-/// Zero-copy borrowed reference to a 13,232-byte `BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14` signature.
+/// Zero-copy borrowed reference to a 12,272-byte `BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14` (`PID = 0x5D`) signature.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ImprintRef<'a>(&'a [u8; IMPRINT_LEN]);
 
 impl<'a> ImprintRef<'a> {
-    /// Borrow a fixed-length 13,232-byte imprint array.
+    /// Borrow a fixed-length 12,272-byte imprint array.
     pub const fn from_bytes(bytes: &'a [u8; IMPRINT_LEN]) -> Self {
         Self(bytes)
     }
 
-    /// Borrow the underlying 13,232-byte imprint array.
+    /// Borrow the underlying 12,272-byte imprint array.
     pub const fn as_bytes(&self) -> &'a [u8; IMPRINT_LEN] {
         self.0
     }
 
     fn salt(&self) -> &'a [u8; SALT_LEN] {
         self.0[..SALT_LEN].try_into().unwrap()
-    }
-
-    fn subset_key(&self) -> &'a [u8; N] {
-        self.0[WIRE_KJ_OFF..WIRE_KJ_OFF + N].try_into().unwrap()
     }
 
     fn fors(&self) -> &'a [u8; FORS_SECTION_LEN] {
@@ -893,7 +843,7 @@ impl fmt::Debug for ImprintRef<'_> {
     }
 }
 
-/// A publisher's self-certifying 48-byte `BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14` identifier and verifying key (`pk_seed || root`).
+/// A publisher's self-certifying 48-byte `BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14` identifier and verifying key (`pk_seed || root`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SignetId([u8; SIGNET_ID_LEN]);
 
@@ -938,7 +888,7 @@ impl SignetId {
         keyed(kv, &buf)
     }
 
-    /// Verify a 13,232-byte imprint against `ctx` and an in-memory `message` slice (zero allocation).
+    /// Verify a 12,272-byte imprint against `ctx` and an in-memory `message` slice (zero allocation).
     #[must_use = "imprint verification result must be checked"]
     pub fn verify(&self, ctx: Context<'_>, message: &[u8], imprint: ImprintRef<'_>) -> Result<(), InvalidImprint> {
         backend::ensure_init();
@@ -966,19 +916,16 @@ impl SignetId {
     #[inline(never)]
     fn verify_with_mu(&self, p: &[u8; 32], kv: &[u8; 32], mu: &[u8; 32], imprint: ImprintRef<'_>) -> Result<(), InvalidImprint> {
         let root = self.root();
-        let j = u64::from_le_bytes(mu[..8].try_into().unwrap()) & HYPER_MASK;
-        let k_j = imprint.subset_key();
 
         let mut subset_in = [0u8; 64];
         subset_in[0] = PID;
         subset_in[1] = DomainTag::HSubset as u8;
-        subset_in[2..8].copy_from_slice(&j.to_le_bytes()[..6]);
-        subset_in[8..32].copy_from_slice(k_j);
         subset_in[32..64].copy_from_slice(mu);
         let x = keyed(kv, &subset_in);
+        let j = u64::from_le_bytes(x[..8].try_into().unwrap()) & HYPER_MASK;
 
         let engine = backend::KeyedEngine::new(p);
-        let val0 = fors_verify(&engine, j, k_j, &x, imprint.fors());
+        let val0 = fors_verify(&engine, j, &x, imprint.fors());
         let node = verify_hypertree(&engine, j, val0, imprint);
 
         if constant_time_eq::constant_time_eq_n::<N>(&node, &root) { Ok(()) } else { Err(InvalidImprint) }
@@ -1055,10 +1002,10 @@ impl Verifier<'_> {
 }
 
 #[inline(never)]
-fn fors_verify(engine: &backend::KeyedEngine, j: u64, k_j: &[u8; N], x: &[u8; 32], fors_sig: &[u8; FORS_SECTION_LEN]) -> [u8; N] {
+fn fors_verify(engine: &backend::KeyedEngine, j: u64, x: &[u8; 32], fors_sig: &[u8; FORS_SECTION_LEN]) -> [u8; N] {
     let indices = extract_fors_indices(x);
 
-    // 1. Batch all 19 `FORS_LEAF` hashes (40 B -> 24 B) on stack (scoped so `b40` does not overlap `b64`).
+    // 1. Batch all 16 `FORS_LEAF` hashes (40 B -> 24 B) on stack (scoped so `b40` does not overlap `b64`).
     let mut cur = [[0u8; N]; FORS_K];
     {
         let leaf_pfx = domain_prefix12(DomainTag::ForsLeaf, 0, 0, j);
@@ -1073,7 +1020,7 @@ fn fors_verify(engine: &backend::KeyedEngine, j: u64, k_j: &[u8; N], x: &[u8; 32
         engine.hash_many_40(&b40, &mut cur);
     }
 
-    // 2. Climb all 12 levels across all 19 trees in 12 stack-batched 64 B -> 24 B waves.
+    // 2. Climb all 12 levels across all 16 trees in 12 stack-batched 64 B -> 24 B waves.
     let node_pfx = domain_prefix12(DomainTag::Node, FORS_LAYER_BYTE, 0, j);
     let mut b64 = [[0u8; 64]; FORS_K];
     for slot in &mut b64 {
@@ -1106,10 +1053,7 @@ fn fors_verify(engine: &backend::KeyedEngine, j: u64, k_j: &[u8; N], x: &[u8; 32
         }
     }
 
-    let mut commit = [[0u8; N]; 1 + FORS_K];
-    commit[0] = *k_j;
-    commit[1..].copy_from_slice(&cur);
-    fold_odd_promote(engine, DomainTag::HCommitNode, 0, j, &mut commit, 1 + FORS_K)
+    fold_odd_promote(engine, DomainTag::HCommitNode, 0, j, &mut cur, FORS_K)
 }
 
 #[cfg(any(not(target_pointer_width = "64"), test))]
@@ -1197,29 +1141,15 @@ fn verify_layer(engine: &backend::KeyedEngine, layer: u8, h_l: usize, global_idx
     engine.verify_wots_chains(layer, global_idx, digits, layer_sig, &mut nodes);
 
     // Fold 52 -> 26 -> 13 -> 7 -> 4 -> 2 -> 1 via `08 WOTS_OTK_NODE`.
-    let mut cur = fold_odd_promote(engine, DomainTag::WotsOtkNode, layer, global_idx, &mut nodes, WOTS_LEN);
+    let leaf = fold_odd_promote(engine, DomainTag::WotsOtkNode, layer, global_idx, &mut nodes, WOTS_LEN);
 
-    // Climb h_l Merkle levels via `09 NODE`, pre-filling the constant 12-byte domain prefix once.
+    // Climb h_l Merkle levels via `09 NODE` (`hash_merkle_path_24`).
     let tree = global_idx >> h_l;
-    let local = usize::try_from(global_idx & ((1u64 << h_l) - 1)).unwrap();
-    let sibs = &layer_sig[WOTS_LEN * N..];
-    let mut b64 = [0u8; 64];
-    b64[..12].copy_from_slice(&domain_prefix12(DomainTag::Node, layer, 0, tree));
-    for h in 0..h_l {
-        let sib = &sibs[h * N..(h + 1) * N];
-        let u = u32::try_from(local >> (h + 1)).unwrap();
-        b64[3] = u8::try_from(h).unwrap();
-        b64[12..16].copy_from_slice(&u.to_le_bytes());
-        if ((local >> h) & 1) == 0 {
-            b64[16..40].copy_from_slice(&cur);
-            b64[40..64].copy_from_slice(sib);
-        } else {
-            b64[16..40].copy_from_slice(sib);
-            b64[40..64].copy_from_slice(&cur);
-        }
-        cur = engine.hash_short_n(&b64);
-    }
-    cur
+    let local = global_idx & ((1u64 << h_l) - 1);
+    let (sibs, rem) = layer_sig[WOTS_LEN * N..].as_chunks::<N>();
+    assert!(rem.is_empty() && sibs.len() == h_l);
+    let pfx = domain_prefix12(DomainTag::Node, layer, 0, tree);
+    engine.hash_merkle_path(&pfx, 0, local, &leaf, sibs)
 }
 
 #[cfg(test)]

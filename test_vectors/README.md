@@ -1,38 +1,37 @@
-# Canonical `BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14` (`BLINCS-160`, `PID = 0x5A`) Test Vectors
+# Canonical `BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14` (`BLINCS-160-0x5D`, `PID = 0x5D`) Test Vectors
 
-Canonical byte-for-byte test vectors for the **`BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14`** (`PID = 0x5A`, Hypercube `HC16`) suite (`SPEC.md` / [`BLINCS160_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/blob/da138238f16a3cb86f36064a1f14cbfc25ff57d0/BLINCS160_SPEC.pdf), `13,232` bytes, `q_s = 2^40`). Every vector below is independently cross-verified by Rust (`signet` & `#![no_std]` `signet-verify`), freestanding `wasm32-unknown-unknown`, pure-Python [`reference/blincs.py`](../reference/blincs.py), and Node 24 TypeScript [`reference/blincs.ts`](../reference/blincs.ts).
+Canonical byte-for-byte test vectors for the **`BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14`** (`PID = 0x5D`, Hypercube `HC16`) suite (`SPEC.md` / [`BLINCS160_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/tag/v2026.12), `12,272` bytes, `q_s = 2^40`). Every vector below is independently cross-verified by Rust (`signet` & `#![no_std]` `signet-verify`), freestanding `wasm32-unknown-unknown`, pure-Python [`reference/blincs.py`](../reference/blincs.py), and Node 24 TypeScript [`reference/blincs.ts`](../reference/blincs.ts).
 
 ## Seed and SignetId
 
 - `seed` (`32 B`): `000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f`
-- `SignetId` (`48 B`, `pk_seed || root`): `83e7de46cf5fb57a8f0af89becb26eff239472f35c8483131b068aeb02b6f72f19a278f2bbca525f5853094209dfeccd`
-- Derived `K_v` (`32 B`, `KDF_VK(P; root)`): `cd7c1ba3059b0276a1d8b86decc4aadb623fd7ff37984ca976d4b9ef01784347`
+- `SignetId` (`48 B`, `pk_seed || root`): `fedc3770dd5d8e54a8e6486f93df36e67003a55702e36022559a0d1412ed6b1e1359c0f314930593ca3fcb1e51073ea1`
+- Derived `K_v` (`32 B`, `KDF_VK(P; root)`): `38981ccc3a913277ce9bec5b4473bdb6b7bb4ada64894e6dd4c674de1a655c81`
 
-## `reference-imprint-1.bin` (`13,232` bytes)
+## `reference-imprint-1.bin` (`12,272` bytes)
 
 - `opt_rand` (`32 B`): `[0x07; 32]`
-- `ctx`: `b"BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14 reference vector v1"` (`57` bytes)
-- `ctx32`: `8bd5f8a3a15b9752570a6c11a37844c45f3ab582ffad0746ee96dada00dcdf1d`
+- `ctx`: `b"BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14 reference vector v1"` (`61` bytes)
+- `ctx32`: `8c8972199fcadff0ba327a6c5272693101bd58e46e45032bdbbb0ec85e9c4755`
 - `msg`: `b"hello, BLINCS-160"` (`17` bytes)
-- `SHA-256`: `a08a0ea969df13b176e42f63286b865a11c9353925a60f1501ceba8602787c1f`
-- `BLAKE3`: `83709cbe8fefc6f0afb7b8123277d3e9899f04eeabbd622727faed41ed94d0b3`
+- `SHA-256`: `c7379b1564088439382dcd4c190ffed5e90b6844b34186244ee4333bfc5a94f8`
+- `BLAKE3`: `954122b0e1b3e61fdf40de00aa6879b39a3dfbf15824fe4902d5543afe9c6db4`
 - Intermediate KATs:
-  - `R`: `e2a5d22b689c9c076c44abaaa596a9bb20b37a945d340ec70bfa8f1a9de24f38`
-  - `K_1`: `daa4f344d31918a3e41783dfb63d201081a0179e72d48d42b24252115a4564dd`
-  - `mu`: `0bc7391cc026599dcaaa77116d486388686387a4e7f379f82f7226119116904f`
-  - `J`: `0x2c01c39c70b` (`42`-bit bottom address)
-  - `K_J`: `2485bd8b4647dab50c14f3db630b9d837bfb6257b6d877a4`
-  - `X`: `a685cabcab95757821d4b4a46d8eef05072c493a817045c5d7d8af883480d827`
+  - `R`: `b2366c8dd72158daa51e5b44eee74a25d3a226348a623b4354c4d00453e90ed8`
+  - `K_1`: `fa914a5a139d166cb68ebb2369674c7a8cb63ff8c9784d0880e08defef690028`
+  - `mu`: `215652e92920e359efbe931cdf069f4a221001028e1c67eb79b51683014324b9`
+  - `X`: `bbfa8e2253d939d7b5a6c48f9e14691f19256c30128b72c9514a7b72bb3a416c`
+  - `J`: `0x153228efabb` (`42`-bit bottom address, `low_42(X[0..8])`)
 
 ## `edge-vectors.json`
 
-- `SHA-256`: `b884dcdb92c90726aa12484f0b03d66e31f4d34e9e6030951d50fa02cae890ba`
-- `BLAKE3`: `8ec9a36d1e2e3087588a89808e084b006cd7b39601e3e53c27ab55e15d46fcfd`
+- `SHA-256`: `d211671e0d0758e12ddc3b2c886e85ec818192e65b6aa9a18901af5fe24e52ce`
+- `BLAKE3`: `107f1e1da3a83d48ea3b8bebe44f8d9f30101c941f80f25521746bb081fcfb8e`
 - Five boundary vectors (`empty`, `one-byte-zero`, `chunk-1024`, `stream-16385-high-leaf`, `raw-ctx32`).
 
-## `blincs160_0x5a_kat.json` (`BLINCS160_SPEC.pdf` §6 conformance suite)
+## `blincs160_0x5d_kat.json` (`BLINCS160_SPEC.pdf` §6 conformance suite)
 
-- Normative spec: [`BLINCS160_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/blob/da138238f16a3cb86f36064a1f14cbfc25ff57d0/BLINCS160_SPEC.pdf) (commit `da138238f16a3cb86f36064a1f14cbfc25ff57d0`, SHA-256 `b58debf3a1f2dbd8bb94ab64a92e80a69c087ddc2bb3720bb2b3178725b8d1fd`, BLAKE3 `0b6fb34222fedfb54c7ccecb18910107a716f38adeddfce2905bb46a1351a97a`)
-- `SHA-256`: `16083a90d99f11f676b91f349ae43276734aa835d4b93251c5660aefdb318f95`
-- `BLAKE3`: `52d316d23989cd273a99889be08cbb8a691ca7258abff9dc932f97148f88e5da`
-- Verifies `KeyGen_internal(S, pk_seed)` (`root = cba3fc8cec938876f9cff3a00c052a6be25451f7e7fb890a`, `K_v = 172094fef4c354f6d106eea089967b3089d9166d215280b2942d751786a79ac5`), all 14 domain KAT outputs, multi-chunk `H_MSG` boundaries (`0/64/65/1024/1025` B), `CtxHash("example-context")`, HC16 Row-51 SHA-256 (`fb3b1372...`) and all 3 Hypercube Winternitz vectors (including non-palindromic `00..17`), all 3 full 13,232-byte end-to-end signatures (`vec_a`, `vec_b`, `vec_c`) matching exact `BLAKE3-256` and `SHA-256` hashes from §6.2, and all 33 core + 18 interface negative rejection checks across `signet`, `#![no_std]` `signet-verify`, freestanding `wasm32-unknown-unknown`, `reference/blincs.py`, and `reference/blincs.ts`.
+- Normative spec: [`BLINCS160_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/tag/v2026.12) (`blincs-paper` release `v2026.12`)
+- `SHA-256`: `7f1fe633bf0dbe63428b9e37898f7ea1da7cc446a1e92ed48f967efc83c61053`
+- `BLAKE3`: `8a55af74a9352d11c1c51c129de1b15bc90ca346d75df6f7b7b5ff9297f2fe85`
+- Verifies `KeyGen_internal(S, pk_seed)` (`root = beaa8cc0d533ba302cf1afe33cfdda59a50dfa42d48cc264`, `K_v = f3bcc2ae9ef6c46f9f10b61b8a12fc47d535d38dc5c760f43608a70c779ae400`), all 13 domain KAT outputs, multi-chunk `H_MSG` boundaries (`0/64/65/1024/1025` B), `CtxHash("example-context")`, HC16 Row-51 SHA-256 (`fb3b1372...`) and all 3 Hypercube Winternitz vectors (including non-palindromic `00..17`), all 3 full 12,272-byte end-to-end signatures (`vec_a`, `vec_b`, `vec_c`) matching exact `BLAKE3-256` and `SHA-256` hashes from §6.2, and all 33 core + 18 interface negative rejection checks across `signet`, `#![no_std]` `signet-verify`, freestanding `wasm32-unknown-unknown`, `reference/blincs.py`, and `reference/blincs.ts`.

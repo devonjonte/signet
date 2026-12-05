@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exact-commit landing gate for Signet BLINCS-160 (BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14, PID = 0x5A).
+"""Exact-commit landing gate for Signet BLINCS-160 (BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14, PID = 0x5D).
 
 Runs every check required before pushing a commit:
   - clean working tree (unless --skip-clean-check)
@@ -34,16 +34,16 @@ import blake3  # noqa: E402
 import blincs  # noqa: E402
 
 REF_IMP = os.path.join(ROOT, "test_vectors", "reference-imprint-1.bin")
-REF_CTX = b"BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14 reference vector v1"
-REF_SHA256 = "a08a0ea969df13b176e42f63286b865a11c9353925a60f1501ceba8602787c1f"
-REF_BLAKE3 = "83709cbe8fefc6f0afb7b8123277d3e9899f04eeabbd622727faed41ed94d0b3"
+REF_CTX = b"BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14 reference vector v1"
+REF_SHA256 = "c7379b1564088439382dcd4c190ffed5e90b6844b34186244ee4333bfc5a94f8"
+REF_BLAKE3 = "954122b0e1b3e61fdf40de00aa6879b39a3dfbf15824fe4902d5543afe9c6db4"
 EDGE_VEC = os.path.join(ROOT, "test_vectors", "edge-vectors.json")
-EDGE_SHA256 = "b884dcdb92c90726aa12484f0b03d66e31f4d34e9e6030951d50fa02cae890ba"
-EDGE_BLAKE3 = "8ec9a36d1e2e3087588a89808e084b006cd7b39601e3e53c27ab55e15d46fcfd"
-SPEC_KAT = os.path.join(ROOT, "test_vectors", "blincs160_0x5a_kat.json")
-SPEC_KAT_SHA256 = "16083a90d99f11f676b91f349ae43276734aa835d4b93251c5660aefdb318f95"
-SPEC_KAT_BLAKE3 = "52d316d23989cd273a99889be08cbb8a691ca7258abff9dc932f97148f88e5da"
-REF_SIGNET_ID = "83e7de46cf5fb57a8f0af89becb26eff239472f35c8483131b068aeb02b6f72f19a278f2bbca525f5853094209dfeccd"
+EDGE_SHA256 = "d211671e0d0758e12ddc3b2c886e85ec818192e65b6aa9a18901af5fe24e52ce"
+EDGE_BLAKE3 = "107f1e1da3a83d48ea3b8bebe44f8d9f30101c941f80f25521746bb081fcfb8e"
+SPEC_KAT = os.path.join(ROOT, "test_vectors", "blincs160_0x5d_kat.json")
+SPEC_KAT_SHA256 = "7f1fe633bf0dbe63428b9e37898f7ea1da7cc446a1e92ed48f967efc83c61053"
+SPEC_KAT_BLAKE3 = "8a55af74a9352d11c1c51c129de1b15bc90ca346d75df6f7b7b5ff9297f2fe85"
+REF_SIGNET_ID = "fedc3770dd5d8e54a8e6486f93df36e67003a55702e36022559a0d1412ed6b1e1359c0f314930593ca3fcb1e51073ea1"
 
 EDGE_MSGS = {
     "empty": b"",
@@ -72,7 +72,7 @@ def run(label, cmd, extra_env=None):
 def check_vectors_and_references():
     print("==> Checking reference-imprint-1.bin digests (SHA-256 + BLAKE3)")
     raw = open(REF_IMP, "rb").read()
-    if len(raw) != 13232:
+    if len(raw) != 12272:
         fail(f"unexpected length {len(raw)}")
     got_sha256 = hashlib.sha256(raw).hexdigest()
     got_blake3 = blake3.hash(raw).hex()
@@ -94,7 +94,7 @@ def check_vectors_and_references():
     if blake3.hash(edge_raw).hex() != EDGE_BLAKE3:
         fail("edge-vectors.json BLAKE3 mismatch")
     edge_doc = json.loads(edge_raw.decode("utf-8"))
-    if edge_doc["suite"] != "BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14" or edge_doc["pid"] != 0x5A or edge_doc["signet_id_hex"] != REF_SIGNET_ID:
+    if edge_doc["suite"] != "BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14" or edge_doc["pid"] != 0x5D or edge_doc["signet_id_hex"] != REF_SIGNET_ID:
         fail("edge-vectors.json header mismatch")
     for entry in edge_doc["vectors"]:
         imp = bytes.fromhex(entry["imprint_hex"])
@@ -107,12 +107,12 @@ def check_vectors_and_references():
         if not ok:
             fail(f"Python reference rejected edge vector {entry['name']}")
 
-    print("==> Checking blincs160_0x5a_kat.json digests (SHA-256 + BLAKE3) and Python verification")
+    print("==> Checking blincs160_0x5d_kat.json digests (SHA-256 + BLAKE3) and Python verification")
     kat_raw = open(SPEC_KAT, "rb").read()
     if hashlib.sha256(kat_raw).hexdigest() != SPEC_KAT_SHA256:
-        fail("blincs160_0x5a_kat.json SHA-256 mismatch")
+        fail("blincs160_0x5d_kat.json SHA-256 mismatch")
     if blake3.hash(kat_raw).hex() != SPEC_KAT_BLAKE3:
-        fail("blincs160_0x5a_kat.json BLAKE3 mismatch")
+        fail("blincs160_0x5d_kat.json BLAKE3 mismatch")
     kat_doc = json.loads(kat_raw.decode("utf-8"))
     kat_sid = blincs.SignetId(bytes.fromhex(kat_doc["keypair"]["v"]))
     for vname, vec in kat_doc["end_to_end"].items():
@@ -120,11 +120,11 @@ def check_vectors_and_references():
         ctx32 = bytes.fromhex(vec["ctx32"])
         msg = bytes.fromhex(vec["message_hex"])
         if blake3.hash(sig).hex() != vec["sig_blake3"] or hashlib.sha256(sig).hexdigest() != vec["sig_sha256"]:
-            fail(f"blincs160_0x5a_kat.json digest mismatch on {vname}")
+            fail(f"blincs160_0x5d_kat.json digest mismatch on {vname}")
         if not kat_sid.verify_ctx32(ctx32, msg, sig):
             fail(f"Python reference rejected spec KAT {vname}")
         bad = bytearray(sig)
-        bad[13231] ^= 1
+        bad[12271] ^= 1
         if kat_sid.verify_ctx32(ctx32, msg, bytes(bad)):
             fail(f"Python reference accepted tampered spec KAT {vname}")
 
@@ -144,7 +144,7 @@ def check_vectors_and_references():
                 f"ba = bytearray(bytes.fromhex('{REF_SIGNET_ID}'))\n"
                 "sid = blincs.SignetId(ba)\n"
                 "ba[0] ^= 0xff\n"
-                "if sid.bytes[0] != 0x83: raise SystemExit(1)\n"
+                "if sid.bytes[0] != 0xfe: raise SystemExit(1)\n"
             ),
         ],
     )
@@ -166,7 +166,7 @@ const refMsg = enc.encode("hello, BLINCS-160");
 const refSig = new Uint8Array(readFileSync({json.dumps(REF_IMP)}));
 if (!verify(vk, refCtx, refMsg, refSig)) throw new Error("rejected reference-imprint-1.bin");
 if (verify(vk, new Uint8Array(0), refMsg, refSig)) throw new Error("accepted wrong context");
-const tampered = Uint8Array.from(refSig); tampered[5984] ^= 1;
+const tampered = Uint8Array.from(refSig); tampered[5024] ^= 1;
 if (verify(vk, refCtx, refMsg, tampered)) throw new Error("accepted tampered sig");
 const wrongId = Uint8Array.from(vk); wrongId[0] ^= 1;
 if (verify(wrongId, refCtx, refMsg, refSig)) throw new Error("accepted wrong SignetId");
@@ -192,7 +192,7 @@ for (const [kname, kv] of Object.entries(specKat.end_to_end)) {{
   const kCtx = hex(kv.ctx32);
   const kMsg = hex(kv.message_hex);
   if (!verifyCtx32(katVk, kCtx, kMsg, kSig)) throw new Error("rejected spec KAT " + kname);
-  const kBad = Uint8Array.from(kSig); kBad[13231] ^= 1;
+  const kBad = Uint8Array.from(kSig); kBad[12271] ^= 1;
   if (verifyCtx32(katVk, kCtx, kMsg, kBad)) throw new Error("accepted tampered spec KAT " + kname);
 }}
 const [ns, rk, kk] = expandPool(mixPool(hex("01".repeat(32)), hex("02".repeat(32)), 4242, enc.encode("clock-reading")));

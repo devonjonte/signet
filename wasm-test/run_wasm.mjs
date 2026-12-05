@@ -1,4 +1,4 @@
-// Execute the freestanding #![no_std] wasm32-unknown-unknown build of `signet-verify` (BLINCS-160, PID = 0x5A)
+// Execute the freestanding #![no_std] wasm32-unknown-unknown build of `signet-verify` (BLINCS-160, PID = 0x5D)
 // under Node 24's native WebAssembly engine, verifying:
 //   1. Zero WASM imports (strictly freestanding: no WASI, no JS host imports, no allocator).
 //   2. All 9 vectors (reference-imprint-1.bin + 5 edge-vectors.json + 3 BLINCS160_SPEC.pdf §6.2 KATs)
@@ -36,9 +36,9 @@ function loadAndRun(id, sig, ctx, msg, chunkSize, rawCtx32 = 0) {
   return verify_both(ctx.length, msg.length, chunkSize, rawCtx32);
 }
 
-const id = hexBytes("83e7de46cf5fb57a8f0af89becb26eff239472f35c8483131b068aeb02b6f72f19a278f2bbca525f5853094209dfeccd");
+const id = hexBytes("fedc3770dd5d8e54a8e6486f93df36e67003a55702e36022559a0d1412ed6b1e1359c0f314930593ca3fcb1e51073ea1");
 const refSig = new Uint8Array(fs.readFileSync(path.join(ROOT, "test_vectors", "reference-imprint-1.bin")));
-const refCtx = new TextEncoder().encode("BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14 reference vector v1");
+const refCtx = new TextEncoder().encode("BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14 reference vector v1");
 const refMsg = new TextEncoder().encode("hello, BLINCS-160");
 
 if (loadAndRun(id, refSig, refCtx, refMsg, 7) !== 0) {
@@ -47,7 +47,7 @@ if (loadAndRun(id, refSig, refCtx, refMsg, 7) !== 0) {
 
 // Negative checks in WASM: tampered imprint, wrong ID, wrong context, 256-byte ContextTooLong.
 const badSig = refSig.slice();
-badSig[5984] ^= 1;
+badSig[5024] ^= 1;
 if (loadAndRun(id, badSig, refCtx, refMsg, 7) !== 1) throw new Error("WASM accepted tampered sig");
 
 const badId = id.slice();
@@ -77,7 +77,7 @@ for (const v of edge) {
 }
 
 // All 3 official BLINCS160_SPEC.pdf §6.2 end-to-end KAT vectors (`vec_a`, `vec_b`, `vec_c`).
-const specKat = JSON.parse(fs.readFileSync(path.join(ROOT, "test_vectors", "blincs160_0x5a_kat.json"), "utf8"));
+const specKat = JSON.parse(fs.readFileSync(path.join(ROOT, "test_vectors", "blincs160_0x5d_kat.json"), "utf8"));
 const katId = hexBytes(specKat.keypair.v);
 for (const [name, vec] of Object.entries(specKat.end_to_end)) {
   const sig = hexBytes(vec.sig_hex);
@@ -87,7 +87,7 @@ for (const [name, vec] of Object.entries(specKat.end_to_end)) {
     throw new Error(`WASM spec KAT ${name} failed`);
   }
   const bad = sig.slice();
-  bad[13231] ^= 1;
+  bad[12271] ^= 1;
   if (loadAndRun(katId, bad, ctx32, msg, 137, 1) !== 1) {
     throw new Error(`WASM accepted tampered spec KAT ${name}`);
   }

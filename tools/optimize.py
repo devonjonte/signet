@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exact parameter, wire-layout, Hypercube slice cardinality, and zero-variance compression-count checker for
-BLINCS-160 (BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14, PID = 0x5A) (`BLINCS160_SPEC.pdf` §§1–4).
+BLINCS-160 (BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14, PID = 0x5D) (`BLINCS160_SPEC.pdf` §§1–4).
 
 Usage:
     python3 tools/optimize.py --check
@@ -13,7 +13,7 @@ import sys
 
 N = 24
 SALT_LEN = 32
-FORS_K = 19
+FORS_K = 16
 FORS_A = 12
 FORS_T = 1 << FORS_A
 HT_HEIGHTS = (7, 7, 7, 7, 14)
@@ -46,12 +46,12 @@ def build_hc16_table():
 
 
 def run_check():
-    # 1. Exact wire layout (`BLINCS160_SPEC.pdf` §4.2: 13,232 bytes, zero padding bits).
+    # 1. Exact wire layout (`BLINCS160_SPEC.pdf` §4.2: 12,272 bytes, zero padding bits).
     fors_bytes = FORS_K * (N + FORS_A * N)
     low_ht_bytes = 4 * (WOTS_LEN + 7) * N
     top_ht_bytes = (WOTS_LEN + 14) * N
-    sig_bytes = SALT_LEN + N + fors_bytes + low_ht_bytes + top_ht_bytes
-    if (fors_bytes, low_ht_bytes, top_ht_bytes, sig_bytes) != (5928, 5664, 1584, 13232):
+    sig_bytes = SALT_LEN + fors_bytes + low_ht_bytes + top_ht_bytes
+    if (fors_bytes, low_ht_bytes, top_ht_bytes, sig_bytes) != (4992, 5664, 1584, 12272):
         raise RuntimeError(f"wire layout mismatch: {(fors_bytes, low_ht_bytes, top_ht_bytes, sig_bytes)}")
 
     # 2. Exact Hypercube slice cardinality T[52, 270] > 2^192 and Row-51 SHA-256 (`BLINCS160_SPEC.pdf` §3.2 & §6.3).
@@ -71,27 +71,27 @@ def run_check():
     if keygen_comps != 14_057_471:
         raise RuntimeError(f"KeyGen compression count mismatch: {keygen_comps}")
 
-    fors_sign_comps = (FORS_K * FORS_T) // 2 + (FORS_K * FORS_T) + FORS_K * (FORS_T - 1) + FORS_K
-    if fors_sign_comps != 194_560:
+    fors_sign_comps = (FORS_K * FORS_T) // 2 + (FORS_K * FORS_T) + FORS_K * (FORS_T - 1) + (FORS_K - 1)
+    if fors_sign_comps != 163_839:
         raise RuntimeError(f"FORS build+commit count mismatch: {fors_sign_comps}")
 
     low_subtree_comps = 128 * per_wots_leaf + 127
     if low_subtree_comps != 109_823:
         raise RuntimeError(f"lower subtree count mismatch: {low_subtree_comps}")
 
-    # Verify fixed: KDF_VK(1) + KDF_MSG(2) + H_SUBSET(1) + FORS(19*(1+12)=247) + H_COMMIT(19) + 5*51(255) + HT_NODE(42) + 5*270(1350) = 1,917
-    verify_fixed = 1 + 2 + 1 + FORS_K * (1 + FORS_A) + FORS_K + 5 * (WOTS_LEN - 1) + sum(HT_HEIGHTS) + 5 * WOTS_SIGMA
-    if verify_fixed != 1_917:
+    # Verify fixed: KDF_VK(1) + KDF_MSG(2) + H_SUBSET(1) + FORS(16*(1+12)=208) + H_COMMIT(15) + 5*51(255) + HT_NODE(42) + 5*270(1350) = 1,874
+    verify_fixed = 1 + 2 + 1 + FORS_K * (1 + FORS_A) + (FORS_K - 1) + 5 * (WOTS_LEN - 1) + sum(HT_HEIGHTS) + 5 * WOTS_SIGMA
+    if verify_fixed != 1_874:
         raise RuntimeError(f"Verify fixed count mismatch: {verify_fixed}")
 
-    # Sign (cache, without self-verify): preamble(7) + FORS(194,560) + 4*low(439,292) + L4 active(26 + 780 - 270 = 536) + L4 sib0(857) = 635,252
-    sign_cache_fixed = 7 + fors_sign_comps + 4 * low_subtree_comps + (WOTS_PAIRS + WOTS_LEN * WOTS_STEPS - WOTS_SIGMA) + per_wots_leaf
-    if sign_cache_fixed != 635_252:
+    # Sign (cache, without self-verify): preamble(6) + FORS(163,839) + 4*low(439,292) + L4 active(26 + 780 - 270 = 536) + L4 sib0(857) = 604,530
+    sign_cache_fixed = 6 + fors_sign_comps + 4 * low_subtree_comps + (WOTS_PAIRS + WOTS_LEN * WOTS_STEPS - WOTS_SIGMA) + per_wots_leaf
+    if sign_cache_fixed != 604_530:
         raise RuntimeError(f"Sign (cache) fixed count mismatch: {sign_cache_fixed}")
 
-    # Sign (cache + self-verify): 635,252 + 1,917 = 637,169
+    # Sign (cache + self-verify): 604,530 + 1,874 = 606,404
     sign_ver_fixed = sign_cache_fixed + verify_fixed
-    if sign_ver_fixed != 637_169:
+    if sign_ver_fixed != 606_404:
         raise RuntimeError(f"Sign (cache+ver) fixed count mismatch: {sign_ver_fixed}")
 
     if (c_msg(0), c_msg(64), c_msg(1024), c_msg(4096)) != (1, 1, 16, 67):
@@ -99,7 +99,7 @@ def run_check():
     sign_64 = sign_cache_fixed + 2 * c_msg(64)
     sign_ver_64 = sign_ver_fixed + 3 * c_msg(64)
     verify_64 = verify_fixed + c_msg(64)
-    if (sign_64, sign_ver_64, verify_64) != (635_254, 637_172, 1_918):
+    if (sign_64, sign_ver_64, verify_64) != (604_532, 606_407, 1_875):
         raise RuntimeError(f"64 B exact counts mismatch: {(sign_64, sign_ver_64, verify_64)}")
 
     # 4. Exact layer-4 internal cache size: 16,383 * 24 = 393,192 bytes.
@@ -108,7 +108,7 @@ def run_check():
         raise RuntimeError(f"cache_bytes mismatch: {cache_bytes}")
 
     print(
-        f"optimize.py --check PASSED: BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14 (PID=0x5A, {sig_bytes} B, cache={cache_bytes} B); "
+        f"optimize.py --check PASSED: BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14 (PID=0x5D, {sig_bytes} B, cache={cache_bytes} B); "
         f"V={WOTS_SIGMA} exact; KeyGen={keygen_comps:,}; Sign(64B)={sign_64:,} (cache+ver {sign_ver_64:,}); Verify(64B)={verify_64:,} exact."
     )
 

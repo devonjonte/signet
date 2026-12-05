@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static and dynamic domain-separation & prefix-uniqueness check for Signet BLINCS-160 (PID = 0x5A)."""
+"""Static and dynamic domain-separation & prefix-uniqueness check for Signet BLINCS-160 (PID = 0x5D)."""
 
 import os
 import re
@@ -8,7 +8,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_DIR = os.path.join(ROOT, "src")
 
-SECRET_TAGS = {"PrfPair", "PrfKey", "KdfSalt"}
+SECRET_TAGS = {"PrfPair", "KdfSalt"}
 VERIFY_KV_TAGS = {"KdfMsg", "HSubset"}
 PUBLIC_TREE_TAGS = {"ForsLeaf", "ChainStep", "WotsOtkNode", "Node", "HCommitNode"}
 PUBLIC_VK_TAGS = {"KdfVk"}
@@ -17,7 +17,6 @@ ALL_TAGS = SECRET_TAGS | VERIFY_KV_TAGS | PUBLIC_P_TAGS
 
 TAG_TO_SPEC = {
     "PrfPair": "PRF_PAIR",
-    "PrfKey": "PRF_KEY",
     "KdfSalt": "KDF_SALT",
     "KdfMsg": "KDF_MSG",
     "HSubset": "H_SUBSET",
@@ -158,7 +157,7 @@ def check_static(params_src, spec_text, shipped_sources, verify_src=None):
                 errors.append(f"signet-verify DomainTag {v_domains} != expected {want_v_domains}")
 
     # 3. Structural key-role boundary: SecretKey never exports a raw TreeHasher or key, and secret domain tags
-    # (PrfPair, PrfKey, KdfSalt) may appear ONLY inside src/params.rs, while public tree/chain P tags appear
+    # (PrfPair, KdfSalt) may appear ONLY inside src/params.rs, while public tree/chain P tags appear
     # only in algorithm modules outside src/params.rs.
     sec_impl = re.search(r"impl\s+SecretKey\s*\{(.*?)\n\}", params_src, re.S)
     if not sec_impl or re.search(r"\bfn\s+hasher\b|->\s*TreeHasher\b", sec_impl.group(1)):
@@ -228,10 +227,10 @@ def check_dynamic_reference():
     s_key = orig_derive(blincs.CTX_SECRET_SEED, seed)
     pk_seed = orig_derive(blincs.CTX_PUBLIC_SEED, seed)[: blincs.N]
     p_key = pk_seed + (b"\x00" * (32 - blincs.N))
-    id_bytes = bytes.fromhex("83e7de46cf5fb57a8f0af89becb26eff239472f35c8483131b068aeb02b6f72f19a278f2bbca525f5853094209dfeccd")
+    id_bytes = bytes.fromhex("fedc3770dd5d8e54a8e6486f93df36e67003a55702e36022559a0d1412ed6b1e1359c0f314930593ca3fcb1e51073ea1")
     kv_key = orig_keyed(p_key, blincs.kdf_vk_input(id_bytes[blincs.N :]))
     imp_bytes = open(os.path.join(ROOT, "test_vectors", "reference-imprint-1.bin"), "rb").read()
-    ref_ctx = b"BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14 reference vector v1"
+    ref_ctx = b"BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14 reference vector v1"
 
     bucket = [ver_s_inputs, ver_kv_inputs, ver_p_inputs]
 

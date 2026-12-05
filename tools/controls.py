@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Planted-fault positive controls for Signet BLINCS-160 (BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14, PID = 0x5A).
+"""Planted-fault positive controls for Signet BLINCS-160 (BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14, PID = 0x5D).
 
 Runs all mutations inside a disposable temporary copy (sharing target/ for speed),
 so the main repository checkout is never modified even if interrupted.
@@ -29,10 +29,10 @@ CONTROLS = [
         "coding_winternitz_and_fors_indices_are_exact",
     ),
     (
-        "FORS 12-bit index 18 extraction in extract_fors_indices()",
+        "FORS 12-bit index extraction reads from X[8..32] in extract_fors_indices()",
         "src/coding.rs",
-        "    out[18] = u16::from(x[27]) | ((u16::from(x[28]) & 0x0F) << 8);",
-        "    out[18] = 0;",
+        "        out[2 * pair + 1] = (b1 >> 4) | (b2 << 4);",
+        "        out[2 * pair + 1] = 0;",
         "coding_winternitz_and_fors_indices_are_exact",
     ),
     (
@@ -71,10 +71,10 @@ CONTROLS = [
         "context_validation_ctx32_and_error_contracts",
     ),
     (
-        "H_COMMIT_NODE binds K_J as leaf 0 in h_commit()",
+        "H_COMMIT_NODE final h=3 step combines both halves in h_commit()",
         "src/few_time.rs",
-        "    buf_a[0] = *k_j;",
-        "    let _ = k_j;",
+        "    engine.hash_merkle_path(&prefix, 3, 0, &buf_b[0], &buf_b[1..2])",
+        "    let _ = &prefix;\n    buf_b[0]",
         "every_signature_region_is_checked",
     ),
     (

@@ -1,9 +1,9 @@
-//! Encoding and bit-extraction primitives for `BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14` (`PID = 0x5A`):
+//! Encoding and bit-extraction primitives for `BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14` (`PID = 0x5D`):
 //! - Deterministic Hypercube constant-sum Winternitz unranking (`HC16`: `w = 16, len = 52, Sigma = 270`,
 //!   `BLINCS160_SPEC.pdf` §3.2) using a compact reachable-band 3-tier `U192` / `u128` / `u64`
 //!   DP table initialized once on the heap (`154,080 B` / `~150.5 KiB`, zero binary ROM bloat, `< 1 KiB` query stack,
 //!   zero `u128` division).
-//! - LSB-first 12-bit FORS index extraction (`k = 19, a = 12`, `BLINCS160_SPEC.pdf` §3.1).
+//! - LSB-first 12-bit FORS index extraction (`k = 16, a = 12`, `BLINCS160_SPEC.pdf` §3.1).
 
 use std::sync::OnceLock;
 
@@ -28,7 +28,7 @@ const ROW51_MAX_D: usize = 13;
 const _: () = {
     assert!(N == 24 && WOTS_W == 16 && MAX_STEP == 15 && WOTS_LEN == 52 && WOTS_SIGMA == 270);
     assert!(U192_MAX_M == 50 && ROW51_MAX_D == 13 && S_LEN == 271);
-    assert!(FORS_K == 19 && FORS_A == 12 && FORS_K * FORS_A == 228);
+    assert!(FORS_K == 16 && FORS_A == 12 && FORS_K * FORS_A == 192);
 };
 
 #[derive(Clone, Copy)]
@@ -344,21 +344,21 @@ pub(crate) fn hc16_row51_bytes() -> Vec<u8> {
     out
 }
 
-/// Extract `k = 19` 12-bit FORS leaf indices `(x_0, ..., x_18)` in `[0, 4096)` from the first
-/// `228` LSB-first bits (`28.5` bytes; top 28 bits unused) of `x = H_SUBSET(...)`.
+/// Extract `k = 16` 12-bit FORS leaf indices `(x_0, ..., x_15)` in `[0, 4096)` from bytes
+/// `X[8..32]` (`192` LSB-first bits; `X[0..8]` carries `J`) of `X = 05 H_SUBSET(K_v; mu)`
+/// (`BLINCS160_SPEC.pdf` §3.1).
 #[inline]
 pub(crate) fn extract_fors_indices(x: &[u8; 32]) -> [u16; FORS_K] {
     let mut out = [0u16; FORS_K];
-    // Every pair of 12-bit indices occupies 3 bytes (24 bits): 19 indices = 9 pairs (27 B) + 1 odd (1.5 B).
-    for pair in 0..9usize {
-        let base = pair * 3;
+    // Every pair of 12-bit indices occupies 3 bytes (24 bits): 16 indices = 8 pairs = 24 bytes at X[8..32].
+    for pair in 0..8usize {
+        let base = 8 + pair * 3;
         let b0 = u16::from(x[base]);
         let b1 = u16::from(x[base + 1]);
         let b2 = u16::from(x[base + 2]);
         out[2 * pair] = b0 | ((b1 & 0x0F) << 8);
         out[2 * pair + 1] = (b1 >> 4) | (b2 << 4);
     }
-    out[18] = u16::from(x[27]) | ((u16::from(x[28]) & 0x0F) << 8);
     out
 }
 

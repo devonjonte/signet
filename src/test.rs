@@ -2,12 +2,12 @@ include!("../tools/require_nextest.rs");
 
 use crate::coding::{encode_wots, extract_fors_indices, hc16_row51_bytes};
 use crate::content::{hash_message_slice, hash_message_with};
-use crate::engine::{Dispatch, VarlenScratch};
+use crate::engine::Dispatch;
 use crate::params::{
     BottomAddr, CTX_CTX32, CTX_GENERATE_SIGNET, CTX32_LEN, DomainTag, FORS_A, FORS_K, FORS_LAYER_BYTE, FORS_RECORD_LEN, FORS_T, HT_LAYERS, HT_LOW_HEIGHT,
     HT_TOP_HEIGHT, HYPER_BITS, IMPRINT_LEN, Layer, MAX_CONTEXT_LEN, N, PID, PRF_PAIR_LEN, PRF_ROLE_FORS, PRF_ROLE_WOTS, PublicKey, SALT_LEN, SEED_LEN,
-    SIGNET_ID_LEN, SUITE_NAME, SecretKey, WIRE_FORS_OFF, WIRE_HT_OFF, WIRE_HT_TOP_OFF, WIRE_KJ_OFF, WOTS_LEN, WOTS_PAIRS, WOTS_SIGMA, WOTS_STEPS, derive_key,
-    domain_header, domain_prefix12, ensure_init, h_subset_input, kdf_msg_input, kdf_salt_input, kdf_vk_input, keyed, keyed_xof_48, write_40_block, write_64,
+    SIGNET_ID_LEN, SUITE_NAME, SecretKey, WIRE_FORS_OFF, WIRE_HT_OFF, WIRE_HT_TOP_OFF, WOTS_LEN, WOTS_PAIRS, WOTS_SIGMA, WOTS_STEPS, derive_key, domain_header,
+    domain_prefix12, ensure_init, h_subset_input, kdf_msg_input, kdf_salt_input, kdf_vk_input, keyed, keyed_xof_48, pack_40, write_64,
 };
 use crate::randomness::{SEED_FILE_LEN, expand_pool, mix_pool, read_exact_seed, read_monotonic_clock, read_os_randomness};
 use crate::{Context, ContextTooLong, Imprint, InvalidImprint, Randomness, Signet, SignetId, VerifyError, compute_k1, compute_subset_digest, generate_seed};
@@ -20,8 +20,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-const REF_VK_HEX: &str = "83e7de46cf5fb57a8f0af89becb26eff239472f35c8483131b068aeb02b6f72f19a278f2bbca525f5853094209dfeccd";
-const REF_CTX: Context<'static> = Context::new(b"BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14 reference vector v1");
+const REF_VK_HEX: &str = "fedc3770dd5d8e54a8e6486f93df36e67003a55702e36022559a0d1412ed6b1e1359c0f314930593ca3fcb1e51073ea1";
+const REF_CTX: Context<'static> = Context::new(b"BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14 reference vector v1");
 const TEST_CTX: Context<'static> = Context::new(b"signet-160 unit test v1");
 
 fn from_hex(s: &str) -> Vec<u8> {
@@ -112,10 +112,10 @@ impl Read for FailAfterReader {
 #[test]
 fn spec_section_6_1_and_6_3_domain_and_winternitz_kats() {
     ensure_init();
-    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14");
-    assert_eq!(PID, 0x5A);
+    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14");
+    assert_eq!(PID, 0x5D);
     assert_eq!(SIGNET_ID_LEN, 48);
-    assert_eq!(IMPRINT_LEN, 13_232);
+    assert_eq!(IMPRINT_LEN, 12_272);
 
     let a: [u8; N] = core::array::from_fn(|i| u8::try_from(i).unwrap());
     let b: [u8; N] = core::array::from_fn(|i| u8::try_from(0x18 + i).unwrap());
@@ -136,59 +136,55 @@ fn spec_section_6_1_and_6_3_domain_and_winternitz_kats() {
 
     // Row 1: PRF_PAIR (FORS g)
     let r1 = keyed_xof_48(&s0, &domain_header(DomainTag::PrfPair, FORS_LAYER_BYTE, PRF_ROLE_FORS, j.as_u64(), g >> 1));
-    assert_eq!(to_hex(&r1), "3114f5aa6bb8fd9c1a33d228c20f732eed653ea3369d157eb750ed52870adc5789ace945bea9a33559f648ce91b2d64b");
+    assert_eq!(to_hex(&r1), "702b6669397f8646b4934c69364e55f320bf58b6fe576b181d7397a33d4fd379d5549c4dfd574d92da947906d2e2628f");
 
     // Row 2: PRF_PAIR (l=1, c=5)
     let r2 = keyed_xof_48(&s0, &domain_header(DomainTag::PrfPair, 1, PRF_ROLE_WOTS, i_idx, 5 >> 1));
-    assert_eq!(to_hex(&r2), "7d60f0ceea99ef0d3844621ca68c5af3ad84cbfc5697ee3e9f9ec59b74f6b9ca382f5b0003b62a4097a08b2a71acf211");
+    assert_eq!(to_hex(&r2), "b125218f568e2064a479275c6bd4dd60b57b2e9eebfd41b4258457b012df31803051703825ddb8db52cfc30f44651c06");
 
-    // Row 3: PRF_KEY (J)
-    let r3 = keyed(&s0, &domain_header(DomainTag::PrfKey, 0, 0, j.as_u64(), 0));
-    assert_eq!(to_hex(&r3[..N]), "71009f2f681502235b2acfffd20924a87bfa9a7ef85ff004");
+    // Row 3: KDF_SALT (128 B)
+    let r3 = keyed(&s0, &kdf_salt_input(&v, &o, &c));
+    assert_eq!(to_hex(&r3), "c4e78bc22753b195cb668e97a508e8b9d5f7b3620da0061c85ef84de4cc7404a");
 
-    // Row 4: KDF_SALT (128 B)
-    let r4 = keyed(&s0, &kdf_salt_input(&v, &o, &c));
-    assert_eq!(to_hex(&r4), "bf1d2c0abb040962c3a4b79d3b7d168756ae2fe358ca756165cb8ec6c819f914");
-
-    // Row 5: H_SALT (M0)
+    // Row 4: H_SALT (M0)
     assert_eq!(to_hex(&hash_message_slice(&o, &m0)), "368009da61f7c221dd9de5447c098c7c2c610a01b51ee710c03c67268bc3347a");
 
-    // Row 6: KDF_VK (40 B)
+    // Row 5: KDF_VK (40 B)
     let kv0 = keyed(&p0, &kdf_vk_input(&b));
-    assert_eq!(to_hex(&kv0), "c30a423534ba6bb0a39fd730e52ad96fff6a0a9816fb86d0525181634181db36");
+    assert_eq!(to_hex(&kv0), "0c98ec052ee20935e25868032afb8f9cadcc7301390a54e5173baa3b4207b54d");
 
-    // Row 7: KDF_MSG (96 B)
-    let r7 = keyed(&kv0, &kdf_msg_input(&o, &c));
-    assert_eq!(to_hex(&r7), "19fa73c8669d939d105f99903ddf2cc171f2f836d298837a0ede20ffe4e68eb8");
+    // Row 6: KDF_MSG (96 B)
+    let r6 = keyed(&kv0, &kdf_msg_input(&o, &c));
+    assert_eq!(to_hex(&r6), "6949d24f346e5a5ef30f3ad56c0eafab2c7e56dcf7bcc1be8e36717d6271c83d");
 
-    // Row 8: H_SUBSET (64 B)
-    let r8 = keyed(&kv0, &h_subset_input(j, &a, &o));
-    assert_eq!(to_hex(&r8), "02c7c109486635749fc274e263817779b730f2ddc8c2796f12e325a58f1da599");
+    // Row 7: H_SUBSET (64 B)
+    let r7 = keyed(&kv0, &h_subset_input(&o));
+    assert_eq!(to_hex(&r7), "9e27afebc5eb0a7217f03439977af97abb98cc8b54e7a6dfa35abfc5cb456ec5");
 
-    // Row 9: H_MSG (M0)
+    // Row 8: H_MSG (M0)
     assert_eq!(to_hex(&hash_message_slice(&c, &m0)), "73708d0000fb767589c4a9b8ee87576548a709def43fd16bd4934ade90d7c268");
 
-    // Row 10: FORS_LEAF (40 B)
-    let mut blk40 = [0u8; 64];
-    write_40_block(&mut blk40, domain_header(DomainTag::ForsLeaf, 0, 0, j.as_u64(), g), &a);
-    assert_eq!(to_hex(&keyed(&p0, &blk40[..40])[..N]), "1cf589251a9d39c1bffd1771fec3c0dcc84f849586843496");
+    // Row 9: FORS_LEAF (40 B)
+    let mut msg40 = [0u8; 40];
+    pack_40(&mut msg40, domain_header(DomainTag::ForsLeaf, 0, 0, j.as_u64(), g), &a);
+    assert_eq!(to_hex(&keyed(&p0, &msg40)[..N]), "51bd25b0fc3b053699bbd1936dd1da9b016d21ac0b406dfc");
 
-    // Row 11: CHAIN_STEP (p=9)
-    write_40_block(&mut blk40, domain_header(DomainTag::ChainStep, 1, 5, i_idx, 9), &a);
-    assert_eq!(to_hex(&keyed(&p0, &blk40[..40])[..N]), "675aebe7b298766906224df7c4bb13ec1dea071abee23f1e");
+    // Row 10: CHAIN_STEP (p=9)
+    pack_40(&mut msg40, domain_header(DomainTag::ChainStep, 1, 5, i_idx, 9), &a);
+    assert_eq!(to_hex(&keyed(&p0, &msg40)[..N]), "c87f88ebf9cc4e40d113ccef84c4add744146555a035fa23");
 
-    // Row 12: WOTS_OTK_NODE (h=5)
+    // Row 11: WOTS_OTK_NODE (h=5)
     let mut buf64 = [0u8; 64];
     write_64(&mut buf64, domain_header(DomainTag::WotsOtkNode, 1, 5, i_idx, 0), &a, &b);
-    assert_eq!(to_hex(&keyed(&p0, &buf64)[..N]), "75e6de5e68441e83734e0554365fe9b7f2cdac2d0938877a");
+    assert_eq!(to_hex(&keyed(&p0, &buf64)[..N]), "a5de20b70253ef5c0261ba41c1d93262ceb2c24abd6c9af0");
 
-    // Row 13: NODE (FORS h=2)
+    // Row 12: NODE (FORS h=2)
     write_64(&mut buf64, domain_header(DomainTag::Node, FORS_LAYER_BYTE, 2, j.as_u64(), g >> 3), &a, &b);
-    assert_eq!(to_hex(&keyed(&p0, &buf64)[..N]), "fdf2b713070f62344e399c2a515e05b95919fd33420eed5b");
+    assert_eq!(to_hex(&keyed(&p0, &buf64)[..N]), "cd9d6edb7bb028c056f951a6773b1b34d61093e849f7f649");
 
-    // Row 14: H_COMMIT_NODE (h=4)
-    write_64(&mut buf64, domain_header(DomainTag::HCommitNode, 0, 4, j.as_u64(), 0), &a, &b);
-    assert_eq!(to_hex(&keyed(&p0, &buf64)[..N]), "a49ffbbd5ba68e2a05bdaffdbe2a605274dbf24e707c3618");
+    // Row 13: H_COMMIT_NODE (h=3)
+    write_64(&mut buf64, domain_header(DomainTag::HCommitNode, 0, 3, j.as_u64(), 0), &a, &b);
+    assert_eq!(to_hex(&keyed(&p0, &buf64)[..N]), "e0d50b56342c02a577d75f2e83e14e8d72f94a15c3d8f3b5");
 
     // Context hashing KATs (§6.1)
     assert_eq!(Context::EMPTY.to_ctx32(), [0u8; CTX32_LEN]);
@@ -240,31 +236,29 @@ fn spec_section_6_2_end_to_end_kats_and_33_negative_checks() {
 
     // KeyGen_internal(S, pk_seed) exact root and derived K_v (§6.2)
     assert_eq!(to_hex(&sk.id().as_bytes()[..N]), to_hex(&pk_seed));
-    assert_eq!(to_hex(&sk.id().as_bytes()[N..]), "cba3fc8cec938876f9cff3a00c052a6be25451f7e7fb890a");
-    assert_eq!(to_hex(sk.id().kv()), "172094fef4c354f6d106eea089967b3089d9166d215280b2942d751786a79ac5");
+    assert_eq!(to_hex(&sk.id().as_bytes()[N..]), "beaa8cc0d533ba302cf1afe33cfdda59a50dfa42d48cc264");
+    assert_eq!(to_hex(sk.id().kv()), "f3bcc2ae9ef6c46f9f10b61b8a12fc47d535d38dc5c760f43608a70c779ae400");
 
     // Vector A intermediate transcript checks
-    let opt_a: [u8; 32] = core::array::from_fn(|i| u8::try_from(0x38 + i).unwrap());
-    let ctx_a: [u8; CTX32_LEN] = core::array::from_fn(|i| u8::try_from(0x58 + i).unwrap());
-    let msg_a = b"BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14 test vector";
-    assert_eq!(msg_a.len(), 49);
+    let opt_a: [u8; 32] = core::array::from_fn(|i| u8::try_from(0x44 + i).unwrap());
+    let ctx_a: [u8; CTX32_LEN] = core::array::from_fn(|i| u8::try_from(0x64 + i).unwrap());
+    let msg_a = b"BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14 test vector";
+    assert_eq!(msg_a.len(), 53);
 
     let s_key = SecretKey::from_raw(s);
     let k_salt = s_key.derive_salt_key(sk.id().as_bytes(), &opt_a, &ctx_a);
-    assert_eq!(to_hex(&k_salt), "b77ec0eeeb041fdef0d14bc3185c33422600ef8b633f9048d84bd4b09c46e5d0");
+    assert_eq!(to_hex(&k_salt), "e20d6f6d8d16285bae28e1a06026df8c6b02d63c2af06d492479e754c07b5cb9");
     let r = hash_message_slice(&k_salt, msg_a);
-    assert_eq!(to_hex(&r), "d5c6387bd3bcaa6ee2742dec350fb6eb73c3a467790d491942aa8757b6ceb361");
+    assert_eq!(to_hex(&r), "e55181f9e7dce3e95cb3101d5c597c74d5de6d8c3aafa47b80dab05cdeae9bd2");
     let k_1 = compute_k1(sk.id().kv(), &r, &ctx_a);
-    assert_eq!(to_hex(&k_1), "febade18e71dda98571c2d1f3a3e1a13c1db740b04a97b16e25ba0a12d2c00d1");
+    assert_eq!(to_hex(&k_1), "182a462bda4736f70e58193fb837566bcd2749793514bcbc3bc6ba07b3b18ba3");
     let mu = hash_message_slice(&k_1, msg_a);
-    assert_eq!(to_hex(&mu), "2abc7444a97f9c5b9b6cd8d5c3c55c25faa0ad682f3e227fdf2e02e233b62c79");
-    let j = BottomAddr::from_mu(&mu);
-    assert_eq!(j.as_u64(), 0x3a9_4474_bc2a);
-    let k_j = s_key.derive_subset_key(j);
-    assert_eq!(to_hex(&k_j), "537d54e09c4362696ee2757a58d940c4e3b507bbb2f1a0e8");
-    let x = compute_subset_digest(sk.id().kv(), j, &k_j, &mu);
-    assert_eq!(to_hex(&x), "221ff8a6ace43c59b91af4d5d981e86ab88baff9763fcc81da257e7257186c2a");
-    assert_eq!(extract_fors_indices(&x), [3874, 3969, 3238, 3658, 2364, 2965, 1050, 3423, 473, 3720, 2154, 2235, 2479, 1903, 3135, 2076, 1498, 2018, 1906]);
+    assert_eq!(to_hex(&mu), "0963fd6017d5f6bdf976341b43808397059ec76b12813b629368238502b7ca1f");
+    let x = compute_subset_digest(sk.id().kv(), &mu);
+    assert_eq!(to_hex(&x), "41ebbf5d4c7c6ad50c752040f5dbedac361cba35903b319bd12d3c74e3625f40");
+    let j = BottomAddr::from_x(&x);
+    assert_eq!(j.as_u64(), 0x4c5dbfeb41);
+    assert_eq!(extract_fors_indices(&x), [1292, 519, 1344, 3519, 3309, 874, 2588, 859, 2960, 787, 411, 733, 1084, 3639, 3938, 1029]);
 
     let msg_c: Vec<u8> = (0..1025usize).map(|k| u8::try_from(k % 251).unwrap()).collect();
     let ctx_c = Context::new(b"example-context").to_ctx32();
@@ -282,21 +276,21 @@ fn spec_section_6_2_end_to_end_kats_and_33_negative_checks() {
             opt_rand: opt_a,
             ctx32: ctx_a,
             msg: msg_a.as_slice(),
-            want_b3: "9bcf7920f76253911e78541e98724217690dcf6141ead5001abee70cbf0c2a4d",
+            want_b3: "423d0cbb8fcbdfd92d232ac1e804a4c5eb3c7b372edd398bb1ace0d6ea7c1d0c",
         },
         KatVec {
             name: "Vector B",
             opt_rand: [0u8; 32],
             ctx32: [0u8; CTX32_LEN],
             msg: b"".as_slice(),
-            want_b3: "d9393e6ebc0270e0df0f4bacfe9552646a403e3add766b36c5b4c4bdb22ece7c",
+            want_b3: "6d448aec0a405af3f40371e7b4ddb1db12709213174f2826c815557f3aa69864",
         },
         KatVec {
             name: "Vector C",
             opt_rand: [0u8; 32],
             ctx32: ctx_c,
             msg: msg_c.as_slice(),
-            want_b3: "4d5e3642f0f0d18b2eedadb953afd18dd7661813656148a9eed4f8b1ca7966a7",
+            want_b3: "e755f98009d2a1bf83cec92cfe6e03625d37595b1a9593aa12071cdb37aab790",
         },
     ];
 
@@ -308,8 +302,8 @@ fn spec_section_6_2_end_to_end_kats_and_33_negative_checks() {
         assert_eq!(to_hex(blake3_servil_core::convenience::hash(sig.as_bytes()).as_bytes()), want_b3, "{name}: BLAKE3-256(sig) mismatch");
 
         if name == "Vector A" {
-            assert_eq!(to_hex(&sig.as_bytes()[56..80]), "91c06a4ba1dcd75a28d434a41b9e858ccc1f9ba277050e8b");
-            assert_eq!(to_hex(&sig.as_bytes()[13208..13232]), "2c2a9293ff89676eec8ff84c010f3185ceac9f5358130454");
+            assert_eq!(to_hex(&sig.as_bytes()[32..56]), "bead34de2fd31b444da387398eb6bc5717709e77ef6b6147");
+            assert_eq!(to_hex(&sig.as_bytes()[12248..12272]), "ed89e197edf82cfca0849f78aa3fa189fec6fdf434018b3d");
         }
 
         // Verify with both signet and standalone #![no_std] signet-verify (one-shot + streaming).
@@ -324,13 +318,13 @@ fn spec_section_6_2_end_to_end_kats_and_33_negative_checks() {
         verifier.finalize().unwrap();
 
         // All required negative conformance checks per vector (§6.2):
-        // (i) truncated (13,231 B) and extended (13,233 B)
+        // (i) truncated (12,271 B) and extended (12,273 B)
         assert!(Imprint::try_from(&sig.as_bytes()[..IMPRINT_LEN - 1]).is_err());
         let mut extended = sig.as_bytes().to_vec();
         extended.push(0);
         assert!(Imprint::try_from(extended.as_slice()).is_err());
-        // (ii) bit-0 flips at offsets 0, 32, 56, 80, 5984, 11648, 13231
-        for off in [0usize, 32, 56, 80, 5_984, 11_648, 13_231] {
+        // (ii) bit-0 flips at offsets 0, 31, 32, 56, 5024, 10688, 12271
+        for off in [0usize, 31, 32, 56, 5_024, 10_688, 12_271] {
             let mut flipped = *sig.as_bytes();
             flipped[off] ^= 1;
             assert_eq!(sk.id().verify(ctx, msg, &Imprint::from_bytes(&flipped)), Err(InvalidImprint), "{name}: accepted flip at {off}");
@@ -361,10 +355,10 @@ fn spec_section_6_2_end_to_end_kats_and_33_negative_checks() {
 fn coding_winternitz_and_fors_indices_are_exact() {
     ensure_init();
     // Verify HC16 constant-sum, digit bounds, injectivity across 1,000 pseudorandom targets,
-    // and exact bit extraction for all 19 12-bit FORS indices.
+    // and exact bit extraction for all 16 12-bit FORS indices from X[8..32].
     let mut seen = std::collections::HashSet::new();
     for idx in 0u32..1_000 {
-        let h = keyed(&[0x5au8; 32], &idx.to_le_bytes());
+        let h = keyed(&[0x5du8; 32], &idx.to_le_bytes());
         let y: [u8; N] = h[..N].try_into().unwrap();
         let digits = encode_wots(&y);
         assert!(digits[0] <= 13, "v_0 must be in 0..=13 for 192-bit rank");
@@ -377,7 +371,7 @@ fn coding_winternitz_and_fors_indices_are_exact() {
 
         let fors = extract_fors_indices(&h);
         for (r, &got) in fors.iter().enumerate() {
-            let bit_off = 12 * r;
+            let bit_off = 64 + 12 * r;
             let mut want = 0u16;
             for b in 0..12 {
                 let bit = (h[(bit_off + b) / 8] >> ((bit_off + b) % 8)) & 1;
@@ -390,12 +384,12 @@ fn coding_winternitz_and_fors_indices_are_exact() {
 
     let masked = BottomAddr::from_word(u64::MAX);
     assert_eq!(masked.as_u64(), (1u64 << HYPER_BITS) - 1);
-    let mut hi_mu = [0u8; 32];
-    hi_mu[..8].copy_from_slice(&u64::MAX.to_le_bytes());
-    assert_eq!(BottomAddr::from_mu(&hi_mu).as_u64(), (1u64 << HYPER_BITS) - 1);
+    let mut hi_x = [0u8; 32];
+    hi_x[..8].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert_eq!(BottomAddr::from_x(&hi_x).as_u64(), (1u64 << HYPER_BITS) - 1);
     let mut top_bit_only = [0u8; 32];
     top_bit_only[..8].copy_from_slice(&(1u64 << HYPER_BITS).to_le_bytes());
-    assert_eq!(BottomAddr::from_mu(&top_bit_only).as_u64(), 0);
+    assert_eq!(BottomAddr::from_x(&top_bit_only).as_u64(), 0);
 }
 
 #[test]
@@ -825,7 +819,7 @@ fn debug_redacts_secrets() {
 
     let sig = sk.imprint_with_draw(&[1u8; 32], TEST_CTX, b"dbg");
     let sd = format!("{sig:?}");
-    assert!(sd.contains(SUITE_NAME) && sd.contains("13232 bytes") && sd.contains(&to_hex(&sig.as_bytes()[..SALT_LEN])));
+    assert!(sd.contains(SUITE_NAME) && sd.contains("12272 bytes") && sd.contains(&to_hex(&sig.as_bytes()[..SALT_LEN])));
 }
 
 #[test]
@@ -1043,8 +1037,8 @@ fn hash_engine_primitives_match_reference_and_boundaries() {
         assert_eq!(bulk.hash_short(&data), want);
     }
 
-    // 2. hash_many_64, hash_pairs_24_with_scratch, and hash_fors_leaves match scalar keyed hash across counts.
-    let mut raw40 = [Block::ZERO; WOTS_LEN];
+    // 2. hash_many_64, hash_pairs_24, and hash_fors_leaves match scalar keyed hash across counts.
+    let mut raw40 = [[0u8; 40]; WOTS_LEN];
     let mut raw64 = [Block::ZERO; WOTS_LEN];
     let mut pair_children = [[0u8; N]; WOTS_LEN * 2];
     let pair_prefix = domain_prefix12(DomainTag::Node, 0xFF, 2, 0x1122_3344);
@@ -1052,13 +1046,11 @@ fn hash_engine_primitives_match_reference_and_boundaries() {
         let hdr = domain_header(DomainTag::ForsLeaf, 0, 0, u64::try_from(i).unwrap(), u32::try_from(i).unwrap());
         let left: [u8; N] = core::array::from_fn(|j| u8::try_from((i * 31 + j * 17 + 1) & 0xff).unwrap());
         let right: [u8; N] = core::array::from_fn(|j| u8::try_from((i * 41 + j * 13 + 3) & 0xff).unwrap());
-        write_40_block(&mut raw40[i].0, hdr, &left);
+        pack_40(&mut raw40[i], hdr, &left);
         write_64(&mut raw64[i].0, hdr, &left, &right);
         pair_children[2 * i] = left;
         pair_children[2 * i + 1] = right;
     }
-    let mut scratch_blks = [Block::ZERO; WOTS_LEN];
-    let mut scratch_out32 = [[0u8; 32]; WOTS_LEN];
     for count in [0usize, 1, 2, 7, 8, 9, 11, 15, 16, FORS_K, 31, 32, 33, WOTS_LEN] {
         let mut out40_b = vec![[0u8; N]; count];
         let mut out40_c = vec![[0u8; N]; count];
@@ -1066,15 +1058,15 @@ fn hash_engine_primitives_match_reference_and_boundaries() {
         let mut out64_c = vec![[0u8; N]; count];
         let mut pairs_b = vec![[0u8; N]; count];
         let mut pairs_c = vec![[0u8; N]; count];
-        bulk.hash_fors_leaves(&mut raw40[..count], &mut scratch_out32[..count], &mut out40_b);
-        core.hash_fors_leaves(&mut raw40[..count], &mut scratch_out32[..count], &mut out40_c);
-        bulk.hash_many_64(&raw64[..count], &mut scratch_out32[..count], &mut out64_b);
-        core.hash_many_64(&raw64[..count], &mut scratch_out32[..count], &mut out64_c);
-        bulk.hash_pairs_24_with_scratch(&pair_prefix, 13, &pair_children[..count * 2], &mut scratch_blks, &mut scratch_out32, &mut pairs_b);
-        core.hash_pairs_24_with_scratch(&pair_prefix, 13, &pair_children[..count * 2], &mut scratch_blks, &mut scratch_out32, &mut pairs_c);
+        bulk.hash_fors_leaves(&raw40[..count], &mut out40_b);
+        core.hash_fors_leaves(&raw40[..count], &mut out40_c);
+        bulk.hash_many_64(&raw64[..count], &mut out64_b);
+        core.hash_many_64(&raw64[..count], &mut out64_c);
+        bulk.hash_pairs_24(&pair_prefix, 13, &pair_children[..count * 2], &mut pairs_b);
+        core.hash_pairs_24(&pair_prefix, 13, &pair_children[..count * 2], &mut pairs_c);
         for i in 0..count {
-            assert_eq!(out40_b[i], keyed(&p_key, &raw40[i].0[..40])[..N]);
-            assert_eq!(out40_c[i], keyed(&p_key, &raw40[i].0[..40])[..N]);
+            assert_eq!(out40_b[i], keyed(&p_key, &raw40[i])[..N]);
+            assert_eq!(out40_c[i], keyed(&p_key, &raw40[i])[..N]);
             assert_eq!(out64_b[i], keyed(&p_key, &raw64[i].0)[..N]);
             assert_eq!(out64_c[i], keyed(&p_key, &raw64[i].0)[..N]);
             let mut p64 = [0u8; 64];
@@ -1089,7 +1081,7 @@ fn hash_engine_primitives_match_reference_and_boundaries() {
         }
     }
 
-    // 3. hash_chains_fixed and hash_chains_varlen_with_scratch match scalar chain stepping.
+    // 3. hash_chains_fixed and hash_chains_varlen match scalar chain stepping.
     let scalar_chain = |hdr: [u8; 16], val: [u8; N], steps: u32| -> [u8; N] {
         let mut cur = [0u8; 40];
         cur[..16].copy_from_slice(&hdr);
@@ -1106,69 +1098,65 @@ fn hash_engine_primitives_match_reference_and_boundaries() {
 
     let mut hdrs = [[0u8; 16]; WOTS_LEN];
     let mut vals = [[0u8; N]; WOTS_LEN];
-    let mut fixed_in = [Block::ZERO; WOTS_LEN];
+    let mut fixed_in = [[0u8; 40]; WOTS_LEN];
     for i in 0..WOTS_LEN {
         hdrs[i] = domain_header(DomainTag::ChainStep, 0, u8::try_from(i).unwrap(), 7, 0);
         vals[i] = core::array::from_fn(|k| u8::try_from((i * 19 + k * 23 + 7) & 0xff).unwrap());
-        write_40_block(&mut fixed_in[i].0, hdrs[i], &vals[i]);
+        pack_40(&mut fixed_in[i], hdrs[i], &vals[i]);
     }
     let mut fixed_out = [[0u8; N]; WOTS_LEN];
     for fixed_steps in [0u32, 1, 5, u32::from(WOTS_STEPS)] {
-        let mut work = fixed_in;
-        bulk.hash_chains_fixed(&mut work, fixed_steps, &mut scratch_out32, &mut fixed_out);
+        bulk.hash_chains_fixed(&fixed_in, fixed_steps, &mut fixed_out);
         for i in 0..WOTS_LEN {
             assert_eq!(fixed_out[i], scalar_chain(hdrs[i], vals[i], fixed_steps));
         }
     }
     let mut single_fixed = [[0u8; N]; 1];
-    let mut single_blk = [fixed_in[0]];
-    core.hash_chains_fixed(&mut single_blk, 5, &mut scratch_out32[..1], &mut single_fixed);
+    core.hash_chains_fixed(&fixed_in[..1], 5, &mut single_fixed);
     assert_eq!(single_fixed[0], scalar_chain(hdrs[0], vals[0], 5));
 
     let mut var_steps: [u32; WOTS_LEN] = core::array::from_fn(|i| u32::try_from((i * 7) % 13).unwrap());
     var_steps[17] = u32::from(WOTS_STEPS); // Unique strict maximum -> exercises single-surviving-lane tail.
     assert_eq!(var_steps[0], 0);
     let mut var_hdrs = hdrs;
-    let mut var_in = [Block::ZERO; WOTS_LEN];
+    let mut var_in = [[0u8; 40]; WOTS_LEN];
     for i in 0..WOTS_LEN {
         let start = u32::from(WOTS_STEPS) - var_steps[i];
         var_hdrs[i][12..16].copy_from_slice(&start.to_le_bytes());
-        write_40_block(&mut var_in[i].0, var_hdrs[i], &vals[i]);
+        pack_40(&mut var_in[i], var_hdrs[i], &vals[i]);
     }
     let mut var_out = [[0u8; N]; WOTS_LEN];
-    let mut active_idx = [0usize; WOTS_LEN];
-    let mut active_rem = [0u32; WOTS_LEN];
-    let mut varlen_sc = VarlenScratch { active_idx: &mut active_idx, active_rem: &mut active_rem, out32: &mut scratch_out32 };
-    let mut var_work = var_in;
-    core.hash_chains_varlen_in_place(&mut var_work, &var_steps, &mut varlen_sc, &mut var_out);
+    core.hash_chains_varlen(&var_in, &var_steps, &mut var_out);
     assert_eq!(var_out[0], vals[0]);
     for i in 0..WOTS_LEN {
         assert_eq!(var_out[i], scalar_chain(var_hdrs[i], vals[i], var_steps[i]));
     }
     let mut empty_out: [[u8; N]; 0] = [];
-    core.hash_chains_varlen_in_place(&mut [], &[], &mut varlen_sc, &mut empty_out);
+    core.hash_chains_varlen(&[], &[], &mut empty_out);
 
     // 4. SecretKey PRF_PAIR matches scalar keyed_xof_48 for single, bulk, and FORS trees.
     let s_raw: [u8; 32] = core::array::from_fn(|i| u8::try_from((i * 43 + 11) & 0xff).unwrap());
     let sk_raw = SecretKey::from_raw(s_raw);
     let mut one_pairs = [[0u8; PRF_PAIR_LEN]; WOTS_PAIRS];
-    sk_raw.derive_wots_secret_pairs_one(Layer::TOP, 99, &mut one_pairs);
+    sk_raw.derive_wots_secret_pairs_one(Layer::TOP, 99, Dispatch::OnCore, &mut one_pairs);
     for (p, got) in one_pairs.iter().enumerate() {
         let hdr = domain_header(DomainTag::PrfPair, Layer::TOP.as_u8(), PRF_ROLE_WOTS, 99, u32::try_from(p).unwrap());
         assert_eq!(*got, keyed_xof_48(&s_raw, &hdr));
     }
     let leaves = [(Layer::ALL[0], 11u64), (Layer::ALL[2], 77u64), (Layer::TOP, 1234u64)];
+    let mut many_hdrs = vec![[0u8; 16]; leaves.len() * WOTS_PAIRS];
     let mut many_pairs = vec![[0u8; PRF_PAIR_LEN]; leaves.len() * WOTS_PAIRS];
-    sk_raw.derive_wots_secret_pairs_many(&leaves, &mut many_pairs);
+    sk_raw.derive_wots_secret_pairs_many(&leaves, Dispatch::Bulk, &mut many_hdrs, &mut many_pairs);
     for (li, &(layer, gidx)) in leaves.iter().enumerate() {
         for p in 0..WOTS_PAIRS {
             let hdr = domain_header(DomainTag::PrfPair, layer.as_u8(), PRF_ROLE_WOTS, gidx, u32::try_from(p).unwrap());
             assert_eq!(many_pairs[li * WOTS_PAIRS + p], keyed_xof_48(&s_raw, &hdr));
         }
     }
+    let mut fors_hdrs = vec![[0u8; 16]; FORS_T / 2];
     let mut fors_pairs = vec![[0u8; PRF_PAIR_LEN]; FORS_T / 2];
     let j_test = BottomAddr::from_word(0x123_4567);
-    sk_raw.derive_fors_tree_secret_pairs(j_test, 3, &mut fors_pairs);
+    sk_raw.derive_fors_tree_secret_pairs(j_test, 3, Dispatch::Bulk, &mut fors_hdrs, &mut fors_pairs);
     for idx in [0usize, 1, 15, 16, 17, 31, 32, 1023, 2047] {
         let pair = u32::try_from(3 * (FORS_T / 2) + idx).unwrap();
         let hdr = domain_header(DomainTag::PrfPair, FORS_LAYER_BYTE, PRF_ROLE_FORS, j_test.as_u64(), pair);
@@ -1179,7 +1167,7 @@ fn hash_engine_primitives_match_reference_and_boundaries() {
 
 #[test]
 fn reference_vector_and_intermediate_kats_match_python_byte_for_byte() {
-    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14");
+    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14");
     let seed: [u8; SEED_LEN] = core::array::from_fn(|i| u8::try_from(i).unwrap());
     let draw = [7u8; 32];
     let msg = b"hello, BLINCS-160";
@@ -1187,7 +1175,7 @@ fn reference_vector_and_intermediate_kats_match_python_byte_for_byte() {
     let sk = Signet::from_seed(&seed);
     assert_eq!(sk.seed(), &seed);
     assert_eq!(to_hex(sk.id().as_bytes()), REF_VK_HEX);
-    assert_eq!(to_hex(sk.id().kv()), "cd7c1ba3059b0276a1d8b86decc4aadb623fd7ff37984ca976d4b9ef01784347");
+    assert_eq!(to_hex(sk.id().kv()), "38981ccc3a913277ce9bec5b4473bdb6b7bb4ada64894e6dd4c674de1a655c81");
 
     let expected = fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/test_vectors/reference-imprint-1.bin")).unwrap();
     assert_eq!(expected.len(), IMPRINT_LEN);
@@ -1196,22 +1184,19 @@ fn reference_vector_and_intermediate_kats_match_python_byte_for_byte() {
     // Intermediate Known Answer Tests matching `test_vectors/README.md` & `reference/blincs.py`.
     let s_key = SecretKey::derive(&seed);
     let ctx32 = REF_CTX.to_ctx32();
-    assert_eq!(to_hex(&ctx32), "8bd5f8a3a15b9752570a6c11a37844c45f3ab582ffad0746ee96dada00dcdf1d");
+    assert_eq!(to_hex(&ctx32), "8c8972199fcadff0ba327a6c5272693101bd58e46e45032bdbbb0ec85e9c4755");
     let k_salt = s_key.derive_salt_key(sk.id().as_bytes(), &draw, &ctx32);
     let r = hash_message_slice(&k_salt, msg);
-    assert_eq!(to_hex(&r), "e2a5d22b689c9c076c44abaaa596a9bb20b37a945d340ec70bfa8f1a9de24f38");
+    assert_eq!(to_hex(&r), "b2366c8dd72158daa51e5b44eee74a25d3a226348a623b4354c4d00453e90ed8");
     assert_eq!(&ref_sig.as_bytes()[..SALT_LEN], &r);
     let k_1 = compute_k1(sk.id().kv(), &r, &ctx32);
-    assert_eq!(to_hex(&k_1), "daa4f344d31918a3e41783dfb63d201081a0179e72d48d42b24252115a4564dd");
+    assert_eq!(to_hex(&k_1), "fa914a5a139d166cb68ebb2369674c7a8cb63ff8c9784d0880e08defef690028");
     let mu = hash_message_slice(&k_1, msg);
-    assert_eq!(to_hex(&mu), "0bc7391cc026599dcaaa77116d486388686387a4e7f379f82f7226119116904f");
-    let j = BottomAddr::from_mu(&mu);
-    assert_eq!(j.as_u64(), 0x2c0_1c39_c70b);
-    let k_j = s_key.derive_subset_key(j);
-    assert_eq!(to_hex(&k_j), "2485bd8b4647dab50c14f3db630b9d837bfb6257b6d877a4");
-    assert_eq!(&ref_sig.as_bytes()[WIRE_KJ_OFF..WIRE_KJ_OFF + N], &k_j);
-    let x = compute_subset_digest(sk.id().kv(), j, &k_j, &mu);
-    assert_eq!(to_hex(&x), "a685cabcab95757821d4b4a46d8eef05072c493a817045c5d7d8af883480d827");
+    assert_eq!(to_hex(&mu), "215652e92920e359efbe931cdf069f4a221001028e1c67eb79b51683014324b9");
+    let x = compute_subset_digest(sk.id().kv(), &mu);
+    assert_eq!(to_hex(&x), "bbfa8e2253d939d7b5a6c48f9e14691f19256c30128b72c9514a7b72bb3a416c");
+    let j = BottomAddr::from_x(&x);
+    assert_eq!(j.as_u64(), 0x153_228e_fabb);
 
     let actual = sk.imprint_with_draw(&draw, REF_CTX, msg);
     assert_eq!(actual.as_bytes().as_slice(), expected.as_slice());
@@ -1227,13 +1212,13 @@ fn verify_alone_initializes_blake3_in_fresh_process() {
     let raw = fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/test_vectors/reference-imprint-1.bin")).unwrap();
     let vk = SignetId::try_from(from_hex(REF_VK_HEX).as_slice()).unwrap();
     let sig = Imprint::try_from(raw.as_slice()).unwrap();
-    let ref_ctx32: [u8; CTX32_LEN] = from_hex("8bd5f8a3a15b9752570a6c11a37844c45f3ab582ffad0746ee96dada00dcdf1d").try_into().unwrap();
+    let ref_ctx32: [u8; CTX32_LEN] = from_hex("8c8972199fcadff0ba327a6c5272693101bd58e46e45032bdbbb0ec85e9c4755").try_into().unwrap();
     vk.verify(Context::from_ctx32(&ref_ctx32), b"hello, BLINCS-160", &sig).unwrap();
 }
 
 #[test]
 fn context_to_ctx32_alone_initializes_blake3_in_fresh_process() {
-    assert_eq!(to_hex(&REF_CTX.to_ctx32()), "8bd5f8a3a15b9752570a6c11a37844c45f3ab582ffad0746ee96dada00dcdf1d");
+    assert_eq!(to_hex(&REF_CTX.to_ctx32()), "8c8972199fcadff0ba327a6c5272693101bd58e46e45032bdbbb0ec85e9c4755");
 }
 
 #[test]
@@ -1258,16 +1243,9 @@ fn every_signature_region_is_checked() {
     let msg = b"hello, BLINCS-160";
     vk.verify(REF_CTX, msg, &sig).unwrap();
 
-    // Flip a bit in EVERY 24-byte chunk across all 13,232 bytes (R, K_J, all 19 FORS records, all 5 HT layers).
+    // Flip a bit in EVERY 24-byte chunk across all 12,272 bytes (R, all 16 FORS records, all 5 HT layers).
     let mut buf = *sig.as_bytes();
-    for pos in (0..IMPRINT_LEN).step_by(N).chain([
-        SALT_LEN - 1,
-        WIRE_KJ_OFF + N - 1,
-        WIRE_FORS_OFF + FORS_RECORD_LEN - 1,
-        WIRE_HT_OFF,
-        WIRE_HT_TOP_OFF,
-        IMPRINT_LEN - 1,
-    ]) {
+    for pos in (0..IMPRINT_LEN).step_by(N).chain([SALT_LEN - 1, WIRE_FORS_OFF + FORS_RECORD_LEN - 1, WIRE_HT_OFF, WIRE_HT_TOP_OFF, IMPRINT_LEN - 1]) {
         buf[pos] ^= 0x01;
         assert_eq!(vk.verify(REF_CTX, msg, &Imprint::from_bytes(&buf)), Err(InvalidImprint), "bit flip at byte {pos} escaped verification");
         buf[pos] ^= 0x01;
