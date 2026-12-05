@@ -451,6 +451,7 @@ impl U192 {
         out
     }
 
+    #[cfg(any(target_pointer_width = "64", test))]
     #[inline]
     fn low_u128(self) -> u128 {
         u128::from(self.0[0]) | (u128::from(self.0[1]) << 64)
@@ -546,6 +547,7 @@ fn fill_hc16_row51(row: &mut [U192; HC16_S_LEN]) {
 /// - `c = 0..19` (`m = 51..=33`): `U192` wrapping peel (`T[51, s] < 2^190`)
 /// - `c = 19..36` (`m = 32..=16`): `u128` wrapping peel (`T[33, s] < 2^126` narrows `r` & `row`)
 /// - `c = 36..51` (`m = 15..=1`): `u64` wrapping peel (`T[16, s] < 2^59` narrows `r` & `row`)
+#[cfg(any(target_pointer_width = "64", test))]
 #[inline(never)]
 fn encode_wots_peel_from_row51(row51: &[U192; HC16_S_LEN], y: &[u8; N]) -> [u8; WOTS_LEN] {
     let mut s_rem = WOTS_SIGMA;
@@ -1110,18 +1112,83 @@ fn fors_verify(engine: &backend::KeyedEngine, j: u64, k_j: &[u8; N], x: &[u8; 32
     fold_odd_promote(engine, DomainTag::HCommitNode, 0, j, &mut commit, 1 + FORS_K)
 }
 
+#[cfg(any(not(target_pointer_width = "64"), test))]
+#[inline(never)]
+fn encode_wots_peel_compact(y: &[u8; N]) -> [u8; WOTS_LEN] {
+    let mut row = [U192::ZERO; HC16_S_LEN];
+    fill_hc16_row51(&mut row);
+    let mut r = U192::from_le_bytes(y);
+    let mut s_rem = WOTS_SIGMA;
+    let mut v = [0u8; WOTS_LEN];
+
+    for (c, dst) in v[..WOTS_LEN - 1].iter_mut().enumerate() {
+        if s_rem == 0 {
+            assert!(r == U192::ZERO);
+            return v;
+        }
+        let max_d = s_rem.min(usize::from(WOTS_STEPS));
+        let mut chosen = None;
+        for d in 0..=max_d {
+            let cnt = row[s_rem - d];
+            if r.lt(cnt) {
+                chosen = Some(d);
+                break;
+            }
+            r = r.sub_exact(cnt);
+        }
+        let d = chosen.expect("HC16 rank within slice bound");
+        *dst = u8::try_from(d).unwrap();
+        s_rem -= d;
+
+        if c + 1 == WOTS_LEN - 1 || s_rem == 0 {
+            continue;
+        }
+
+        let mut prev = U192::ZERO;
+        let low_end = s_rem.min(WOTS_W - 1);
+        for slot in &mut row[..=low_end] {
+            let old = *slot;
+            *slot = old.wrapping_sub(prev);
+            prev = old;
+        }
+        for s in WOTS_W..=s_rem {
+            let old = row[s];
+            row[s] = old.wrapping_add(row[s - WOTS_W]).wrapping_sub(prev);
+            prev = old;
+        }
+    }
+
+    assert!(s_rem <= usize::from(WOTS_STEPS) && r == U192::ZERO, "HC16 final digit invariant violated");
+    v[WOTS_LEN - 1] = u8::try_from(s_rem).unwrap();
+    v
+}
+
 #[inline(never)]
 fn verify_hypertree(engine: &backend::KeyedEngine, j: u64, mut node: [u8; N], imprint: ImprintRef<'_>) -> [u8; N] {
-    let mut row51 = [U192::ZERO; HC16_S_LEN];
-    fill_hc16_row51(&mut row51);
-    for layer in 0..HT_LAYERS {
-        let h_l = if layer == HT_LAYERS - 1 { HT_TOP_HEIGHT } else { HT_LOW_HEIGHT };
-        let shift = layer * HT_LOW_HEIGHT;
-        let global_idx = j >> shift;
-        let digits = encode_wots_peel_from_row51(&row51, &node);
-        node = verify_layer(engine, u8::try_from(layer).unwrap(), h_l, global_idx, &digits, imprint.layer(layer));
+    #[cfg(target_pointer_width = "64")]
+    {
+        let mut row51 = [U192::ZERO; HC16_S_LEN];
+        fill_hc16_row51(&mut row51);
+        for layer in 0..HT_LAYERS {
+            let h_l = if layer == HT_LAYERS - 1 { HT_TOP_HEIGHT } else { HT_LOW_HEIGHT };
+            let shift = layer * HT_LOW_HEIGHT;
+            let global_idx = j >> shift;
+            let digits = encode_wots_peel_from_row51(&row51, &node);
+            node = verify_layer(engine, u8::try_from(layer).unwrap(), h_l, global_idx, &digits, imprint.layer(layer));
+        }
+        node
     }
-    node
+    #[cfg(not(target_pointer_width = "64"))]
+    {
+        for layer in 0..HT_LAYERS {
+            let h_l = if layer == HT_LAYERS - 1 { HT_TOP_HEIGHT } else { HT_LOW_HEIGHT };
+            let shift = layer * HT_LOW_HEIGHT;
+            let global_idx = j >> shift;
+            let digits = encode_wots_peel_compact(&node);
+            node = verify_layer(engine, u8::try_from(layer).unwrap(), h_l, global_idx, &digits, imprint.layer(layer));
+        }
+        node
+    }
 }
 
 #[inline(never)]
@@ -1162,7 +1229,9 @@ mod tests {
     fn encode_wots_peel(y: &[u8; N]) -> [u8; WOTS_LEN] {
         let mut row51 = [U192::ZERO; HC16_S_LEN];
         fill_hc16_row51(&mut row51);
-        encode_wots_peel_from_row51(&row51, y)
+        let fast = encode_wots_peel_from_row51(&row51, y);
+        assert_eq!(fast, encode_wots_peel_compact(y));
+        fast
     }
 
     #[test]
