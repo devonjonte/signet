@@ -3,7 +3,6 @@ include!("../tools/require_nextest.rs");
 use crate::coding::{encode_wots, extract_fors_indices, hc16_row51_bytes};
 use crate::content::{hash_message_slice, hash_message_with};
 use crate::engine::Dispatch;
-use crate::one_time::{ExecutionOrder, sign_superwave};
 use crate::params::{
     BottomAddr, CTX_CTX32, CTX_GENERATE_SIGNET, CTX32_LEN, DomainTag, FORS_A, FORS_K, FORS_LAYER_BYTE, FORS_RECORD_LEN, FORS_T, HT_LAYERS, HT_LOW_HEIGHT,
     HT_TOP_HEIGHT, HYPER_BITS, IMPRINT_LEN, Layer, MAX_CONTEXT_LEN, N, PID, PRF_PAIR_LEN, PRF_ROLE_FORS, PRF_ROLE_WOTS, PublicKey, SALT_LEN, SEED_LEN,
@@ -591,31 +590,6 @@ fn imprint_with_rejects_mismatched_pass_bytes_of_equal_length() {
     assert!(matches!(res, Err(ImprintError::StreamChanged)));
 }
 
-#[test]
-fn glitch_hardening_permuted_pass2_matches_pass1_byte_for_byte() {
-    let sk = Signet::from_seed(&[0x77u8; SEED_LEN]);
-    let ctx32 = TEST_CTX.to_ctx32();
-    let msg = b"permuted pass2 equivalence check";
-    for tag in [0x00u8, 0x5Au8, 0xFFu8] {
-        let opt = [tag; 32];
-        let k_salt = sk.secret_key.derive_salt_key(sk.id.as_bytes(), &opt, &ctx32);
-        let r = hash_message_slice(&k_salt, msg);
-        let k_1 = compute_k1(&sk.id.kv, &r, &ctx32);
-        let mu = hash_message_slice(&k_1, msg);
-        let x = compute_subset_digest(&sk.id.kv, &mu);
-        let j = BottomAddr::from_x(&x);
-        let mut sig1 = [0u8; IMPRINT_LEN];
-        sig1[..SALT_LEN].copy_from_slice(&r);
-        sign_superwave(&sk.secret_key, &sk.id.public_key, j, &x, &sk.top_cache, &mut sig1, None);
-        let mut sig2 = [0u8; IMPRINT_LEN];
-        sig2[..SALT_LEN].copy_from_slice(&r);
-        let order = ExecutionOrder::from_salt_key(&k_salt);
-        assert_ne!(order.leaf_xor_mask, 0);
-        sign_superwave(&sk.secret_key, &sk.id.public_key, j, &x, &sk.top_cache, &mut sig2, Some(&order));
-        assert_eq!(sig1, sig2);
-        sk.id.verify(TEST_CTX, msg, &Imprint::from_bytes(&sig2)).unwrap();
-    }
-}
 
 #[test]
 fn concurrent_signing_threads_produce_identical_signatures() {
