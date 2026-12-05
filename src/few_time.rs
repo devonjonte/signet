@@ -55,6 +55,7 @@ pub(crate) fn fors_sign(
     x: &[u8; 32],
     sc: &mut WotsTileScratch,
     fors_out: &mut [u8; FORS_SECTION_LEN],
+    fors_order: Option<&[usize; FORS_K]>,
 ) -> [u8; N] {
     let bulk = public.engine(Dispatch::Bulk);
     let core = public.engine(Dispatch::OnCore);
@@ -68,8 +69,11 @@ pub(crate) fn fors_sign(
     let frontier = &mut sc.buf_b[..FORS_K * FORS_FRONTIER_WIDTH];
     let leaf_pfx = domain_prefix12(DomainTag::ForsLeaf, 0, 0, j_u64);
     let mut node_pfx = domain_prefix12(DomainTag::Node, FORS_LAYER_BYTE, 0, j_u64);
+    let default_order: [usize; FORS_K] = core::array::from_fn(|r| r);
+    let order = fors_order.unwrap_or(&default_order);
 
-    for (r, &x_r) in indices.iter().enumerate() {
+    for &r in order {
+        let x_r = indices[r];
         let base_g = r * FORS_T;
         let rec_off = r * FORS_RECORD_LEN;
         let x_local = usize::from(x_r);

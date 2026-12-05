@@ -1,11 +1,12 @@
 use std::cell::Cell;
 
-use crate::coding::encode_wots;
+use crate::coding::{encode_wots, extract_fors_indices};
 use crate::engine::{BULK_BATCH_MIN, Dispatch, HashEngine};
 use crate::few_time::fors_sign;
 use crate::params::{
-    BottomAddr, DomainTag, FORS_SECTION_LEN, HT_LAYERS, HT_LOW_HEIGHT, HT_LOW_LAYERS, HT_LOW_LEAVES, HT_TOP_HEIGHT, HT_TOP_LEAVES, IMPRINT_LEN, Layer, N,
-    PublicKey, SALT_LEN, SecretKey, WIRE_FORS_OFF, WIRE_HT_TOP_OFF, WOTS_LEN, WOTS_PAIRS, WOTS_STEPS, domain_header, domain_prefix12, pack_32, pack_48,
+    BottomAddr, DomainTag, FORS_K, FORS_RECORD_LEN, FORS_SECTION_LEN, HT_LAYERS, HT_LOW_HEIGHT, HT_LOW_LAYERS, HT_LOW_LEAVES, HT_TOP_HEIGHT, HT_TOP_LEAVES,
+    IMPRINT_LEN, Layer, N, PublicKey, SALT_LEN, SecretKey, WIRE_FORS_OFF, WIRE_HT_TOP_OFF, WOTS_LEN, WOTS_PAIRS, WOTS_STEPS, domain_header, domain_prefix12,
+    pack_32, pack_48,
 };
 
 const WOTS_TILE_LEAVES: usize = 128;
@@ -280,9 +281,86 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u
     cache
 }
 
+/// Secret-keyed Pass-2 traversal permutation for `glitch-hardening` independent double signing:
+/// permutes FORS tree order, lower-hypertree layer order, and height-7 leaf indices using bytes
+/// from `K_salt` so deterministic-cycle glitches cannot replay identically across passes (`0` extra
+/// BLAKE3 compressions, mathematically identical signature output).
+#[cfg(any(feature = "glitch-hardening", test))]
+pub(crate) struct ExecutionOrder {
+    pub(crate) fors_order: [usize; FORS_K],
+    pub(crate) lower_order: [usize; HT_LOW_LAYERS],
+    pub(crate) leaf_xor_mask: usize,
+}
+
+#[cfg(any(feature = "glitch-hardening", test))]
+impl ExecutionOrder {
+    pub(crate) fn from_salt_key(k_salt: &[u8; 32]) -> Self {
+        let mut fors_order: [usize; FORS_K] = core::array::from_fn(|i| i);
+        for i in (1..FORS_K).rev() {
+            let j = usize::from(k_salt[i]) % (i + 1);
+            fors_order.swap(i, j);
+        }
+        // Guarantee a distinct FORS traversal order from Pass 1 even in the 1/k! identity case.
+        if fors_order.iter().enumerate().all(|(i, &v)| i == v) {
+            fors_order.reverse();
+        }
+        let mut lower_order: [usize; HT_LOW_LAYERS] = core::array::from_fn(|i| i);
+        for i in (1..HT_LOW_LAYERS).rev() {
+            let j = usize::from(k_salt[16 + i]) % (i + 1);
+            lower_order.swap(i, j);
+        }
+        if lower_order.iter().enumerate().all(|(i, &v)| i == v) {
+            lower_order.reverse();
+        }
+        let mut leaf_xor_mask = usize::from(k_salt[24] & 0x7F);
+        if leaf_xor_mask == 0 {
+            leaf_xor_mask = 0x55;
+        }
+        Self { fors_order, lower_order, leaf_xor_mask }
+    }
+}
+
+/// Default DFA key-extraction defense (`+102` compressions = `+0.024%` of cached Sign):
+/// independently re-derive the `k = 12` released FORS `PRF_PAIR`s and `5 * 18 = 90` active WOTS
+/// `PRF_PAIR`s from `S` and verify constant-time equality before releasing raw secret outputs.
+fn verify_released_prf_pairs(
+    secret: &SecretKey,
+    j: BottomAddr,
+    x: &[u8; 32],
+    coords: &[(u64, u64, usize); HT_LAYERS],
+    fors_sig: &[u8; FORS_SECTION_LEN],
+    active_pairs: &[[[u8; 32]; WOTS_PAIRS]; HT_LAYERS],
+) {
+    let indices = extract_fors_indices(x);
+    let mut check_fors = [[0u8; 32]; FORS_K];
+    secret.derive_fors_selected_secret_pairs(core::hint::black_box(j), &indices, &mut check_fors);
+    let mut fors_ok = true;
+    for (r, &x_r) in indices.iter().enumerate() {
+        let sel_half = (usize::from(x_r) & 1) * N;
+        let rec_off = r * FORS_RECORD_LEN;
+        let emitted: &[u8; N] = fors_sig[rec_off..rec_off + N].try_into().unwrap();
+        let expected: &[u8; N] = check_fors[r][sel_half..sel_half + N].try_into().unwrap();
+        fors_ok &= constant_time_eq::constant_time_eq_16(emitted, expected);
+    }
+    assert!(fors_ok, "internal error: FORS PRF_PAIR fault detected");
+
+    let active_leaves: [(Layer, u64); HT_LAYERS] = core::array::from_fn(|li| (Layer::ALL[li], coords[li].0));
+    let mut check_in16 = [[0u8; 16]; HT_LAYERS * WOTS_PAIRS];
+    let mut check_wots = [[0u8; 32]; HT_LAYERS * WOTS_PAIRS];
+    secret.derive_wots_secret_pairs_many(core::hint::black_box(&active_leaves), Dispatch::OnCore, &mut check_in16, &mut check_wots);
+    let mut wots_ok = true;
+    for li in 0..HT_LAYERS {
+        for pair in 0..WOTS_PAIRS {
+            wots_ok &= constant_time_eq::constant_time_eq_32(&active_pairs[li][pair], &check_wots[li * WOTS_PAIRS + pair]);
+        }
+    }
+    assert!(wots_ok, "internal error: WOTS PRF_PAIR fault detected");
+}
+
 /// Produce a complete 6,080-byte `BLINCS-BLAKE3-q40-128-hc16-f12-7-7-7-7-14` (`PID = 0x5B`) signature
 /// using L2-resident `128`-leaf SIMD tiling, zero-copy `hash_pairs_16_trunc16`, and the reusable
-/// thread-local `WotsTileScratch` (`427,992` compressions with cached `K_v` on 0–64 B messages, zero warm heap allocs).
+/// thread-local `WotsTileScratch` (`427,992` compressions with cached `K_v` on 0–64 B messages,
+/// plus `+102` compressions for the default released/active `PRF_PAIR` DFA re-check, zero warm heap allocs).
 pub(crate) fn sign_superwave(
     secret: &SecretKey,
     public: &PublicKey,
@@ -290,6 +368,7 @@ pub(crate) fn sign_superwave(
     j: BottomAddr,
     x: &[u8; 32],
     top_cache: &[[u8; N]],
+    #[cfg(any(feature = "glitch-hardening", test))] perm: Option<&ExecutionOrder>,
 ) -> [u8; IMPRINT_LEN] {
     assert_eq!(top_cache.len(), HT_TOP_LEAVES);
     let bulk = public.engine(Dispatch::Bulk);
@@ -301,7 +380,11 @@ pub(crate) fn sign_superwave(
     with_tile_scratch(|sc| {
         // 1. Build the 12 FORS trees at J -> write `[32..2528)` and obtain `val_0`.
         let fors_slice: &mut [u8; FORS_SECTION_LEN] = (&mut sig[WIRE_FORS_OFF..WIRE_FORS_OFF + FORS_SECTION_LEN]).try_into().unwrap();
-        let val0 = fors_sign(secret, public, j, x, sc, fors_slice);
+        #[cfg(any(feature = "glitch-hardening", test))]
+        let fors_order = perm.map(|p| &p.fors_order);
+        #[cfg(not(any(feature = "glitch-hardening", test)))]
+        let fors_order: Option<&[usize; FORS_K]> = None;
+        let val0 = fors_sign(secret, public, j, x, sc, fors_slice, fors_order);
 
         // 2. Compute coordinates across all 5 hypertree layers.
         let mut coords = [(0u64, 0u64, 0usize); HT_LAYERS];
@@ -316,15 +399,21 @@ pub(crate) fn sign_superwave(
         //    before the next tile reuses `sc.pairs`.
         let mut active_pairs = [[[0u8; 32]; WOTS_PAIRS]; HT_LAYERS];
         let mut tile_pks = [[0u8; N]; WOTS_SCRATCH_MAX_LEAVES];
-        for layer in Layer::LOWER {
-            let li = layer.index();
+        #[cfg(any(feature = "glitch-hardening", test))]
+        let (lower_order, leaf_xor_mask) = perm.map_or(([0, 1, 2, 3], 0usize), |p| (p.lower_order, p.leaf_xor_mask));
+        #[cfg(not(any(feature = "glitch-hardening", test)))]
+        let (lower_order, leaf_xor_mask) = ([0, 1, 2, 3], 0usize);
+
+        for (step_idx, &li) in lower_order.iter().enumerate() {
+            let layer = Layer::LOWER[li];
             let (_, tree, local) = coords[li];
             let base_idx = tree << HT_LOW_HEIGHT;
             sc.tile_ids.clear();
-            for leaf in 0..HT_LOW_LEAVES {
+            for slot in 0..HT_LOW_LEAVES {
+                let leaf = slot ^ leaf_xor_mask;
                 sc.tile_ids.push((layer, base_idx + u64::try_from(leaf).unwrap()));
             }
-            let is_last = li == HT_LOW_LAYERS - 1;
+            let is_last = step_idx == HT_LOW_LAYERS - 1;
             if is_last {
                 sc.tile_ids.push((Layer::TOP, u64::try_from(top_sib_leaf).unwrap()));
             }
@@ -333,8 +422,14 @@ pub(crate) fn sign_superwave(
             ids_buf[..tile_len].copy_from_slice(&sc.tile_ids);
             compute_wots_tile(secret, &bulk, &ids_buf[..tile_len], sc, &mut tile_pks[..tile_len]);
             let dst_base = li * HT_LOW_LEAVES;
-            sc.leaf_pks[dst_base..dst_base + tile_len].copy_from_slice(&tile_pks[..tile_len]);
-            active_pairs[li].copy_from_slice(&sc.pairs[local * WOTS_PAIRS..(local + 1) * WOTS_PAIRS]);
+            for (slot, &pk) in tile_pks[..HT_LOW_LEAVES].iter().enumerate() {
+                sc.leaf_pks[dst_base + (slot ^ leaf_xor_mask)] = pk;
+            }
+            if is_last {
+                sc.leaf_pks[SIGN_BULK_LEAVES - 1] = tile_pks[HT_LOW_LEAVES];
+            }
+            let local_slot = local ^ leaf_xor_mask;
+            active_pairs[li].copy_from_slice(&sc.pairs[local_slot * WOTS_PAIRS..(local_slot + 1) * WOTS_PAIRS]);
         }
         let top_sib0 = sc.leaf_pks[SIGN_BULK_LEAVES - 1];
 
@@ -372,8 +467,12 @@ pub(crate) fn sign_superwave(
 
         let targets: [[u8; N]; HT_LAYERS] = [val0, sc.leaf_pks[0], sc.leaf_pks[1], sc.leaf_pks[2], sc.leaf_pks[3]];
 
-        // 5. Derive layer-4 active leaf's 18 secret pairs, then advance ALL 5 * 36 = 180 active chains in one wave.
+        // 5. Derive layer-4 active leaf's 18 secret pairs, verify all released FORS & active WOTS
+        //    `PRF_PAIR` secrets against transient DFA faults (`+102` compressions), then advance
+        //    ALL 5 * 36 = 180 active chains in one wave.
         secret.derive_wots_secret_pairs_one(Layer::TOP, coords[Layer::TOP.index()].0, Dispatch::OnCore, &mut active_pairs[Layer::TOP.index()]);
+        let fors_check: &[u8; FORS_SECTION_LEN] = sig[WIRE_FORS_OFF..WIRE_FORS_OFF + FORS_SECTION_LEN].try_into().unwrap();
+        verify_released_prf_pairs(secret, j, x, &coords, fors_check, &active_pairs);
 
         let mut active_steps = [0u32; SIGN_ACTIVE_CHAINS];
         for layer in Layer::ALL {
