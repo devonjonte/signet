@@ -22,7 +22,7 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
+          targets: thumbv8m.main-none-eabihf
 
       - name: Install cargo-nextest (SHA-256 verified)
         run: |
@@ -38,7 +38,6 @@ jobs:
 
       - name: Run full landing gate (tools/land.py)
         run: |
-          node --version
           python3 tools/land.py --skip-clean-check
 
       - name: Run causal RED->GREEN check on pull requests

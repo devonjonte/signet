@@ -10,7 +10,9 @@ use crate::params::{
     domain_prefix12, ensure_init, h_subset_input, kdf_msg_input, kdf_salt_input, kdf_vk_input, keyed, keyed_xof_40, write_36, write_56,
 };
 use crate::randomness::{SEED_FILE_LEN, expand_pool, mix_pool, read_exact_seed, read_monotonic_clock, read_os_randomness};
-use crate::{Context, ContextTooLong, Imprint, ImprintError, InvalidImprint, Randomness, Signet, SignetId, VerifyError, compute_k1, compute_subset_digest, generate_seed};
+use crate::{
+    Context, ContextTooLong, Imprint, ImprintError, InvalidImprint, Randomness, Signet, SignetId, VerifyError, compute_k1, compute_subset_digest, generate_seed,
+};
 use std::error::Error;
 use std::fs;
 use std::io::{self, Cursor, ErrorKind, Read, Write};
@@ -582,7 +584,6 @@ fn imprint_with_rejects_mismatched_pass_bytes_of_equal_length() {
     });
     assert!(matches!(res, Err(ImprintError::StreamChanged)));
 }
-
 
 #[test]
 fn concurrent_signing_threads_produce_identical_signatures() {

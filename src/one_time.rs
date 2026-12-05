@@ -4,9 +4,8 @@ use crate::coding::encode_wots;
 use crate::engine::{BULK_BATCH_MIN, Dispatch, HashEngine};
 use crate::few_time::fors_sign;
 use crate::params::{
-    BottomAddr, DomainTag, FORS_SECTION_LEN, HT_LAYERS, HT_LOW_HEIGHT, HT_LOW_LAYERS, HT_LOW_LEAVES, HT_TOP_HEIGHT, HT_TOP_LEAVES,
-    IMPRINT_LEN, Layer, N, PRF_PAIR_LEN, PublicKey, SecretKey, WIRE_FORS_OFF, WIRE_HT_TOP_OFF, WOTS_LEN, WOTS_PAIRS, WOTS_STEPS, domain_header,
-    domain_prefix12, write_36, write_56,
+    BottomAddr, DomainTag, FORS_SECTION_LEN, HT_LAYERS, HT_LOW_HEIGHT, HT_LOW_LAYERS, HT_LOW_LEAVES, HT_TOP_HEIGHT, HT_TOP_LEAVES, IMPRINT_LEN, Layer, N,
+    PRF_PAIR_LEN, PublicKey, SecretKey, WIRE_FORS_OFF, WIRE_HT_TOP_OFF, WOTS_LEN, WOTS_PAIRS, WOTS_STEPS, domain_header, domain_prefix12, write_36, write_56,
 };
 
 const WOTS_TILE_LEAVES: usize = 128;
@@ -270,14 +269,7 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u
 /// Produce a complete 8,912-byte `BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14` (`PID = 0x5C`)
 /// signature using a single thread-local L2-resident scratch workspace (zero per-call heap allocations
 /// on warm signing).
-pub(crate) fn sign_superwave(
-    secret: &SecretKey,
-    public: &PublicKey,
-    j: BottomAddr,
-    x: &[u8; 32],
-    top_cache: &[[u8; N]],
-    sig: &mut [u8; IMPRINT_LEN],
-) {
+pub(crate) fn sign_superwave(secret: &SecretKey, public: &PublicKey, j: BottomAddr, x: &[u8; 32], top_cache: &[[u8; N]], sig: &mut [u8; IMPRINT_LEN]) {
     assert_eq!(top_cache.len(), HT_TOP_LEAVES);
     let bulk = public.engine(Dispatch::Bulk);
     let core = public.engine(Dispatch::OnCore);

@@ -22,7 +22,6 @@ src/
   test.rs               Unit tests, 13 Section 6.1 KATs, §6.2 end-to-end KATs, intermediate KATs, reference/edge checks, fuzzing
 crates/
   signet-verify/        Standalone #![no_std], zero-alloc, zero-ROM-table verifier
-wasm-test/              Freestanding wasm32-unknown-unknown verification harness (0 imports, Node 24)
 tests/
   integration.rs        Public API tests and live Python & signet-verify cross-verification
 reference/
