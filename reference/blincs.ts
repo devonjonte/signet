@@ -1,6 +1,6 @@
 // EDUCATIONAL / SPECIFICATION-CONFORMANCE REFERENCE ONLY — FOR READING, NOT PRODUCTION EXECUTION.
 //
-// BLINCS-144 (BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14, PID = 0x59) verifier.
+// BLINCS-160 (BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14, PID = 0x5A) verifier.
 // Runs without dependencies under Node 24 native TypeScript type-stripping.
 
 import { readFileSync } from "node:fs";
@@ -79,13 +79,13 @@ const enc = new TextEncoder();
 export const derive = (ctx: string, m: Uint8Array): Uint8Array =>
   b3(toWords(b3(IV, DK_CTX, enc.encode(ctx)), 0, 32, 8), DK_MAT, m);
 
-// ---------------- BLINCS-144 (BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14, PID = 0x59) ----------------
-const PID = 0x59, N = 20, VK_LEN = 40, SALT_LEN = 32, SIG_LEN = 9712, MAX_CTX = 255;
+// ---------------- BLINCS-160 (BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14, PID = 0x5A) ----------------
+const PID = 0x5a, N = 24, VK_LEN = 48, SALT_LEN = 32, SIG_LEN = 13232, MAX_CTX = 255;
 const HT_HEIGHTS = [7, 7, 7, 7, 14] as const;
 const HT_SHIFTS = [0n, 7n, 14n, 21n, 28n] as const;
 const HYPER_MASK = (1n << 42n) - 1n;
-const WOTS_W = 16, WOTS_STEPS = 15, WOTS_LEN = 44, WOTS_SIGMA = 219;
-const FORS_K = 17, FORS_A = 12, FORS_T = 4096, FORS_LAYER = 0xff;
+const WOTS_W = 16, WOTS_STEPS = 15, WOTS_LEN = 52, WOTS_SIGMA = 270;
+const FORS_K = 19, FORS_A = 12, FORS_T = 4096, FORS_LAYER = 0xff;
 
 const CTX_CTX32 = "BLINCS-ctx32-v1";
 const SP = "Signet 2026-11-28 randomness: ";
@@ -99,6 +99,10 @@ const TAG_KDF_MSG = 0x04, TAG_H_SUBSET = 0x05, TAG_FORS_LEAF = 0x06,
 function cat(...xs: Uint8Array[]): Uint8Array {
   const r = new Uint8Array(xs.reduce((s, x) => s + x.length, 0));
   let o = 0; for (const x of xs) { r.set(x, o); o += x.length; } return r;
+}
+function u48le(x: bigint): Uint8Array {
+  if (x < 0n || x >= (1n << 48n)) throw new Error("u48 out of range");
+  const r = new Uint8Array(6); for (let i = 0; i < 6; i++) r[i] = Number((x >> BigInt(8 * i)) & 0xffn); return r;
 }
 function u64le(x: bigint): Uint8Array {
   if (x < 0n || x >= (1n << 64n)) throw new Error("u64 out of range");
@@ -198,7 +202,7 @@ export function verifyCtx32(vk: Uint8Array, ctx32: Uint8Array, message: Uint8Arr
   for (let i = 7; i >= 0; i--) j = (j << 8n) | BigInt(mu[i]);
   j &= HYPER_MASK;
 
-  const x = keyed(kv, cat(new Uint8Array([PID, TAG_H_SUBSET, 0, 0]), u64le(j), kJ, mu));
+  const x = keyed(kv, cat(new Uint8Array([PID, TAG_H_SUBSET]), u48le(j), kJ, mu));
   const indices = extractForsIndices(x);
 
   // FORS verification

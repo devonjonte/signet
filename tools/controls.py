@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Planted-fault positive controls for Signet BLINCS-144 (BLINCS-BLAKE3-q40-160-hc16-7-7-7-7-14, PID = 0x59).
+"""Planted-fault positive controls for Signet BLINCS-160 (BLINCS-BLAKE3-q40-192-hc16-7-7-7-7-14, PID = 0x5A).
 
 Runs all mutations inside a disposable temporary copy (sharing target/ for speed),
 so the main repository checkout is never modified even if interrupted.
@@ -15,24 +15,24 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CONTROLS = [
     (
-        "HC16 Phase-1 rank subtraction updates r160 in encode_wots()",
+        "HC16 Phase-1 rank subtraction updates r192 in encode_wots()",
         "src/coding.rs",
-        "            r160 = r160.sub_exact(cnt);",
+        "            r192 = r192.sub_exact(cnt);",
         "            let _ = cnt;",
         "spec_section_6_1_and_6_3_domain_and_winternitz_kats",
     ),
     (
-        "HC16 final digit v[43] receives remaining sum s_rem in encode_wots()",
+        "HC16 final digit v[51] receives remaining sum s_rem in encode_wots()",
         "src/coding.rs",
         "    v[WOTS_LEN - 1] = u8::try_from(s_rem).unwrap();",
         "    v[WOTS_LEN - 1] = 0;",
         "coding_winternitz_and_fors_indices_are_exact",
     ),
     (
-        "FORS 12-bit index 16 extraction in extract_fors_indices()",
+        "FORS 12-bit index 18 extraction in extract_fors_indices()",
         "src/coding.rs",
-        "    out[16] = u16::from(x[24]) | ((u16::from(x[25]) & 0x0F) << 8);",
-        "    out[16] = 0;",
+        "    out[18] = u16::from(x[27]) | ((u16::from(x[28]) & 0x0F) << 8);",
+        "    out[18] = 0;",
         "coding_winternitz_and_fors_indices_are_exact",
     ),
     (
