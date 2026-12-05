@@ -1,6 +1,6 @@
 [workspace]
 members = [".", "crates/signet-verify"]
-exclude = ["bench", "wasm-test"]
+exclude = ["bench"]
 resolver = "3"
 
 [workspace.lints.rust]

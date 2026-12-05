@@ -8,11 +8,10 @@
 //! [`Context`] (either a variable-length `0..=255` B label mapped via
 //! `BLAKE3_derive_key("BLINCS-ctx32-v1", ctx)`, with [`Context::EMPTY`] mapping to `0^32`, or a
 //! raw 32-byte normative `ctx32` via [`Context::from_ctx32`]) using strictly single-threaded
-//! `#![no_std]` [`blake3_servil_core`] (`default-features = false`) on 64-bit little-endian
-//! `x86_64`, `aarch64`, and `riscv64` targets (Linux GNU/musl, macOS `aarch64`, and bare-metal
-//! `none`) — and pure-Rust `blake3` (`=1.8.7`, `default-features = false`, `features = ["pure"]`)
-//! on all other targets including freestanding `wasm32-unknown-unknown` and `thumbv7em-none-eabihf`
-//! — with zero static ROM tables (deriving `T[51, 0..=270]` in-place on the stack — `8,672 B` on
+//! `#![no_std]` [`blake3_servil_core`] (`default-features = false`) on its actively proved and
+//! tested targets (`x86_64` Linux/bare-metal, `aarch64` Linux/macOS/bare-metal, `riscv64`
+//! Linux/bare-metal, and Arm Cortex-M `thumbv8m.main-none-eabi{,hf}`; unsupported targets fail at
+//! compile time) with zero static ROM tables (deriving `T[51, 0..=270]` in-place on the stack — `8,672 B` on
 //! 64-bit targets / `6,504 B` on 32-bit targets — and peeling rows per `BLINCS160_SPEC.pdf` §3.2), zero `std`, zero `alloc`, and
 //! zero `unsafe` in this crate (`#![forbid(unsafe_code)]`).
 //!
@@ -106,6 +105,7 @@ enum DomainTag {
         )
     ))
 ))]
+#[cfg(test)]
 #[inline]
 fn first_n(full: &[u8; 32]) -> [u8; N] {
     let mut out = [0u8; N];
@@ -113,15 +113,6 @@ fn first_n(full: &[u8; 32]) -> [u8; N] {
     out
 }
 
-#[cfg(all(
-    target_endian = "little",
-    target_pointer_width = "64",
-    any(
-        all(target_arch = "x86_64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "none")),
-        all(target_arch = "aarch64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "macos", target_os = "none")),
-        all(target_arch = "riscv64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "none")),
-    )
-))]
 mod backend {
     #[cfg(test)]
     use super::first_n;
@@ -236,134 +227,6 @@ mod backend {
     #[cfg(test)]
     pub(super) fn new_plain_stream() -> StreamHasher {
         convenience::Hasher::new(Mode::Plain, None)
-    }
-}
-
-#[cfg(not(all(
-    target_endian = "little",
-    target_pointer_width = "64",
-    any(
-        all(target_arch = "x86_64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "none")),
-        all(target_arch = "aarch64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "macos", target_os = "none")),
-        all(target_arch = "riscv64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "none")),
-    )
-)))]
-mod backend {
-    use super::{DomainTag, N, WOTS_LEN, WOTS_STEPS, domain_prefix12, first_n};
-
-    pub(super) type StreamHasher = blake3::Hasher;
-
-    #[inline]
-    pub(super) fn ensure_init() {}
-
-    #[inline]
-    pub(super) fn derive_key(ctx: &str, data: &[u8]) -> [u8; 32] {
-        blake3::derive_key(ctx, data)
-    }
-
-    #[inline]
-    pub(super) fn keyed(key: &[u8; 32], data: &[u8]) -> [u8; 32] {
-        *blake3::keyed_hash(key, data).as_bytes()
-    }
-
-    #[inline]
-    pub(super) fn new_keyed_stream(key: &[u8; 32]) -> StreamHasher {
-        blake3::Hasher::new_keyed(key)
-    }
-
-    pub(super) struct KeyedEngine([u8; 32]);
-
-    impl KeyedEngine {
-        #[inline]
-        pub(super) fn new(p: &[u8; 32]) -> Self {
-            Self(*p)
-        }
-
-        #[inline]
-        pub(super) fn hash_short_n(&self, data: &[u8]) -> [u8; N] {
-            first_n(&keyed(&self.0, data))
-        }
-
-        #[inline(never)]
-        pub(super) fn hash_many_40(&self, msgs: &[[u8; 40]], out: &mut [[u8; N]]) {
-            assert_eq!(msgs.len(), out.len());
-            for (msg, dst) in msgs.iter().zip(out.iter_mut()) {
-                *dst = self.hash_short_n(msg);
-            }
-        }
-
-        #[inline(never)]
-        pub(super) fn hash_many_64(&self, msgs: &[[u8; 64]], out: &mut [[u8; N]]) {
-            assert_eq!(msgs.len(), out.len());
-            for (msg, dst) in msgs.iter().zip(out.iter_mut()) {
-                *dst = self.hash_short_n(msg);
-            }
-        }
-
-        #[inline(never)]
-        pub(super) fn hash_pairs_24(&self, tag: DomainTag, layer: u8, h: u8, index: u64, children: &[[u8; N]], parents: &mut [[u8; N]]) {
-            let pfx = domain_prefix12(tag, layer, h, index);
-            let mut b64 = [0u8; 64];
-            b64[..12].copy_from_slice(&pfx);
-            for (u, dst) in parents.iter_mut().enumerate() {
-                b64[12..16].copy_from_slice(&u32::try_from(u).unwrap().to_le_bytes());
-                b64[16..40].copy_from_slice(&children[2 * u]);
-                b64[40..64].copy_from_slice(&children[2 * u + 1]);
-                *dst = self.hash_short_n(&b64);
-            }
-        }
-
-        #[inline(never)]
-        pub(super) fn hash_merkle_path(&self, pfx: &[u8; 12], start_h: u8, leaf_index: u64, leaf: &[u8; N], siblings: &[[u8; N]]) -> [u8; N] {
-            assert!(siblings.len() <= 256 - usize::from(start_h));
-            let mut cur = *leaf;
-            let mut b64 = [0u8; 64];
-            b64[..12].copy_from_slice(pfx);
-            for (step, sib) in siblings.iter().enumerate() {
-                let h = u32::from(start_h) + u32::try_from(step).unwrap();
-                let u = u32::try_from(leaf_index >> (step + 1)).unwrap();
-                b64[3] = u8::try_from(h).unwrap();
-                b64[12..16].copy_from_slice(&u.to_le_bytes());
-                if ((leaf_index >> step) & 1) == 0 {
-                    b64[16..40].copy_from_slice(&cur);
-                    b64[40..64].copy_from_slice(sib);
-                } else {
-                    b64[16..40].copy_from_slice(sib);
-                    b64[40..64].copy_from_slice(&cur);
-                }
-                cur = self.hash_short_n(&b64);
-            }
-            cur
-        }
-
-        #[inline(never)]
-        pub(super) fn verify_wots_chains(&self, layer: u8, global_idx: u64, digits: &[u8; WOTS_LEN], layer_sig: &[u8], out: &mut [[u8; N]; WOTS_LEN]) {
-            let pfx = domain_prefix12(DomainTag::ChainStep, layer, 0, global_idx);
-            let mut b40 = [0u8; 40];
-            b40[..12].copy_from_slice(&pfx);
-            for (c, &v_c) in digits.iter().enumerate() {
-                let mut cur = [0u8; N];
-                cur.copy_from_slice(&layer_sig[c * N..(c + 1) * N]);
-                b40[3] = u8::try_from(c).unwrap();
-                let start = WOTS_STEPS - v_c;
-                for pos in start..WOTS_STEPS {
-                    b40[12..16].copy_from_slice(&u32::from(pos).to_le_bytes());
-                    b40[16..40].copy_from_slice(&cur);
-                    cur = self.hash_short_n(&b40);
-                }
-                out[c] = cur;
-            }
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn hash_plain(data: &[u8]) -> [u8; 32] {
-        *blake3::hash(data).as_bytes()
-    }
-
-    #[cfg(test)]
-    pub(super) fn new_plain_stream() -> StreamHasher {
-        blake3::Hasher::new()
     }
 }
 

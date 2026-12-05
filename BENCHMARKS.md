@@ -15,4 +15,4 @@ Exact single-core counts and benchmark status for **`BLINCS-BLAKE3-q40-192-hc16-
 
 ## 2. Multi-host & embedded measurements
 
-Multi-host single-core bare-metal and embedded measurements for `BLINCS-160-0x5D` on `blake3-servil-core 0.16.0` (including freestanding zero-import `wasm32-unknown-unknown`, bare-metal Cortex-M Flash/stack, and 7-host `bench-sigs` across Zen 5, Ice Lake, Zen 3, Apple M4/M6 SME2, and AmpereOne) will be recorded here and published to `https://devonjonte.github.io/bench-sigs/` once `blake3-servil-core 0.16.0` is released.
+Multi-host single-core bare-metal and embedded measurements for `BLINCS-160-0x5D` on `blake3-servil-core 0.16.0` (including bare-metal Cortex-M Flash/stack, and 7-host `bench-sigs` across Zen 5, Ice Lake, Zen 3, Apple M4/M6 SME2, and AmpereOne) will be recorded here and published to `https://devonjonte.github.io/bench-sigs/` once `blake3-servil-core 0.16.0` is released.

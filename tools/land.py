@@ -15,7 +15,7 @@ Runs every check required before pushing a commit:
   - RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
   - cargo nextest run --locked + cargo test --doc --locked
   - cargo package --locked (verifies unpacked .crate archive compiles cleanly)
-  - freestanding wasm32-unknown-unknown build + Node 24 execution (signet-verify)
+  - bare-metal Arm Cortex-M33 & Cortex-M55 MVE builds (signet-verify)
   - 23 planted-fault controls in a disposable copy (tools/controls.py)
   - 7 Causal Testing self-tests (tools/test_causal_check.py)
 """
@@ -258,10 +258,15 @@ def main():
         run("cargo package signet", ["cargo", "package", "-p", "signet", "--locked", *pkg_allow])
         run("cargo package signet-verify", ["cargo", "package", "-p", "signet-verify", "--locked", *pkg_allow])
         run(
-            "freestanding wasm32-unknown-unknown build (signet-verify)",
-            ["cargo", "build", "--manifest-path", "wasm-test/Cargo.toml", "--target", "wasm32-unknown-unknown", "--release", "--locked"],
+            "bare-metal Cortex-M33 build (signet-verify)",
+            ["cargo", "build", "-p", "signet-verify", "--target", "thumbv8m.main-none-eabihf", "--release", "--locked"],
+            extra_env={"RUSTFLAGS": "-D warnings -C target-cpu=cortex-m33"},
         )
-        run("freestanding wasm32-unknown-unknown execution (Node 24)", ["node", "wasm-test/run_wasm.mjs"])
+        run(
+            "bare-metal Cortex-M55 MVE build (signet-verify)",
+            ["cargo", "build", "-p", "signet-verify", "--target", "thumbv8m.main-none-eabihf", "--release", "--locked"],
+            extra_env={"RUSTFLAGS": "-D warnings -C target-cpu=cortex-m55"},
+        )
         run("planted-fault controls", [sys.executable, "tools/controls.py"])
         run("causal_check self-tests", [sys.executable, "tools/test_causal_check.py"])
     else:
