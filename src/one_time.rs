@@ -4,9 +4,8 @@ use crate::coding::encode_wots;
 use crate::engine::{BULK_BATCH_MIN, Dispatch, HashEngine};
 use crate::few_time::fors_sign;
 use crate::params::{
-    BottomAddr, DomainTag, FORS_SECTION_LEN, HT_LAYERS, HT_LOW_HEIGHT, HT_LOW_LAYERS, HT_LOW_LEAVES, HT_TOP_HEIGHT, HT_TOP_LEAVES,
-    IMPRINT_LEN, Layer, N, PublicKey, SALT_LEN, SecretKey, WIRE_FORS_OFF, WIRE_HT_TOP_OFF, WOTS_LEN, WOTS_PAIRS, WOTS_STEPS, domain_header, domain_prefix12,
-    pack_32, pack_48,
+    BottomAddr, DomainTag, FORS_SECTION_LEN, HT_LAYERS, HT_LOW_HEIGHT, HT_LOW_LAYERS, HT_LOW_LEAVES, HT_TOP_HEIGHT, HT_TOP_LEAVES, IMPRINT_LEN, Layer, N,
+    PublicKey, SALT_LEN, SecretKey, WIRE_FORS_OFF, WIRE_HT_TOP_OFF, WOTS_LEN, WOTS_PAIRS, WOTS_STEPS, domain_header, domain_prefix12, pack_32, pack_48,
 };
 
 const WOTS_TILE_LEAVES: usize = 128;
