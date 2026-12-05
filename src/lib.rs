@@ -12,7 +12,7 @@
 //! `(7, 7, 7, 7, 14)` Hypercube `HC16` Winternitz hypertree (`w = 16, len = 52, Sigma = 270`,
 //! `384 KiB` cached layer-4 internal Merkle nodes), and a `16 × 2¹²` FORS forest (`12,272`-byte
 //! fixed-length imprints).
-//! Supported platforms: Linux (`x86_64`, `aarch64`) and macOS (`x86_64`, `aarch64`).
+//! Supported platforms: Linux (`x86_64`, `aarch64`, `riscv64`) and macOS (`aarch64`).
 //!
 //! Because a cryptographic key is a transferable bearer authority rather than a person's handwritten
 //! signature, this API calls the secret a [`Signet`], its 48-byte self-certifying identifier a

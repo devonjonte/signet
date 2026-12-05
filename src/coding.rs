@@ -1,7 +1,7 @@
 //! Encoding and bit-extraction primitives for `BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14` (`PID = 0x5D`):
 //! - Deterministic Hypercube constant-sum Winternitz unranking (`HC16`: `w = 16, len = 52, Sigma = 270`,
 //!   `BLINCS160_SPEC.pdf` §3.2) using a compact reachable-band 3-tier `U192` / `u128` / `u64`
-//!   DP table initialized once on the heap (`154,080 B` / `~150.5 KiB`, zero binary ROM bloat, `< 1 KiB` query stack,
+//!   DP table initialized once on the heap (`~174 KiB` on 64-bit with 32-byte `U192`, zero binary ROM bloat, `< 1 KiB` query stack,
 //!   zero `u128` division).
 //! - LSB-first 12-bit FORS index extraction (`k = 16, a = 12`, `BLINCS160_SPEC.pdf` §3.1).
 
@@ -15,8 +15,8 @@ const MAX_STEP: usize = WOTS_STEPS as usize;
 // - m in 1..=15:  max P[15, s] < 2^64   -> native `u64` (T[16, s] < 2^59 narrows r128 -> r64)
 // - m in 16..=32: max P[32, s] < 2^128  -> native `u128` (T[33, s] < 2^126 narrows r192 -> r128)
 // - m in 33..=50: max P[50, s] < 2^190  -> `U192`
-// - m == 51 (c = 0, fixed s_rem = 270): `row51_prev[d] = sum_{k=0..d} T[51, 270 - k]` fits `U192`
-//   for all `d in 0..=13`, while `sum_{k=0..=13} T[51, 270 - k] >= 2^192` guarantees `v[0] <= 13`.
+// - m == 51 (c = 0, fixed s_rem = 270): exclusive prefix `row51_prev[d] = sum_{0 <= k < d} T[51, 270 - k]`
+//   fits `U192` for all `d in 0..=13`, while inclusive `sum_{k=0..=13} T[51, 270 - k] >= 2^192` guarantees `v[0] <= 13`.
 const U64_MIN_M: usize = 1;
 const U64_MAX_M: usize = 15;
 const U128_MIN_M: usize = 16;
@@ -110,8 +110,8 @@ impl U192 {
 }
 
 struct Hc16Table {
-    /// Cumulative prior counts at `c = 0` (`m = 51, s_rem = 270`):
-    /// `row51_prev[d] = sum_{k=0..d} T[51, 270 - k]` for `d in 0..=13` (`row51_prev[0] = 0`).
+    /// Exclusive cumulative prior counts at `c = 0` (`m = 51, s_rem = 270`):
+    /// `row51_prev[d] = sum_{0 <= k < d} T[51, 270 - k]` for `d in 0..=13` (`row51_prev[0] = 0`).
     row51_prev: [U192; ROW51_MAX_D + 1],
     /// Reachable-band inclusive prefix sums for rows `m = 1..=15`, each preceded by 16 zero sentinels.
     psum_u64: Box<[u64]>,

@@ -12,8 +12,8 @@
 //! `x86_64`, `aarch64`, and `riscv64` targets (Linux GNU/musl, macOS `aarch64`, and bare-metal
 //! `none`) — and pure-Rust `blake3` (`=1.8.7`, `default-features = false`, `features = ["pure"]`)
 //! on all other targets including freestanding `wasm32-unknown-unknown` and `thumbv7em-none-eabihf`
-//! — with zero static ROM tables (deriving the 6,504-byte `T[51, 0..=270]` Hypercube row in-place
-//! on the stack and peeling rows per `BLINCS160_SPEC.pdf` §3.2), zero `std`, zero `alloc`, and
+//! — with zero static ROM tables (deriving `T[51, 0..=270]` in-place on the stack — `8,672 B` on
+//! 64-bit targets / `6,504 B` on 32-bit targets — and peeling rows per `BLINCS160_SPEC.pdf` §3.2), zero `std`, zero `alloc`, and
 //! zero `unsafe` in this crate (`#![forbid(unsafe_code)]`).
 //!
 //! Both one-shot slice verification ([`SignetId::verify`]) and single-pass incremental streaming
@@ -315,6 +315,7 @@ mod backend {
 
         #[inline(never)]
         pub(super) fn hash_merkle_path(&self, pfx: &[u8; 12], start_h: u8, leaf_index: u64, leaf: &[u8; N], siblings: &[[u8; N]]) -> [u8; N] {
+            assert!(siblings.len() <= 256 - usize::from(start_h));
             let mut cur = *leaf;
             let mut b64 = [0u8; 64];
             b64[..12].copy_from_slice(pfx);
@@ -569,8 +570,8 @@ fn fill_hc16_row51(row: &mut [U192; HC16_S_LEN]) {
 }
 
 /// Hypercube constant-sum unranking via 3-tier narrowing inverse-recurrence peel (`BLINCS160_SPEC.pdf` §3.2)
-/// seeded from a precomputed `T[51, 0..=270]` row (`6,504 B`) reused across all 5 hypertree layers.
-/// Phase 1 (`U192`, `6,504 B`) runs inside its own block and drops before Phase 3 (`u64`, `2,168 B`),
+/// seeded from a precomputed `T[51, 0..=270]` row (`8,672 B` on 64-bit / `6,504 B` on 32-bit) reused across all 5 hypertree layers.
+/// Phase 1 (`U192`) runs inside its own block and drops before Phase 3 (`u64`, `2,168 B`),
 /// keeping the combined peel + caller frame well under `20 KiB` (`< 128 KiB` stack budget):
 /// - `c = 0..19` (`m = 51..=33`): `U192` wrapping peel (`T[51, s] < 2^190`)
 /// - `c = 19..36` (`m = 32..=16`): `u128` wrapping peel (`T[33, s] < 2^126` narrows `r` & `row`)
