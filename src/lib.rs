@@ -24,8 +24,8 @@
 //! active WOTS `PRF_PAIR` secrets against transient DFA key-extraction faults (`+0.024%`) and runs
 //! pre-release `Verify` (`+0.29%`). For physically exposed deployments where voltage, clock, or
 //! laser glitch attacks are in scope, enable the **`glitch-hardening`** Cargo feature (off by
-//! default): it runs two independent signing passes with a secret-keyed permuted Pass-2 traversal
-//! order and verifies constant-time equality before pre-release `Verify`.
+//! default): it runs two independent signing passes and verifies constant-time equality before
+//! pre-release `Verify`.
 //!
 //! ```no_run
 //! use signet::{Context, Randomness, Signet, SignetId};
@@ -81,8 +81,6 @@ pub use randomness::Randomness;
 use content::{hash_message_slice, hash_message_with, hash_message_with_recheck};
 use engine::Dispatch;
 use few_time::fors_verify;
-#[cfg(feature = "glitch-hardening")]
-use one_time::ExecutionOrder;
 use one_time::{build_top_cache, sign_superwave, verify_layer};
 use params::{
     BottomAddr, CTX_CTX32, CTX_GENERATE_SIGNET, CTX_PUBLIC_SEED, FORS_SECTION_LEN, Layer, N, PublicKey, SALT_LEN, SecretKey, WIRE_FORS_OFF, derive_key,
@@ -531,25 +529,15 @@ impl Signet {
         k_salt
     }
 
-    fn build_imprint(&self, #[cfg_attr(not(feature = "glitch-hardening"), allow(unused_variables))] k_salt: &[u8; 32], r: &[u8; SALT_LEN], mu: &[u8; 32]) -> Imprint {
+    fn build_imprint(&self, r: &[u8; SALT_LEN], mu: &[u8; 32]) -> Imprint {
         let x = compute_subset_digest(self.id.vk_key(), mu);
         let j = BottomAddr::from_x(&x);
-        #[cfg(not(feature = "glitch-hardening"))]
-        let sig = {
-            #[cfg(test)]
-            let sig = sign_superwave(&self.secret_key, &self.id.public_key, r, j, &x, &self.top_cache, None);
-            #[cfg(not(test))]
-            let sig = sign_superwave(&self.secret_key, &self.id.public_key, r, j, &x, &self.top_cache);
-            sig
-        };
+        let sig = sign_superwave(&self.secret_key, &self.id.public_key, r, j, &x, &self.top_cache);
         #[cfg(feature = "glitch-hardening")]
-        let sig = {
-            let sig1 = sign_superwave(&self.secret_key, &self.id.public_key, r, j, &x, &self.top_cache, None);
-            let order = ExecutionOrder::from_salt_key(k_salt);
-            let sig2 = sign_superwave(&self.secret_key, &self.id.public_key, r, j, &x, &self.top_cache, Some(&order));
-            assert!(constant_time_eq::constant_time_eq(&sig1, &sig2), "internal error: glitch-hardening double-sign mismatch detected");
-            sig1
-        };
+        {
+            let sig2 = sign_superwave(&self.secret_key, &self.id.public_key, r, j, &x, &self.top_cache);
+            assert!(constant_time_eq::constant_time_eq(&sig, &sig2), "internal error: glitch-hardening double-sign mismatch detected");
+        }
         Imprint(sig)
     }
 
@@ -560,7 +548,7 @@ impl Signet {
         let r = hash_message_slice(&k_salt, message);
         let k_1 = compute_k1(self.id.vk_key(), &r, &ctx32);
         let mu = hash_message_slice(&k_1, message);
-        let imprint = self.build_imprint(&k_salt, &r, &mu);
+        let imprint = self.build_imprint(&r, &mu);
         assert!(self.id.verify(ctx, message, &imprint).is_ok(), "internal error: generated imprint failed self-verification");
         imprint
     }
@@ -584,7 +572,7 @@ impl Signet {
         if len1 != pass2.total_bytes || !ct_eq_32(&r, &pass2.recheck_salt) {
             return Err(ImprintError::StreamChanged);
         }
-        let imprint = self.build_imprint(&k_salt, &r, &pass2.digest);
+        let imprint = self.build_imprint(&r, &pass2.digest);
         assert!(self.id.verify_mu(&r, &pass2.digest, &imprint).is_ok(), "internal error: generated imprint failed self-verification");
         Ok(imprint)
     }
@@ -594,8 +582,8 @@ impl Signet {
     /// Re-checks `KDF_SALT` and all released FORS / active WOTS `PRF_PAIR` secrets against transient
     /// DFA faults (`+0.024%`) and executes full `Verify(v, ctx32, M, sig)` before returning. Enable
     /// the optional **`glitch-hardening`** Cargo feature (off by default, recommended for physically
-    /// exposed deployments) to run two independent signing passes with a secret-keyed permuted Pass-2
-    /// order and constant-time equality verification. Do not imprint more than 2⁴⁰ things
+    /// exposed deployments) to run two independent signing passes and verify constant-time equality
+    /// before pre-release `Verify`. Do not imprint more than 2⁴⁰ things
     /// with one signet.
     #[must_use]
     pub fn imprint(&self, randomness: &Randomness, ctx: Context<'_>, message: &[u8]) -> Imprint {
