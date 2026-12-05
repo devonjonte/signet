@@ -15,10 +15,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CONTROLS = [
     (
-        "HC16 Phase-1 rank subtraction updates r160 in encode_wots()",
+        "HC16 Phase-1 prefix-sum rank update writes remaining r160 in encode_wots()",
         "src/coding.rs",
-        "            r160 = r160.sub_exact(cnt);",
-        "            let _ = cnt;",
+        "        r160 = win[j].sub_exact(target);",
+        "        let _ = target;",
         "spec_section_6_1_and_6_3_domain_and_winternitz_kats",
     ),
     (
@@ -181,6 +181,13 @@ CONTROLS = [
         "        blake3_servil_core::initialize();",
         "        // stripped",
         "verify_alone_initializes_blake3_in_fresh_process",
+    ),
+    (
+        "signet-verify batched FORS climb checks odd/even child ordering in fors_verify()",
+        "crates/signet-verify/src/lib.rs",
+        "            if ((g >> h) & 1) == 0 {\n                dst[16..36].copy_from_slice(&src[r]);\n                dst[36..56].copy_from_slice(sib);\n            } else {\n                dst[16..36].copy_from_slice(sib);\n                dst[36..56].copy_from_slice(&src[r]);\n            }",
+        "            dst[16..36].copy_from_slice(&src[r]);\n            dst[36..56].copy_from_slice(sib);",
+        "reference_and_edge_vectors_verify_oneshot_and_streamed",
     ),
 ]
 
