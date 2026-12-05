@@ -9,7 +9,7 @@ Each signet (signing key) is sized for a lifetime budget of **2⁴⁰ signatures
 > - **It may change.** `signet 0.1.0` (`BLINCS-160-0x5D`, `PID = 0x5D`) is under active development. Wire formats, context strings, and APIs may change incompatibly before 1.0. There is no commitment to bug fixes or security support.
 > - **No independent human cryptographic audit has been performed.** Do not rely on Signet / BLINCS-160-0x5D to protect high-value assets yet.
 > - **Its hash dependency is not upstream BLAKE3.** Signet depends on [`blake3-servil-core`](https://github.com/servil-software-factory/BLAKE3), Servil Software Factory's single-threaded BLAKE3 implementation. It is a separate crate from upstream [`blake3`](https://github.com/BLAKE3-team/BLAKE3).
-> - **Physical glitch hardening (recommended for exposed hardware):** Default signing includes `KDF_SALT` / `PRF_PAIR` DFA re-checking (`+0.024%`) and pre-release `Verify` (`+0.31%`). For physically exposed signing deployments where voltage/clock/laser glitch attacks are in scope, enable Cargo feature **`glitch-hardening`** (off by default) to run independent double signing and constant-time equality verification.
+> - **Physical glitch hardening (recommended for exposed hardware):** Default signing runs full pre-release `Verify`. For physically exposed signing deployments where voltage/clock/laser glitch attacks are in scope, enable Cargo feature **`glitch-hardening`** (off by default) to run independent double signing and constant-time equality verification.
 
 ## Parameters at a glance
 
