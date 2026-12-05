@@ -92,7 +92,15 @@ enum DomainTag {
     KdfVk = 0x0B,
 }
 
-#[cfg(signet_servil_core)]
+#[cfg(all(
+    target_endian = "little",
+    target_pointer_width = "64",
+    any(
+        all(target_arch = "x86_64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "none")),
+        all(target_arch = "aarch64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "macos", target_os = "none")),
+        all(target_arch = "riscv64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "none")),
+    )
+))]
 mod backend {
     use super::{DomainTag, N, WOTS_LEN, WOTS_STEPS, domain_prefix12};
     use blake3_servil_core::{Mode, convenience, throughput::TreeHasher};
@@ -167,43 +175,18 @@ mod backend {
         #[inline(never)]
         pub(super) fn verify_wots_chains(&self, layer: u8, global_idx: u64, digits: &[u8; WOTS_LEN], layer_sig: &[u8], out: &mut [[u8; N]; WOTS_LEN]) {
             let pfx = domain_prefix12(DomainTag::ChainStep, layer, 0, global_idx);
-            #[cfg(target_arch = "arm")]
-            {
-                // Chunk 4 chains at a time on Cortex-M (exact multiple of 36: full 4-lane Helium MVE
-                // on Cortex-M55 and 1-at-a-time Thumb-2 on Cortex-M33, saving > 1 KiB of stack).
-                const CHUNK: usize = 4;
-                let mut init = [[0u8; 32]; CHUNK];
-                let mut steps = [0u32; CHUNK];
-                for base in (0..WOTS_LEN).step_by(CHUNK) {
-                    for k in 0..CHUNK {
-                        let c = base + k;
-                        let v_c = digits[c];
-                        let start = u32::from(WOTS_STEPS - v_c);
-                        let dst = &mut init[k];
-                        dst[..12].copy_from_slice(&pfx);
-                        dst[3] = u8::try_from(c).unwrap();
-                        dst[12..16].copy_from_slice(&start.to_le_bytes());
-                        dst[16..32].copy_from_slice(&layer_sig[c * N..(c + 1) * N]);
-                        steps[k] = u32::from(v_c);
-                    }
-                    self.0.hash_chains_varlen_32_trunc16(&init, &steps, &mut out[base..base + CHUNK]);
-                }
+            let mut init = [[0u8; 32]; WOTS_LEN];
+            let mut steps = [0u32; WOTS_LEN];
+            for (c, &v_c) in digits.iter().enumerate() {
+                let start = u32::from(WOTS_STEPS - v_c);
+                let dst = &mut init[c];
+                dst[..12].copy_from_slice(&pfx);
+                dst[3] = u8::try_from(c).unwrap();
+                dst[12..16].copy_from_slice(&start.to_le_bytes());
+                dst[16..32].copy_from_slice(&layer_sig[c * N..(c + 1) * N]);
+                steps[c] = u32::from(v_c);
             }
-            #[cfg(not(target_arch = "arm"))]
-            {
-                let mut init = [[0u8; 32]; WOTS_LEN];
-                let mut steps = [0u32; WOTS_LEN];
-                for (c, &v_c) in digits.iter().enumerate() {
-                    let start = u32::from(WOTS_STEPS - v_c);
-                    let dst = &mut init[c];
-                    dst[..12].copy_from_slice(&pfx);
-                    dst[3] = u8::try_from(c).unwrap();
-                    dst[12..16].copy_from_slice(&start.to_le_bytes());
-                    dst[16..32].copy_from_slice(&layer_sig[c * N..(c + 1) * N]);
-                    steps[c] = u32::from(v_c);
-                }
-                self.0.hash_chains_varlen_32_trunc16(&init, &steps, out);
-            }
+            self.0.hash_chains_varlen_32_trunc16(&init, &steps, out);
         }
     }
 
@@ -213,7 +196,15 @@ mod backend {
     }
 }
 
-#[cfg(not(signet_servil_core))]
+#[cfg(not(all(
+    target_endian = "little",
+    target_pointer_width = "64",
+    any(
+        all(target_arch = "x86_64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "none")),
+        all(target_arch = "aarch64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "macos", target_os = "none")),
+        all(target_arch = "riscv64", any(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")), target_os = "none")),
+    )
+)))]
 mod backend {
     use super::{DomainTag, N, WOTS_LEN, WOTS_STEPS, domain_prefix12};
 
@@ -364,27 +355,82 @@ fn domain_prefix12(tag: DomainTag, a: u8, b: u8, index: u64) -> [u8; 12] {
 /// and carry.
 #[inline(never)]
 fn fill_hc16_row35(row: &mut [u128; HC16_S_LEN]) {
-    row.fill(0);
-    row[0] = 1;
-    for m in 1..WOTS_LEN {
-        let s_hi = (m * usize::from(WOTS_STEPS)).min(WOTS_SIGMA);
-        let win_lo = (s_hi + 1).saturating_sub(WOTS_W);
-        let mut running = 0u128;
-        for &val in &row[win_lo..=s_hi] {
-            running = running.wrapping_add(val);
+    #[cfg(target_pointer_width = "64")]
+    {
+        // Tiered forward fill on 64-bit targets: m=1..=16 in native u64 (`max T[16, s] < 2^60`),
+        // then m=17..=35 in native u128 (`max T[35, s] < 2^126`).
+        let mut r64 = [0u64; HC16_S_LEN];
+        r64[0] = 1;
+        for m in 1usize..=16 {
+            let s_hi = (m * usize::from(WOTS_STEPS)).min(WOTS_SIGMA);
+            let win_lo = (s_hi + 1).saturating_sub(WOTS_W);
+            let mut running = 0u64;
+            for &val in &r64[win_lo..=s_hi] {
+                running = running.wrapping_add(val);
+            }
+            let mut s = s_hi + 1;
+            while s > WOTS_W {
+                s -= 1;
+                let old_s = r64[s];
+                r64[s] = running;
+                running = running.wrapping_sub(old_s).wrapping_add(r64[s - WOTS_W]);
+            }
+            while s > 0 {
+                s -= 1;
+                let old_s = r64[s];
+                r64[s] = running;
+                running = running.wrapping_sub(old_s);
+            }
         }
-        let mut s = s_hi + 1;
-        while s > WOTS_W {
-            s -= 1;
-            let old_s = row[s];
-            row[s] = running;
-            running = running.wrapping_sub(old_s).wrapping_add(row[s - WOTS_W]);
+        for (dst, &src) in row.iter_mut().zip(r64.iter()) {
+            *dst = u128::from(src);
         }
-        while s > 0 {
-            s -= 1;
-            let old_s = row[s];
-            row[s] = running;
-            running = running.wrapping_sub(old_s);
+        for m in 17..WOTS_LEN {
+            let s_hi = (m * usize::from(WOTS_STEPS)).min(WOTS_SIGMA);
+            let win_lo = (s_hi + 1).saturating_sub(WOTS_W);
+            let mut running = 0u128;
+            for &val in &row[win_lo..=s_hi] {
+                running = running.wrapping_add(val);
+            }
+            let mut s = s_hi + 1;
+            while s > WOTS_W {
+                s -= 1;
+                let old_s = row[s];
+                row[s] = running;
+                running = running.wrapping_sub(old_s).wrapping_add(row[s - WOTS_W]);
+            }
+            while s > 0 {
+                s -= 1;
+                let old_s = row[s];
+                row[s] = running;
+                running = running.wrapping_sub(old_s);
+            }
+        }
+    }
+    #[cfg(not(target_pointer_width = "64"))]
+    {
+        row.fill(0);
+        row[0] = 1;
+        for m in 1..WOTS_LEN {
+            let s_hi = (m * usize::from(WOTS_STEPS)).min(WOTS_SIGMA);
+            let win_lo = (s_hi + 1).saturating_sub(WOTS_W);
+            let mut running = 0u128;
+            for &val in &row[win_lo..=s_hi] {
+                running = running.wrapping_add(val);
+            }
+            let mut s = s_hi + 1;
+            while s > WOTS_W {
+                s -= 1;
+                let old_s = row[s];
+                row[s] = running;
+                running = running.wrapping_sub(old_s).wrapping_add(row[s - WOTS_W]);
+            }
+            while s > 0 {
+                s -= 1;
+                let old_s = row[s];
+                row[s] = running;
+                running = running.wrapping_sub(old_s);
+            }
         }
     }
     assert!(row[0] == 1, "HC16 row[0] invariant violated");
