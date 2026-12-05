@@ -426,6 +426,7 @@ fn fill_hc16_row43(row: &mut [U160; HC16_S_LEN]) {
 /// - `c = 0..11` (`m = 43..=33`): `U160` wrapping peel (`T[43, s] < 2^158`)
 /// - `c = 11..27` (`m = 32..=17`): `u128` wrapping peel (`T[33, s] < 2^128` narrows `r` & `row`)
 /// - `c = 27..43` (`m = 16..=1`): `u64` wrapping peel (`T[17, s] < 2^64` narrows `r` & `row`)
+#[cfg(any(target_pointer_width = "64", test))]
 #[inline(never)]
 fn encode_wots_peel_from_row43(row43: &[U160; HC16_S_LEN], y: &[u8; N]) -> [u8; WOTS_LEN] {
     let mut row = *row43;
@@ -977,18 +978,83 @@ fn fors_verify(engine: &backend::KeyedEngine, j: u64, k_j: &[u8; N], x: &[u8; 32
     fold_odd_promote(engine, DomainTag::HCommitNode, 0, j, &mut commit, 1 + FORS_K)
 }
 
+#[cfg(any(not(target_pointer_width = "64"), test))]
+#[inline(never)]
+fn encode_wots_peel_compact(y: &[u8; N]) -> [u8; WOTS_LEN] {
+    let mut row = [U160::ZERO; HC16_S_LEN];
+    fill_hc16_row43(&mut row);
+    let mut r = U160::from_le_bytes(y);
+    let mut s_rem = WOTS_SIGMA;
+    let mut v = [0u8; WOTS_LEN];
+
+    for (c, dst) in v[..WOTS_LEN - 1].iter_mut().enumerate() {
+        if s_rem == 0 {
+            assert!(r == U160::ZERO);
+            return v;
+        }
+        let max_d = s_rem.min(usize::from(WOTS_STEPS));
+        let mut chosen = None;
+        for d in 0..=max_d {
+            let cnt = row[s_rem - d];
+            if r.lt(cnt) {
+                chosen = Some(d);
+                break;
+            }
+            r = r.sub_exact(cnt);
+        }
+        let d = chosen.expect("HC16 rank within slice bound");
+        *dst = u8::try_from(d).unwrap();
+        s_rem -= d;
+
+        if c + 1 == WOTS_LEN - 1 || s_rem == 0 {
+            continue;
+        }
+
+        let mut prev = U160::ZERO;
+        let low_end = s_rem.min(WOTS_W - 1);
+        for slot in &mut row[..=low_end] {
+            let old = *slot;
+            *slot = old.wrapping_sub(prev);
+            prev = old;
+        }
+        for s in WOTS_W..=s_rem {
+            let old = row[s];
+            row[s] = old.wrapping_add(row[s - WOTS_W]).wrapping_sub(prev);
+            prev = old;
+        }
+    }
+
+    assert!(s_rem <= usize::from(WOTS_STEPS) && r == U160::ZERO, "HC16 final digit invariant violated");
+    v[WOTS_LEN - 1] = u8::try_from(s_rem).unwrap();
+    v
+}
+
 #[inline(never)]
 fn verify_hypertree(engine: &backend::KeyedEngine, j: u64, mut node: [u8; N], imprint: ImprintRef<'_>) -> [u8; N] {
-    let mut row43 = [U160::ZERO; HC16_S_LEN];
-    fill_hc16_row43(&mut row43);
-    for layer in 0..HT_LAYERS {
-        let h_l = if layer == HT_LAYERS - 1 { HT_TOP_HEIGHT } else { HT_LOW_HEIGHT };
-        let shift = layer * HT_LOW_HEIGHT;
-        let global_idx = j >> shift;
-        let digits = encode_wots_peel_from_row43(&row43, &node);
-        node = verify_layer(engine, u8::try_from(layer).unwrap(), h_l, global_idx, &digits, imprint.layer(layer));
+    #[cfg(target_pointer_width = "64")]
+    {
+        let mut row43 = [U160::ZERO; HC16_S_LEN];
+        fill_hc16_row43(&mut row43);
+        for layer in 0..HT_LAYERS {
+            let h_l = if layer == HT_LAYERS - 1 { HT_TOP_HEIGHT } else { HT_LOW_HEIGHT };
+            let shift = layer * HT_LOW_HEIGHT;
+            let global_idx = j >> shift;
+            let digits = encode_wots_peel_from_row43(&row43, &node);
+            node = verify_layer(engine, u8::try_from(layer).unwrap(), h_l, global_idx, &digits, imprint.layer(layer));
+        }
+        node
     }
-    node
+    #[cfg(not(target_pointer_width = "64"))]
+    {
+        for layer in 0..HT_LAYERS {
+            let h_l = if layer == HT_LAYERS - 1 { HT_TOP_HEIGHT } else { HT_LOW_HEIGHT };
+            let shift = layer * HT_LOW_HEIGHT;
+            let global_idx = j >> shift;
+            let digits = encode_wots_peel_compact(&node);
+            node = verify_layer(engine, u8::try_from(layer).unwrap(), h_l, global_idx, &digits, imprint.layer(layer));
+        }
+        node
+    }
 }
 
 #[inline(never)]
@@ -1029,7 +1095,9 @@ mod tests {
     fn encode_wots_peel(y: &[u8; N]) -> [u8; WOTS_LEN] {
         let mut row43 = [U160::ZERO; HC16_S_LEN];
         fill_hc16_row43(&mut row43);
-        encode_wots_peel_from_row43(&row43, y)
+        let fast = encode_wots_peel_from_row43(&row43, y);
+        assert_eq!(fast, encode_wots_peel_compact(y));
+        fast
     }
 
     #[test]
