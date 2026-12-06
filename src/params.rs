@@ -88,7 +88,7 @@ pub(crate) const CTX_KEYGEN_KEY: &str = "Signet 2026-11-28 randomness: keygen ke
 #[inline]
 pub(crate) fn ensure_init() {
     initialize();
-    crate::coding::ensure_hc16_table();
+    crate::coding::ensure_hc8_table();
 }
 
 #[inline]

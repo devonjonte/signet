@@ -2,7 +2,7 @@
 name = "signet-verify"
 version = "0.1.0"
 edition = "2024"
-description = "Standalone #![no_std], zero-alloc, zero-ROM-table verifier for BLINCS-128-0x5B (BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14, PID = 0x5B) signatures."
+description = "Standalone #![no_std], zero-alloc, zero-ROM-table verifier for BLINCS-128-C123 (BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14, PID = 0x5E) signatures."
 repository = "https://github.com/servil-software-factory/signet"
 license = "MIT OR Apache-2.0 OR TGPPL-1.0" # OR BOSL-1.0, see LICENSE-BOSL.txt
 

@@ -1,5 +1,5 @@
 //! Compact `#![no_std]`, zero-allocation, `<16 KiB`-SRAM signer (`CompactSignet`) for
-//! `BLINCS-128-0x5B` on Arm Cortex-M33/M55 microcontrollers and bare-metal 64-bit targets
+//! `BLINCS-128-C123` (`PID = 0x5E`) on Arm Cortex-M33/M55 microcontrollers and bare-metal 64-bit targets
 //! (`default-features = false`).
 //!
 //! Shares the exact wire format, [`Context`], [`SignetId`], [`Sink`], and verification logic as
@@ -32,7 +32,7 @@ use crate::{Context, ImprintError, SignetId, Sink, compute_k1, compute_subset_di
 /// (`&'static [[u8; 16]; TOP_CACHE_LEN]`) for `0 B` SRAM overhead and `428,096`-compression cached signing.
 pub const TOP_CACHE_LEN: usize = HT_TOP_LEAVES - 1;
 
-/// Compact `#![no_std]` zero-allocation `BLINCS-128-0x5B` signer (`96` bytes, zero heap, `<16 KiB` SRAM).
+/// Compact `#![no_std]` zero-allocation `BLINCS-128-C123` signer (`96` bytes, zero heap, `<16 KiB` SRAM).
 ///
 /// Use [`CompactSignet::from_seed`] (or [`CompactSignet::from_seed_with_cache_writer`] to stream
 /// the `262,128 B` signing cache directly into Flash during provisioning), then sign into a
@@ -127,7 +127,7 @@ impl CompactSignet {
         assert!(self.id.verify_mu_bytes(r, mu, sig).is_ok(), "internal error: generated imprint failed self-verification");
     }
 
-    /// Sign an in-memory `message` into caller-owned `sig` (`6,080` bytes) using `<16 KiB` SRAM.
+    /// Sign an in-memory `message` into caller-owned `sig` (`7,360` bytes) using `<16 KiB` SRAM.
     ///
     /// Supply 32 fresh bytes for `opt_rand` from a 256-bit-strength hardware TRNG / RBG on every
     /// production signing call, aborting on any RNG error (never substitute a fixed constant in
@@ -151,7 +151,7 @@ impl CompactSignet {
         self.sign_from_mu(&k_salt, &r, &mu, top_cache, sig);
     }
 
-    /// Streaming two-pass signing into caller-owned `sig` (`6,080` bytes) using `<16 KiB` SRAM.
+    /// Streaming two-pass signing into caller-owned `sig` (`7,360` bytes) using `<16 KiB` SRAM.
     ///
     /// `produce` is called twice and must emit identical bytes both times (returning
     /// `Err(ImprintError::StreamChanged)` if the bytes or length differ). Supply 32 fresh bytes
@@ -186,7 +186,7 @@ impl CompactSignet {
 
 // ---------- Compact 4-Leaf WOTS Quad (`<3 KiB` stack, 0 scalar tails on h=1..=5 on M55 MVE!) ----------
 
-/// Compute one WOTS leaf's `h = 0` (`36 -> 18`) node array (`288 B`), freeing the `1,152 B`
+/// Compute one WOTS leaf's `h = 0` (`48 -> 24`) node array (`384 B`), freeing the `1,536 B`
 /// chain-init buffer before returning so peak stack never overlaps with the 4-leaf `h = 1..=5` fold.
 #[inline(never)]
 fn compute_wots_leaf_h0(
@@ -418,7 +418,7 @@ fn run_wots_sign_chains(
 
 #[inline(never)]
 fn sign_wots_active(pub_eng: &HashEngine, layer: Layer, i_global: u64, active_pairs: &[[u8; 32]; WOTS_PAIRS], target: &[u8; N], wots_out: &mut [u8]) {
-    // Run zero-ROM HC16 peel and WOTS chain advance sequentially so their stack frames never overlap.
+    // Run zero-ROM HC8 peel and WOTS chain advance sequentially so their stack frames never overlap.
     let digits = encode_wots_compact(target);
     run_wots_sign_chains(pub_eng, layer, i_global, active_pairs, &digits, wots_out);
 }

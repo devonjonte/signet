@@ -66,8 +66,8 @@ const ARENA_TOTAL_BLOCKS: usize = ARENA_LEAF_PKS + ARENA_PAIRS_BLOCKS + ARENA_ST
 
 #[cfg(feature = "std")]
 const _: () = {
-    use crate::few_time::{FORS_FRONTIER_WIDTH, FORS_TREE_PAIRS};
-    use crate::params::{FORS_K, FORS_T};
+    use crate::few_time::{FORS_BATCH_LEAVES, FORS_FRONTIER_WIDTH, FORS_TREE_PAIRS};
+    use crate::params::FORS_K;
     assert!(HT_TOP_LEAVES.is_multiple_of(WOTS_TILE_LEAVES));
     assert!(HT_LOW_LEAVES.is_multiple_of(WOTS_TILE_LEAVES) && WOTS_TILES_PER_LOW_LAYER == 1);
     assert!(SIGN_BULK_LEAVES == 513 && SIGN_ACTIVE_CHAINS == 240);
@@ -76,8 +76,8 @@ const _: () = {
     assert!(ARENA_WORK32_48_BLOCKS >= WOTS_SCRATCH_PAIRS * 3);
     assert!(ARENA_BUF_B_BLOCKS >= HT_LOW_LAYERS * (HT_LOW_LEAVES / 2));
     assert!(ARENA_TOTAL_BLOCKS == 29_925);
-    let fors_blocks = FORS_TREE_PAIRS * 2 + FORS_T * 2 + FORS_T + FORS_TREE_PAIRS + FORS_K * FORS_FRONTIER_WIDTH;
-    assert!(fors_blocks == 5_632 && fors_blocks <= ARENA_TOTAL_BLOCKS);
+    let fors_blocks = FORS_TREE_PAIRS * 2 + FORS_BATCH_LEAVES * 2 + FORS_BATCH_LEAVES + FORS_TREE_PAIRS + FORS_K * FORS_FRONTIER_WIDTH;
+    assert!(fors_blocks == 19_456 && fors_blocks <= ARENA_TOTAL_BLOCKS);
     assert!(TOP_CACHE_SUBTREES * TOP_CACHE_SUB_SLOTS == HT_TOP_LEAVES);
     assert!(TOP_CACHE_TOTAL_SLOTS == 16_512);
 };
@@ -175,14 +175,14 @@ impl WotsTileScratch {
         Self { arena: vec![[0u8; N]; ARENA_TOTAL_BLOCKS].into_boxed_slice() }
     }
 
-    /// Borrow disjoint L1-resident slices `(pairs[512], b32[1024], cur[1024], next[512], frontier[1024])`
-    /// (`88 KiB` total) for `fors_sign`.
+    /// Borrow disjoint L2-resident slices `(pairs[2048], b32[4096], cur[4096], next[2048], frontier[1024])`
+    /// (`304 KiB <= 478.8 KiB` arena) for 4-tree batched `fors_sign`.
     pub(crate) fn fors_views(&mut self) -> ForsViews<'_> {
-        use crate::few_time::{FORS_FRONTIER_WIDTH, FORS_TREE_PAIRS};
-        use crate::params::{FORS_K, FORS_T};
+        use crate::few_time::{FORS_BATCH_LEAVES, FORS_FRONTIER_WIDTH, FORS_TREE_PAIRS};
+        use crate::params::FORS_K;
         let (pairs_blk, rest) = self.arena.split_at_mut(FORS_TREE_PAIRS * 2);
-        let (b32_blk, rest) = rest.split_at_mut(FORS_T * 2);
-        let (cur, rest) = rest.split_at_mut(FORS_T);
+        let (b32_blk, rest) = rest.split_at_mut(FORS_BATCH_LEAVES * 2);
+        let (cur, rest) = rest.split_at_mut(FORS_BATCH_LEAVES);
         let (next, rest) = rest.split_at_mut(FORS_TREE_PAIRS);
         let frontier = &mut rest[..FORS_K * FORS_FRONTIER_WIDTH];
         ForsViews { pairs: as_chunks_32_mut(pairs_blk), b32: as_chunks_32_mut(b32_blk), cur, next, frontier }
@@ -487,7 +487,7 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> TopCach
     TopCache(slots)
 }
 
-/// Produce a complete 6,080-byte `BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14` (`PID = 0x5B`) signature
+/// Produce a complete 7,360-byte `BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14` (`PID = 0x5E`) signature
 /// using L1D-resident `32`-leaf SIMD tiling, zero-copy `hash_pairs_16_trunc16`, the reusable
 /// `98.25 KiB` thread-local `WotsTileScratch` arena, and the 2-level van Emde Boas `TopCache`
 /// (`427,992` compressions with cached `K_v` on 0–64 B messages, zero warm heap allocs).
@@ -633,9 +633,9 @@ pub(crate) fn sign_superwave(
     sig
 }
 
-/// Zero-allocation stack verification of one hypertree layer (`BLINCS_SPEC.pdf` §3.2, §3.3 & §4.1):
-/// unranks `val` into `HC16` constant-sum digits (`sum v_c == 169`), advances `36` variable-length
-/// chains from `15 - v_c` to `15`, folds the `36` endpoints via `WOTS_OTK_NODE`, and climbs `h_l`
+/// Zero-allocation stack verification of one hypertree layer:
+/// unranks `val` into `HC8` constant-sum digits (`sum v_c == 108`), advances `48` variable-length
+/// chains from `7 - v_c` to `7`, folds the `48` endpoints via `WOTS_OTK_NODE`, and climbs `h_l`
 /// `NODE` levels to return `val_{l+1}`.
 pub(crate) fn verify_layer(engine: &HashEngine, layer: Layer, j: BottomAddr, val: &[u8; N], layer_sig: &[u8]) -> [u8; N] {
     assert_eq!(layer_sig.len(), layer.wire_len());
@@ -643,27 +643,29 @@ pub(crate) fn verify_layer(engine: &HashEngine, layer: Layer, j: BottomAddr, val
     let l_u8 = layer.as_u8();
     let digits = encode_wots(val);
 
-    // 1. Advance all 36 variable-length Winternitz chains via native `hash_chains_varlen_32_trunc16`.
+    // 1. Advance all 48 variable-length Winternitz chains via native `hash_chains_varlen_32_trunc16`.
     let chain_pfx = domain_prefix12(DomainTag::ChainStep, l_u8, 0, global_idx);
     let mut init32 = [[0u8; 32]; WOTS_LEN];
     let mut steps = [0u32; WOTS_LEN];
     let mut endpoints = [[0u8; N]; WOTS_LEN];
-    for (c, &v_c) in digits.iter().enumerate() {
+    let (sig_chains, rest_sibs) = layer_sig.split_at(WOTS_LEN * N);
+    let (chain_chunks, rem_c) = sig_chains.as_chunks::<N>();
+    assert!(rem_c.is_empty() && chain_chunks.len() == WOTS_LEN);
+    for (c, ((&v_c, dst), sig_chunk)) in digits.iter().zip(init32.iter_mut()).zip(chain_chunks.iter()).enumerate() {
         let start_pos = u32::from(WOTS_STEPS - v_c);
-        let dst = &mut init32[c];
         dst[..12].copy_from_slice(&chain_pfx);
         dst[3] = u8::try_from(c).unwrap();
         dst[12..16].copy_from_slice(&start_pos.to_le_bytes());
-        dst[16..32].copy_from_slice(&layer_sig[c * N..(c + 1) * N]);
+        dst[16..32].copy_from_slice(sig_chunk);
         steps[c] = u32::from(v_c);
     }
     engine.hash_chains_varlen(&init32, &steps, &mut endpoints);
 
-    // 2. Fold 36 endpoints -> Winternitz public key.
+    // 2. Fold 48 endpoints -> Winternitz public key.
     let node = fold_wots_otk_single(engine, layer, global_idx, &endpoints);
 
     // 3. Climb `h_l` Merkle levels via `09 NODE` (`hash_merkle_path_16`, zero per-level staging).
-    let (sibs, rest) = layer_sig[WOTS_LEN * N..].as_chunks::<N>();
+    let (sibs, rest) = rest_sibs.as_chunks::<N>();
     assert!(rest.is_empty() && sibs.len() == layer.height());
     let pfx = domain_prefix12(DomainTag::Node, l_u8, 0, tree);
     engine.hash_merkle_path(&pfx, 0, u64::try_from(local).unwrap(), &node, sibs)

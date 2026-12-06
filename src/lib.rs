@@ -1,9 +1,9 @@
-//! Signet — stateless post-quantum digital signatures in Rust (`BLINCS-128-0x5B`).
+//! Signet — stateless post-quantum digital signatures in Rust (`BLINCS-128-C123`, `PID = 0x5E`).
 //!
 //! **Pre-1.0 experimental software (unsupported):** wire formats and APIs may change before 1.0,
 //! and no independent human cryptographic audit has been performed. See `SECURITY.md` for details.
 //!
-//! - **Sizes:** 32-byte verifying key ([`SignetId`]), 6,080-byte signature ([`Imprint`]), 32-byte
+//! - **Sizes:** 32-byte verifying key ([`SignetId`]), 7,360-byte signature ([`Imprint`]), 32-byte
 //!   persisted seed (`Signet::seed`).
 //! - **Signing budget:** up to **1 trillion ($10^{12}$)** signatures per key across all copies
 //!   (cap aggregate signing rate × key lifespan; no counters required).
@@ -15,7 +15,7 @@
 //!
 //! Because a cryptographic key is a transferable bearer authority rather than a person's
 //! handwritten signature, this API calls the signing key a `Signet` (or [`CompactSignet`] in
-//! `#![no_std]`), its 32-byte verifying key a [`SignetId`], and each 6,080-byte signature an
+//! `#![no_std]`), its 32-byte verifying key a [`SignetId`], and each 7,360-byte signature an
 //! [`Imprint`]. Pass a protocol-specific [`Context`] label (up to 255 bytes via [`Context::new`],
 //! or a raw 32-byte value via [`Context::from_ctx32`]) and the original message or stream.
 //!
@@ -337,18 +337,18 @@ pub(crate) fn compute_subset_digest(k_v: &[u8; 32], mu: &[u8; 32]) -> [u8; 32] {
     keyed(k_v, &input)
 }
 
-/// A 6,080-byte `BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14` imprint (proof produced by pressing a `Signet` or [`CompactSignet`] onto a context and message).
+/// A 7,360-byte `BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14` imprint (proof produced by pressing a `Signet` or [`CompactSignet`] onto a context and message).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Imprint([u8; IMPRINT_LEN]);
 
 impl Imprint {
-    /// Wrap a raw 6,080-byte imprint array.
+    /// Wrap a raw 7,360-byte imprint array.
     #[must_use]
     pub fn from_bytes(bytes: &[u8; IMPRINT_LEN]) -> Self {
         Self(*bytes)
     }
 
-    /// Borrow the raw 6,080 imprint bytes.
+    /// Borrow the raw 7,360 imprint bytes.
     pub fn as_bytes(&self) -> &[u8; IMPRINT_LEN] {
         &self.0
     }
@@ -374,7 +374,7 @@ impl fmt::Debug for Imprint {
     }
 }
 
-/// A publisher's self-certifying 32-byte identifier and its complete `BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14`
+/// A publisher's self-certifying 32-byte identifier and its complete `BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14`
 /// verifying key (`pk_seed || root`).
 ///
 /// Receiving a `SignetId` does not authenticate the sender: obtain the expected `SignetId` from a
@@ -439,7 +439,7 @@ impl SignetId {
         self.verify_bytes(ctx, message, imprint.as_bytes())
     }
 
-    /// Verify a raw 6,080-byte imprint buffer without copying it into an [`Imprint`] (zero heap allocation).
+    /// Verify a raw 7,360-byte imprint buffer without copying it into an [`Imprint`] (zero heap allocation).
     #[must_use = "imprint verification result must be checked"]
     pub fn verify_bytes(&self, ctx: Context<'_>, message: &[u8], sig: &[u8; IMPRINT_LEN]) -> Result<(), InvalidImprint> {
         let ctx32 = ctx.to_ctx32();
@@ -496,7 +496,7 @@ impl SignetId {
     }
 }
 
-/// A `BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14` (`PID = 0x5B`) signet (bearer authority derived from
+/// A `BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14` (`PID = 0x5E`) signet (bearer authority derived from
 /// a 32-byte master seed, retaining the `258 KiB` 2-level van Emde Boas layer-4 internal Merkle cache).
 #[cfg(feature = "std")]
 pub struct Signet {
@@ -619,7 +619,7 @@ impl Signet {
         Ok(imprint)
     }
 
-    /// Sign an in-memory `message` under `ctx`, returning a 6,080-byte [`Imprint`].
+    /// Sign an in-memory `message` under `ctx`, returning a 7,360-byte [`Imprint`].
     ///
     /// Draws 32 fresh bytes from the OS CSPRNG mixed with `randomness` and self-verifies the
     /// generated imprint before returning. Panics if the OS CSPRNG fails or self-verification fails.
@@ -630,7 +630,7 @@ impl Signet {
         self.imprint_with_draw(&opt_rand, ctx, message)
     }
 
-    /// Sign bytes streamed into [`Sink`] by `produce` under `ctx`, returning a 6,080-byte [`Imprint`].
+    /// Sign bytes streamed into [`Sink`] by `produce` under `ctx`, returning a 7,360-byte [`Imprint`].
     ///
     /// `produce` is called **twice** and must emit identical bytes both times (for example, by
     /// opening a fresh reader or seeking to byte 0 on each call). Returns

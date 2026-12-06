@@ -1,4 +1,4 @@
-//! Internal `BLINCS-128-0x5B` hashing engine isolating all `blake3-servil-core` single-block,
+//! Internal `BLINCS-128-C123` (`PID = 0x5E`) hashing engine isolating all `blake3-servil-core` single-block,
 //! direct-load `N = 16` packed (`32 B` / `48 B`), Merkle pair-fold (`hash_pairs_16_trunc16`),
 //! sequential Merkle path climb (`hash_merkle_path_16`), and fixed/variable-length `32 B -> 16 B`
 //! SIMD chain primitives behind one narrow boundary.

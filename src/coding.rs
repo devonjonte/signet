@@ -162,7 +162,7 @@ fn hc8_table() -> &'static Hc8Table {
 }
 
 #[inline]
-pub(crate) fn ensure_hc16_table() {
+pub(crate) fn ensure_hc8_table() {
     #[cfg(feature = "std")]
     {
         let _ = hc8_table();
@@ -277,6 +277,7 @@ pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
 /// forward-streaming prefix-sum lookup (`4` compares/digit).
 #[cfg(feature = "std")]
 pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
+    const DIGITS: [u8; WOTS_W] = [0, 1, 2, 3, 4, 5, 6, 7];
     let table = hc8_table();
     let mut v = [0u8; WOTS_LEN];
     let mut r128 = u128::from_le_bytes(*y);
@@ -288,7 +289,7 @@ pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
         + usize::from(table.row47_prev[4] <= r128)
         + usize::from(table.row47_prev[5] <= r128);
     r128 -= table.row47_prev[d0];
-    v[0] = u8::try_from(d0).unwrap();
+    v[0] = DIGITS[d0];
     let mut s_rem = WOTS_SIGMA - d0;
 
     // Phase 1: c = 1..=25 (m = 46..=22) in native `u128` via forward-streaming 2x4 search.
@@ -300,16 +301,15 @@ pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
         }
         let band = table.bands_u128[off];
         let hi_idx = usize::from(band.off) + (s_rem - usize::from(band.s_lo));
-        let win: &[u128; WOTS_W + 1] = table.psum_u128[hi_idx - WOTS_W..=hi_idx].try_into().unwrap();
-        let target = win[WOTS_W].checked_sub(r128).expect("HC8 rank within slice bound");
-        assert!(win[0] < target, "HC8 rank within slice bound");
+        let win = &table.psum_u128[hi_idx - WOTS_W..=hi_idx];
+        let target = win[WOTS_W] - r128;
 
         let base = usize::from(win[4] < target) * 4;
         let pos = base + usize::from(win[base + 1] < target) + usize::from(win[base + 2] < target) + usize::from(win[base + 3] < target);
         let j = pos + 1;
         let d = WOTS_W - j;
         r128 = win[j] - target;
-        *dst = u8::try_from(d).unwrap();
+        *dst = DIGITS[d];
         s_rem -= d;
     }
     let mut r64 = u64::try_from(r128).unwrap();
@@ -324,21 +324,20 @@ pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
         let band = table.bands_u64[off];
         let d_min = s_rem.saturating_sub(MAX_STEP * m);
         let hi_idx = usize::from(band.off) + (s_rem - d_min - usize::from(band.s_lo));
-        let win: &[u64; WOTS_W + 1] = table.psum_u64[hi_idx - WOTS_W..=hi_idx].try_into().unwrap();
-        let target = win[WOTS_W].checked_sub(r64).expect("HC8 rank within slice bound");
-        assert!(win[0] < target, "HC8 rank within slice bound");
+        let win = &table.psum_u64[hi_idx - WOTS_W..=hi_idx];
+        let target = win[WOTS_W] - r64;
 
         let base = usize::from(win[4] < target) * 4;
         let pos = base + usize::from(win[base + 1] < target) + usize::from(win[base + 2] < target) + usize::from(win[base + 3] < target);
         let j = pos + 1;
         let d = d_min + (WOTS_W - j);
         r64 = win[j] - target;
-        *dst = u8::try_from(d).unwrap();
+        *dst = DIGITS[d];
         s_rem -= d;
     }
 
     assert!(r64 == 0 && s_rem <= MAX_STEP);
-    v[WOTS_LEN - 1] = u8::try_from(s_rem).unwrap();
+    v[WOTS_LEN - 1] = DIGITS[s_rem];
     v
 }
 
