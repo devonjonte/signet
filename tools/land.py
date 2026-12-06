@@ -42,8 +42,8 @@ EDGE_VEC = os.path.join(ROOT, "test_vectors", "edge-vectors.json")
 EDGE_SHA256 = "7f09ffbcbe061acb3b1810cf5ae0b63a76afaaff367134ec637676cae9668370"
 EDGE_BLAKE3 = "2dd3bb3a72d5dfbcb41d4b51dff2d1477167891a7914af73c93051b1ad1088ab"
 SPEC_KAT = os.path.join(ROOT, "test_vectors", "blincs_0x5f_kat.json")
-SPEC_KAT_SHA256 = "05b0c86c21732a693450b8cf2bba05731bc4e7e7ea9a2a46afe37d0cf4d03c93"
-SPEC_KAT_BLAKE3 = "766a2d02c54384a1b024c5d1d933361e4e02bf63d7cff5463e1b4d98259cc1a7"
+SPEC_KAT_SHA256 = "ebef0d38144fdad23582c0e08275b3e3ecea98fd72232d3dcde58be460a06127"
+SPEC_KAT_BLAKE3 = "6e07b0c411a39958e62b6452924b8ebf11ee35d761669216c265a2229551db9b"
 REF_SIGNET_ID = "3e3f9d117f96e384a922fe7274b29fc7c199a8947cf1455f3a7ee380ab75c5eb"
 
 EDGE_MSGS = {
@@ -124,7 +124,7 @@ def check_vectors_and_references():
             fail(f"blincs_0x5f_kat.json digest mismatch on {vname}")
         if not kat_sid.verify_ctx32(ctx32, msg, sig):
             fail(f"Python reference rejected spec KAT {vname}")
-        # All 17 required §6.2 negative checks per vector = 51 total in Python:
+        # All 23 required §6.2 negative checks per vector = 69 total in Python:
         if kat_sid.verify_ctx32(ctx32, msg, sig[:-1]) or kat_sid.verify_ctx32(ctx32, msg, sig + b"\x00"):
             fail(f"Python reference accepted wrong-length sig on {vname}")
         for bad_len_v in (bytes.fromhex(kat_doc["keypair"]["v"])[:-1], bytes.fromhex(kat_doc["keypair"]["v"]) + b"\x00"):
@@ -139,7 +139,7 @@ def check_vectors_and_references():
                 fail(f"Python reference accepted wrong-length ctx32 on {vname}")
             except ValueError:
                 pass
-        for off in (0, 32, 272, 2848, 5920, 6256, 6479):
+        for off in (0, 32, 272, 288, 2832, 2848, 3616, 4384, 5152, 5920, 6032, 6144, 6479):
             bad = bytearray(sig)
             bad[off] ^= 1
             if kat_sid.verify_ctx32(ctx32, msg, bytes(bad)):
@@ -179,7 +179,7 @@ def check_vectors_and_references():
     node = shutil.which("node")
     if not node:
         fail("node not found in PATH (required to verify reference/blincs.ts)")
-    print("==> Checking Node TypeScript reference (reference/blincs.ts) against all 9 vectors + 51 negatives + RNG mix")
+    print("==> Checking Node TypeScript reference (reference/blincs.ts) against all 9 vectors + 69 negatives + RNG mix")
     ts_path = os.path.join(ROOT, "reference", "blincs.ts")
     ts_check_script = f"""
 import {{ readFileSync }} from "node:fs";
@@ -230,7 +230,7 @@ for (const [kname, kv] of Object.entries(specKat.end_to_end)) {{
     try {{ verifyCtx32(katVk, badC, kMsg, kSig); }} catch {{ threw = true; }}
     if (!threw) throw new Error("accepted wrong-len ctx32 " + kname);
   }}
-  for (const off of [0, 32, 272, 2848, 5920, 6256, 6479]) {{
+  for (const off of [0, 32, 272, 288, 2832, 2848, 3616, 4384, 5152, 5920, 6032, 6144, 6479]) {{
     const kBad = Uint8Array.from(kSig); kBad[off] ^= 1;
     if (verifyCtx32(katVk, kCtx, kMsg, kBad)) throw new Error(`accepted tampered byte ${{off}} on ${{kname}}`);
   }}

@@ -487,7 +487,7 @@ class Signet:
 
 
 def check_spec_kat_vectors():
-    """Verify all 15 Section 6.1 domain KATs, CtxHash, 5 multi-chunk KATs, HC8 Row-47 SHA-256, 3 Winternitz vectors, and KeyGen leaves 0/1."""
+    """Verify all 16 Section 6.1 domain KATs, CtxHash, 5 multi-chunk KATs, HC8 Row-47 SHA-256, 3 Winternitz vectors, Rank-2^128 witness, and KeyGen leaves 0/1."""
     A = bytes(range(0x00, 0x10))
     B = bytes(range(0x10, 0x20))
     C16 = bytes(range(0x20, 0x30))
@@ -512,12 +512,13 @@ def check_spec_kat_vectors():
         ("7", blake3.keyed_hash(KV0, h_subset_input(O)).hex(), "7a63ed45c5e562157ff79dee2d5b17f8a9a66b4a59286a5293f2000e135f9a6f"),
         ("8", blake3.keyed_hash(C, M0).hex(), "73708d0000fb767589c4a9b8ee87576548a709def43fd16bd4934ade90d7c268"),
         ("9", blake3.keyed_hash(P0, fors_leaf_input(J, g, A))[:N].hex(), "b48c931434374e6767bf5343b07df2b4"),
-        ("10", blake3.keyed_hash(P0, chain_step_input(1, 5, i, 5, A))[:N].hex(), "674a6375cb7694dd8c780244d6c4c596"),
-        ("11", blake3.keyed_hash(P0, wots_otk_triple_input(1, 0, i, 0, A, B, C16))[:N].hex(), "49a22187c325528b90592a9a60adbd6b"),
-        ("11b", blake3.keyed_hash(P0, wots_otk_node_input(1, 3, i, 0, A, B))[:N].hex(), "5f9c46b2ebcde3a070490e1517d0a569"),
-        ("12", blake3.keyed_hash(P0, node_input(0xFF, 2, J, g >> 3, A, B))[:N].hex(), "ad9cff5ef381ee9dfcb9a996a35ca4a7"),
-        ("13", blake3.keyed_hash(P0, h_commit_triple_input(0, J, 0, A, B, C16))[:N].hex(), "9ec6252de87107aed0c9fd7f9d2a3df3"),
-        ("13b", blake3.keyed_hash(P0, h_commit_node_input(2, J, 0, A, B))[:N].hex(), "9d37f573c494efa92de820ddea5b8266"),
+        ("10", blake3.keyed_hash(P0, chain_step_input(1, 5, i, 4, A))[:N].hex(), "10e104ae5185819b5a12618f0a6d9769"),
+        ("11", blake3.keyed_hash(P0, wots_otk_triple_input(1, 0, i, 2, A, B, C16))[:N].hex(), "29ab4cf57870b32405c83856ab806842"),
+        ("12", blake3.keyed_hash(P0, wots_otk_node_input(1, 3, i, 0, A, B))[:N].hex(), "5f9c46b2ebcde3a070490e1517d0a569"),
+        ("13", blake3.keyed_hash(P0, node_input(0xFF, 2, J, g >> 3, A, B))[:N].hex(), "ad9cff5ef381ee9dfcb9a996a35ca4a7"),
+        ("14", blake3.keyed_hash(P0, node_input(1, 2, 4, 8, A, B))[:N].hex(), "48e2604f8c43300c583d2496ae347dce"),
+        ("15", blake3.keyed_hash(P0, h_commit_triple_input(0, J, 1, A, B, C16))[:N].hex(), "d067a081677543d1b5d2412c337cd6b7"),
+        ("16", blake3.keyed_hash(P0, h_commit_node_input(2, J, 0, A, B))[:N].hex(), "9d37f573c494efa92de820ddea5b8266"),
     ]
     for num, got, want in cases:
         if got != want:
@@ -555,6 +556,18 @@ def check_spec_kat_vectors():
     d_a = encode_wots(A)
     if d_a != [0, 0, 4, 7, 3, 4, 0, 0, 6, 2, 4, 5, 0, 0, 0, 5, 6, 4, 1, 5, 1, 1, 1, 2, 3, 0, 1, 0, 0, 1, 4, 0, 0, 0, 2, 1, 0, 2, 1, 1, 6, 4, 0, 6, 5, 3, 5, 2]:
         raise RuntimeError(f"Winternitz endianness mismatch: {d_a}")
+    d_bound = [5, 3, 6, 0, 2, 1, 3, 1, 2, 5, 1, 1, 5, 7, 2, 1, 1, 7, 1, 2, 0, 0, 5, 2, 5, 4, 2, 2, 2, 2, 5, 1, 7, 0, 1, 0, 4, 1, 1, 2, 1, 2, 1, 0, 1, 1, 0, 0]
+    if sum(d_bound) != WOTS_SIGMA:
+        raise RuntimeError("Rank-2^128 witness sum mismatch")
+    rank_bound, s_rem = 0, WOTS_SIGMA
+    for c, dc in enumerate(d_bound):
+        m = WOTS_LEN - 1 - c
+        for v in range(dc):
+            if s_rem - v >= 0:
+                rank_bound += HC8_T[m][s_rem - v]
+        s_rem -= dc
+    if rank_bound != (1 << 128):
+        raise RuntimeError(f"Rank-2^128 witness rank mismatch: {rank_bound}")
 
     s_kat = bytes(range(0x00, 0x20))
     pk_kat = bytes(range(0x20, 0x30))

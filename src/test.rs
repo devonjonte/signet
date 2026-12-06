@@ -187,8 +187,8 @@ fn reference_vector_roundtrip_and_determinism() {
     let raw_sk = Signet::from_raw_keys_for_test(s_kat, pk_kat);
     assert_eq!(to_hex(raw_sk.id().as_bytes()), "202122232425262728292a2b2c2d2e2f45b8358ad884584a03529eff427ab9c3");
     let kat_json = include_str!("../test_vectors/blincs_0x5f_kat.json");
-    let opt_a: [u8; 32] = core::array::from_fn(|i| u8::try_from(0x3c + i).unwrap());
-    let ctx32_a: [u8; 32] = core::array::from_fn(|i| u8::try_from(0x5c + i).unwrap());
+    let opt_a: [u8; 32] = core::array::from_fn(|i| u8::try_from(0x48 + i).unwrap());
+    let ctx32_a: [u8; 32] = core::array::from_fn(|i| u8::try_from(0x68 + i).unwrap());
     let sig_a = raw_sk.imprint_with_draw(&opt_a, Context::from_ctx32(&ctx32_a), b"BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14 test vector");
     let sig_b = raw_sk.imprint_with_draw(&[0u8; 32], Context::from_ctx32(&[0u8; 32]), b"");
     let msg_c: Vec<u8> = (0..1025usize).map(|i| u8::try_from(i % 251).unwrap()).collect();

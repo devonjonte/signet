@@ -138,11 +138,31 @@ fn reference_edge_and_kat_vectors_verify_oneshot_and_streamed() {
         }
         assert_eq!(v.finalize(), Ok(()), "{vec_name} streaming rejected");
         let mut flipped_ctx = ctx32;
-        flipped_ctx[31] ^= 1;
+        flipped_ctx[0] ^= 1;
         assert_eq!(kat_id.verify(Context::from_ctx32(&flipped_ctx), &msg, sig), Err(InvalidImprint));
-        let mut flipped_sig = *sig.as_bytes();
-        flipped_sig[272] ^= 1;
-        assert_eq!(kat_id.verify(ctx, &msg, ImprintRef::from_bytes(&flipped_sig)), Err(InvalidImprint));
+        for off in [0usize, 32, 272, 288, 2832, 2848, 3616, 4384, 5152, 5920, 6032, 6144, 6479] {
+            let mut flipped_sig = *sig.as_bytes();
+            flipped_sig[off] ^= 1;
+            assert_eq!(kat_id.verify(ctx, &msg, ImprintRef::from_bytes(&flipped_sig)), Err(InvalidImprint), "{vec_name} accepted tampered byte {off}");
+        }
+        for v_off in [0usize, 31] {
+            let mut flipped_v = *kat_id.as_bytes();
+            flipped_v[v_off] ^= 1;
+            assert_eq!(SignetId::from_bytes(&flipped_v).verify(ctx, &msg, sig), Err(InvalidImprint));
+        }
+        let mut flipped_msg = if msg.is_empty() { vec![0u8] } else { msg.clone() };
+        if !msg.is_empty() {
+            flipped_msg[0] ^= 1;
+        }
+        assert_eq!(kat_id.verify(ctx, &flipped_msg, sig), Err(InvalidImprint));
+        assert!(ImprintRef::try_from(&sig_raw[..sig_raw.len() - 1]).is_err());
+        let mut ext_sig = sig_raw.clone();
+        ext_sig.push(0);
+        assert!(ImprintRef::try_from(ext_sig.as_slice()).is_err());
+        assert!(SignetId::try_from(&kat_v_bytes[..kat_v_bytes.len() - 1]).is_err());
+        let mut ext_v = kat_v_bytes.clone();
+        ext_v.push(0);
+        assert!(SignetId::try_from(ext_v.as_slice()).is_err());
     }
 }
 
