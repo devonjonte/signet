@@ -1,6 +1,6 @@
-# How Signet BLINCS-144-0x5C (`BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14`, `PID = 0x5C`) protects your results
+# How Signet BLINCS-144-0x5C (`BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14`, `PID = 0x5C`) protects your results
 
-Signet implements the normative **`BLINCS-144-0x5C`** (`BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14`, `PID = 0x5C`) specification ([`SPEC.md`](SPEC.md) / [`BLINCS144_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/download/v2026.12/BLINCS144_SPEC.pdf)) with zero `unsafe` Rust and minimal runtime dependencies (`blake3-servil-core`, `constant_time_eq = "=0.4.2"`, and `getrandom = "=0.4.3"`, strictly single-threaded with zero background worker threads), paired with standalone `#![no_std]` zero-alloc, zero-ROM-table verifier crate `crates/signet-verify` (running `blake3-servil-core` exclusively across `x86_64`, `aarch64`, `riscv64`, and Arm Cortex-M33/M55 `thumbv8m.main-none-eabi{,hf}`; unsupported targets fail at compile time).
+Signet implements the normative **`BLINCS-144-0x5C`** (`BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14`, `PID = 0x5C`) specification ([`SPEC.md`](SPEC.md) / [`BLINCS144_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/download/v2026.12/BLINCS144_SPEC.pdf)) with zero `unsafe` Rust and minimal runtime dependencies (`blake3-servil-core`, `constant_time_eq = "=0.4.2"`, and `getrandom = "=0.4.3"`, strictly single-threaded with zero background worker threads), paired with standalone `#![no_std]` zero-alloc, zero-ROM-table verifier crate `crates/signet-verify` (running `blake3-servil-core` exclusively across `x86_64`, `aarch64`, `riscv64`, and Arm Cortex-M33/M55 `thumbv8m.main-none-eabi{,hf}`; unsupported targets fail at compile time).
 
 ## What we check
 

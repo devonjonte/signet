@@ -266,7 +266,7 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u
     cache
 }
 
-/// Produce a complete 8,912-byte `BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14` (`PID = 0x5C`)
+/// Produce a complete 8,912-byte `BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14` (`PID = 0x5C`)
 /// signature using a single thread-local L2-resident scratch workspace (zero per-call heap allocations
 /// on warm signing).
 pub(crate) fn sign_superwave(secret: &SecretKey, public: &PublicKey, j: BottomAddr, x: &[u8; 32], top_cache: &[[u8; N]], sig: &mut [u8; IMPRINT_LEN]) {

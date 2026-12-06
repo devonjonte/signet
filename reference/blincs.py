@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BLINCS-144 (BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14, PID = 0x5C) — pure-Python specification reference.
+"""BLINCS-144 (BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14, PID = 0x5C) — pure-Python specification reference.
 
 NOT FOR PRODUCTION USE: pure Python, reads whole messages into RAM, and the CLI accepts test seeds
 on argv (never pass real signing seeds on command lines). Self-contained except reference/blake3.py
@@ -12,7 +12,7 @@ import sys
 
 import blake3
 
-SUITE_NAME = "BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14"
+SUITE_NAME = "BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14"
 PID = 0x5C
 MAX_CONTEXT_LEN = 255
 
@@ -54,9 +54,9 @@ IMPRINT_LEN = SALT_LEN + FORS_SECTION_LEN + HT_LOW_LAYERS * HT_LOW_LAYER_LEN + H
 
 # Key-derivation contexts (`SPEC.md`, "Key-derivation contexts").
 CTX_CTX32 = "BLINCS-ctx32-v1"
-CTX_SECRET_SEED = "Signet BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14 2026-12-05 secret seed"
-CTX_PUBLIC_SEED = "Signet BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14 2026-12-05 public seed"
-CTX_GENERATE_SIGNET = "Signet BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14 2026-12-05 generate signet"
+CTX_SECRET_SEED = "Signet BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14 2026-12-05 secret seed"
+CTX_PUBLIC_SEED = "Signet BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14 2026-12-05 public seed"
+CTX_GENERATE_SIGNET = "Signet BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14 2026-12-05 generate signet"
 CTX_MIX = "Signet 2026-11-28 randomness: mix"
 CTX_NEXT_SEED = "Signet 2026-11-28 randomness: next seed"
 CTX_RUN_KEY = "Signet 2026-11-28 randomness: key of this run"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exact-commit landing gate for Signet BLINCS-144 (BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14, PID = 0x5C).
+"""Exact-commit landing gate for Signet BLINCS-144 (BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14, PID = 0x5C).
 
 Runs every check required before pushing a commit:
   - clean working tree (unless --skip-clean-check)
@@ -34,16 +34,16 @@ import blake3  # noqa: E402
 import blincs  # noqa: E402
 
 REF_IMP = os.path.join(ROOT, "test_vectors", "reference-imprint-1.bin")
-REF_CTX = b"BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14 reference vector v1"
-REF_SHA256 = "b9eca9f184cecf3237a30ecae2da8eccd7546e9fcb0d49d497c222c379608ce4"
-REF_BLAKE3 = "89df6d871c4f6091f909f0558c73e71e11871dc814abebba9cd9b4c78f4805ff"
+REF_CTX = b"BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14 reference vector v1"
+REF_SHA256 = "f690cb891250242d4250733f81b718b50fb08a78dfe756da6e10b01995a52a68"
+REF_BLAKE3 = "8ede80058050524ce971769d2a09379f1c1e296c74e7abf12d99bf23c7e20152"
 EDGE_VEC = os.path.join(ROOT, "test_vectors", "edge-vectors.json")
-EDGE_SHA256 = "82bafad06fbc73b508cc9051d9e68e810b0dec7a0b38a38c0009473642f3f853"
-EDGE_BLAKE3 = "6cf4f9d5498654607ae6f3a6f6f1cf3f540c1326f82b7e580d2911a7ecb749a5"
+EDGE_SHA256 = "8eae03628ee10c071262b59a014129730c665faea4bfd066633bfe916dec2345"
+EDGE_BLAKE3 = "d46126237615092a00da46bd2d5bf7f97c289dab368b3a372eb8dd5761a2fbed"
 SPEC_KAT = os.path.join(ROOT, "test_vectors", "blincs144_0x5c_kat.json")
-SPEC_KAT_SHA256 = "b0664a725bc6ed15f442066b09a1fae283b9c61be350b47f6c6c17f0a76e81ba"
-SPEC_KAT_BLAKE3 = "2709a83c2af9a1b91e558d742144c7f37f3a409a47c87f4c9e3a2e39da6194aa"
-REF_SIGNET_ID = "4a536f18e49f28d4f342d05d49e13bb498e5ed5e9fbfa8e28e23dff22b53a7f82fc6e734d42c545f"
+SPEC_KAT_SHA256 = "d64968d572c57c68654afde4a83b65e736033c6b8a4ef37584d34bfe2b6a39fb"
+SPEC_KAT_BLAKE3 = "a248069a51383033feae26817892c71791e9f83ec638a9477318e1fcf6ec2116"
+REF_SIGNET_ID = "8c678e5b5dc2347854dad67ecdade301caa48e8ba4ea3ecc2779cec3f792b304f711b3ec04b986c8"
 
 EDGE_MSGS = {
     "empty": b"",
@@ -94,7 +94,7 @@ def check_vectors_and_references():
     if blake3.hash(edge_raw).hex() != EDGE_BLAKE3:
         fail("edge-vectors.json BLAKE3 mismatch")
     edge_doc = json.loads(edge_raw.decode("utf-8"))
-    if edge_doc["suite"] != "BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14" or edge_doc["pid"] != 0x5C or edge_doc["signet_id_hex"] != REF_SIGNET_ID:
+    if edge_doc["suite"] != "BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14" or edge_doc["pid"] != 0x5C or edge_doc["signet_id_hex"] != REF_SIGNET_ID:
         fail("edge-vectors.json header mismatch")
     for entry in edge_doc["vectors"]:
         imp = bytes.fromhex(entry["imprint_hex"])
@@ -144,7 +144,7 @@ def check_vectors_and_references():
                 f"ba = bytearray(bytes.fromhex('{REF_SIGNET_ID}'))\n"
                 "sid = blincs.SignetId(ba)\n"
                 "ba[0] ^= 0xff\n"
-                "if sid.bytes[0] != 0x4A: raise SystemExit(1)\n"
+                "if sid.bytes[0] != 0x8c: raise SystemExit(1)\n"
             ),
         ],
     )

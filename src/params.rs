@@ -1,8 +1,8 @@
 use crate::engine::{Dispatch, HashEngine, tree_hasher};
 use blake3_servil_core::{Mode, convenience, initialize};
 
-/// Permanent suite identifier for this BLINCS-144 parameter set (`BLINCS144_SPEC.pdf`, `PID = 0x5C`, `2^40` budget).
-pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14";
+/// Permanent suite identifier for this BLINCS-144 parameter set (`BLINCS144_SPEC.pdf`, `PID = 0x5C`, `10^12` budget).
+pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14";
 /// Single-byte protocol identifier (`PID = 0x5C`) prefixed to every structured BLINCS-144 domain.
 pub const PID: u8 = 0x5C;
 /// Byte length of a [`crate::Signet`] persisted master seed (`32` bytes).
@@ -54,7 +54,7 @@ pub(crate) const HT_TOP_LAYER_LEN: usize = (WOTS_LEN + HT_TOP_HEIGHT) * N;
 pub(crate) const WIRE_FORS_OFF: usize = SALT_LEN;
 pub(crate) const WIRE_HT_OFF: usize = WIRE_FORS_OFF + FORS_SECTION_LEN;
 pub(crate) const WIRE_HT_TOP_OFF: usize = WIRE_HT_OFF + HT_LOW_LAYERS * HT_LOW_LAYER_LEN;
-/// Byte length of a `BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14` (`PID = 0x5C`) [`crate::Imprint`] (`8,912` bytes).
+/// Byte length of a `BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14` (`PID = 0x5C`) [`crate::Imprint`] (`8,912` bytes).
 pub const IMPRINT_LEN: usize = WIRE_HT_TOP_OFF + HT_TOP_LAYER_LEN;
 
 const _: () = {
@@ -72,9 +72,9 @@ const _: () = {
 // Key-derivation contexts (`SPEC.md`, "Key-derivation contexts").
 // `CTX_CTX32` is shared across BLINCS suites per `BLINCS144_SPEC.pdf` §1; PID = 0x5C enforces cross-suite separation.
 pub(crate) const CTX_CTX32: &str = "BLINCS-ctx32-v1";
-pub(crate) const CTX_SECRET_SEED: &str = "Signet BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14 2026-12-05 secret seed";
-pub(crate) const CTX_PUBLIC_SEED: &str = "Signet BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14 2026-12-05 public seed";
-pub(crate) const CTX_GENERATE_SIGNET: &str = "Signet BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14 2026-12-05 generate signet";
+pub(crate) const CTX_SECRET_SEED: &str = "Signet BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14 2026-12-05 secret seed";
+pub(crate) const CTX_PUBLIC_SEED: &str = "Signet BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14 2026-12-05 public seed";
+pub(crate) const CTX_GENERATE_SIGNET: &str = "Signet BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14 2026-12-05 generate signet";
 pub(crate) const CTX_MIX: &str = "Signet 2026-11-28 randomness: mix";
 pub(crate) const CTX_NEXT_SEED: &str = "Signet 2026-11-28 randomness: next seed";
 pub(crate) const CTX_RUN_KEY: &str = "Signet 2026-11-28 randomness: key of this run";

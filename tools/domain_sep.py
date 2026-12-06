@@ -227,10 +227,10 @@ def check_dynamic_reference():
     s_key = orig_derive(blincs.CTX_SECRET_SEED, seed)
     pk_seed = orig_derive(blincs.CTX_PUBLIC_SEED, seed)[: blincs.N]
     p_key = pk_seed + (b"\x00" * (32 - blincs.N))
-    id_bytes = bytes.fromhex("4a536f18e49f28d4f342d05d49e13bb498e5ed5e9fbfa8e28e23dff22b53a7f82fc6e734d42c545f")
+    id_bytes = bytes.fromhex("8c678e5b5dc2347854dad67ecdade301caa48e8ba4ea3ecc2779cec3f792b304f711b3ec04b986c8")
     kv_key = orig_keyed(p_key, blincs.kdf_vk_input(id_bytes[blincs.N :]))
     imp_bytes = open(os.path.join(ROOT, "test_vectors", "reference-imprint-1.bin"), "rb").read()
-    ref_ctx = b"BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14 reference vector v1"
+    ref_ctx = b"BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14 reference vector v1"
 
     bucket = [ver_s_inputs, ver_kv_inputs, ver_p_inputs]
 

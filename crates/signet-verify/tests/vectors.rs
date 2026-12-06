@@ -26,7 +26,7 @@ fn json_u64_field(block: &str, key: &str) -> u64 {
 
 #[test]
 fn reference_and_edge_vectors_verify_oneshot_and_streamed() {
-    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14");
+    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14");
     assert_eq!(PID, 0x5C);
     assert_eq!(SIGNET_ID_LEN, 40);
     assert_eq!(CTX32_LEN, 32);
@@ -36,13 +36,13 @@ fn reference_and_edge_vectors_verify_oneshot_and_streamed() {
     assert_eq!(Context::EMPTY.to_ctx32(), [0u8; 32]);
 
     // 1. Primary reference vector (`test_vectors/reference-imprint-1.bin`).
-    let id_bytes = hex_decode("4a536f18e49f28d4f342d05d49e13bb498e5ed5e9fbfa8e28e23dff22b53a7f82fc6e734d42c545f");
+    let id_bytes = hex_decode("8c678e5b5dc2347854dad67ecdade301caa48e8ba4ea3ecc2779cec3f792b304f711b3ec04b986c8");
     let id = SignetId::try_from(id_bytes.as_slice()).unwrap();
     let imp_bytes = include_bytes!("../../../test_vectors/reference-imprint-1.bin");
     let sig = ImprintRef::try_from(imp_bytes.as_slice()).unwrap();
     assert!(ImprintRef::try_from(&imp_bytes[..IMPRINT_LEN - 1]).is_err());
 
-    let ctx = Context::new(b"BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14 reference vector v1");
+    let ctx = Context::new(b"BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14 reference vector v1");
     let msg = b"hello, BLINCS-144";
     assert_eq!(id.verify(ctx, msg, sig), Ok(()));
 

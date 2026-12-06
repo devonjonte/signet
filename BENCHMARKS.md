@@ -1,6 +1,6 @@
 # Benchmarks — Signet BLINCS-144-0x5C
 
-Single-core performance specification and measurement record for **`BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14`** (`BLINCS-144-0x5C`, `PID = 0x5C`, `8,912`-byte imprints, `40`-byte `SignetId`, exact zero-variance `1,552` Verify compressions on 0–64 B messages), linked against `blake3-servil-core` (including `hash_merkle_path_20` and native `N = 20` SIMD kernels).
+Single-core performance specification and measurement record for **`BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14`** (`BLINCS-144-0x5C`, `PID = 0x5C`, `8,912`-byte imprints, `40`-byte `SignetId`, exact zero-variance `1,552` Verify compressions on 0–64 B messages), linked against `blake3-servil-core` (including `hash_merkle_path_20` and native `N = 20` SIMD kernels).
 
 - **Interactive 7-host comparison map:** **[https://devonjonte.github.io/bench-sigs/](https://devonjonte.github.io/bench-sigs/)**
 - **Printable PDF benchmark report (with full provenance appendix):** **[https://devonjonte.github.io/bench-sigs/bench-sigs-report.pdf](https://devonjonte.github.io/bench-sigs/bench-sigs-report.pdf)**

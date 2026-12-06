@@ -1,11 +1,11 @@
-# Contributing to Signet (`BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14`, `PID = 0x5C`)
+# Contributing to Signet (`BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14`, `PID = 0x5C`)
 
-**Signet** (`signet` crate) is a Rust implementation of **BLINCS-144-0x5C** (`BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14`, `PID = 0x5C`), a stateless hash-based signature algorithm on BLAKE3, accompanied by standalone `#![no_std]` verifier crate `crates/signet-verify` and independent Python and TypeScript references, following the Servil Software Factory Manual ([Chapter 1: Philosophy, Strategy, Style](https://github.com/servil-software-factory/.github/blob/main/manual/01-philosophy.md) and [Chapter 2: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md)).
+**Signet** (`signet` crate) is a Rust implementation of **BLINCS-144-0x5C** (`BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14`, `PID = 0x5C`), a stateless hash-based signature algorithm on BLAKE3, accompanied by standalone `#![no_std]` verifier crate `crates/signet-verify` and independent Python and TypeScript references, following the Servil Software Factory Manual ([Chapter 1: Philosophy, Strategy, Style](https://github.com/servil-software-factory/.github/blob/main/manual/01-philosophy.md) and [Chapter 2: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md)).
 
 ## Repository layout
 
 ```text
-SPEC.md                 Normative byte-level specification for BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14 (PID = 0x5C)
+SPEC.md                 Normative byte-level specification for BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14 (PID = 0x5C)
 DESIGN.md               Rationale for every design decision (`14×2^12` FORS + `(7,7,7,7,14)` Hypercube `HC16` Winternitz)
 BENCHMARKS.md           Multi-host single-core bare-metal measurements (bench-sigs / clocks)
 QUALITY.md              Verification layers, Causal Testing, reproduction commands, and known gaps
@@ -50,7 +50,7 @@ audits/                 Unedited cross-family review reports
 - **Crash-only:** zero explicit `Drop` implementations and no shutdown hooks; verification uses only stack buffers (zero heap allocation).
 - **Zero `unsafe`:** both `signet` and `signet-verify` enforce `#![forbid(unsafe_code)]`.
 - **Causal Testing (SSF Manual Ch. 2):** deterministic `RED -> GREEN` split checks (`tools/causal_check.py`) plus single-round cross-family AI semantic fault planting (Rule 2) and handcrafted planted-fault controls (`tools/controls.py`). Declare a `Causal-Mode:` commit trailer when a commit is not a standard bug fix (`fix`, `api`, `perf`, `refactor`).
-- **Terminology:** the algorithm is **BLINCS-144-0x5C (`BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14`, `PID = 0x5C`)**; this codebase/crate is **Signet (`signet`)**; call the 32-byte secret bearer object a **signet** (`Signet`), its 40-byte self-certifying identifier a **signet ID** (`SignetId`), and the 8,912-byte proof an **imprint** (`Imprint`).
+- **Terminology:** the algorithm is **BLINCS-144-0x5C (`BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14`, `PID = 0x5C`)**; this codebase/crate is **Signet (`signet`)**; call the 32-byte secret bearer object a **signet** (`Signet`), its 40-byte self-certifying identifier a **signet ID** (`SignetId`), and the 8,912-byte proof an **imprint** (`Imprint`).
 - **Two hashes:** whenever recording or checking a file digest, record both SHA-256 and BLAKE3.
 - **Measurement:** time changes with `bench/` or `bench-sigs` (`clocks`: wall time, core cycles, clock speed, and background load together) on quiet dedicated hardware.
 

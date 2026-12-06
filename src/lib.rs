@@ -1,5 +1,5 @@
 //! Signet (BLINCS-144) — a Rust implementation of **BLINCS-144**
-//! (`BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14`, `PID = 0x5C`), a >= 144-bit stateless
+//! (`BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14`, `PID = 0x5C`), a >= 144-bit stateless
 //! hash-based post-quantum signature algorithm on BLAKE3 with deterministic Hypercube (`HC16`) WOTS.
 //!
 //! **Pre-1.0 experimental software (unsupported):** formats, context strings, and APIs may change
@@ -301,7 +301,7 @@ pub(crate) fn compute_subset_digest(kv: &[u8; 32], mu: &[u8; 32]) -> [u8; 32] {
     keyed(kv, &input)
 }
 
-/// An 8,912-byte `BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14` (`PID = 0x5C`) imprint (proof produced by pressing a [`Signet`] onto a context and message).
+/// An 8,912-byte `BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14` (`PID = 0x5C`) imprint (proof produced by pressing a [`Signet`] onto a context and message).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Imprint([u8; IMPRINT_LEN]);
 
@@ -347,7 +347,7 @@ impl fmt::Debug for Imprint {
     }
 }
 
-/// A publisher's self-certifying 40-byte identifier and its complete `BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14`
+/// A publisher's self-certifying 40-byte identifier and its complete `BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14`
 /// verifying key (`pk_seed || root`), caching `K_v = KDF_VK(P; root)` once per handle.
 ///
 /// Receiving a `SignetId` does not authenticate the sender: obtain the expected `SignetId` from a
@@ -455,7 +455,7 @@ impl SignetId {
     }
 }
 
-/// A `BLINCS-BLAKE3-q40-160-hc16-f14-7-7-7-7-14` (`PID = 0x5C`) signet (bearer authority derived from a 32-byte master
+/// A `BLINCS-BLAKE3-q1e12-160-hc16-f14-7-7-7-7-14` (`PID = 0x5C`) signet (bearer authority derived from a 32-byte master
 /// seed, retaining the `320 KiB` cached layer-4 internal Merkle nodes in memory).
 pub struct Signet {
     seed: [u8; SEED_LEN],
