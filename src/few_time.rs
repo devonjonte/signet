@@ -186,7 +186,7 @@ pub(crate) fn fors_verify(engine: &HashEngine, j: BottomAddr, x: &[u8; 32], fors
     let indices = extract_fors_indices(x);
     let j_u64 = j.as_u64();
     let leaf_pfx = domain_prefix12(DomainTag::ForsLeaf, 0, 0, j_u64);
-    let mut node_pfx = domain_prefix12(DomainTag::Node, FORS_LAYER_BYTE, 0, j_u64);
+    let node_pfx = domain_prefix12(DomainTag::Node, FORS_LAYER_BYTE, 0, j_u64);
 
     // 1. Sequential read of strip 0 (`[0..256)`): batch all 16 FORS_LEAF hashes via `Packed<32>`.
     let mut b32 = [[0u8; 32]; FORS_K];
@@ -202,23 +202,27 @@ pub(crate) fn fors_verify(engine: &HashEngine, j: BottomAddr, x: &[u8; 32], fors
 
     // 2. Sequential forward scan of strips `1..=10` (`256 B` each): 10 batched `Packed<48>` climbs.
     let mut b48 = [[0u8; 48]; FORS_K];
+    for slot in &mut b48 {
+        slot[..12].copy_from_slice(&node_pfx);
+    }
     for h in 0..FORS_A {
-        node_pfx[3] = u8::try_from(h).unwrap();
+        let h_u8 = u8::try_from(h).unwrap();
         let strip_off = (h + 1) * FORS_STRIP_LEN;
         for (r, &x_r) in indices.iter().enumerate() {
             let x_local = usize::from(x_r);
             let u = u32::try_from(((r << FORS_A) | x_local) >> (h + 1)).unwrap();
-            let sib = &fors_sig[strip_off + r * N..strip_off + (r + 1) * N];
+            let sib: [u8; N] = fors_sig[strip_off + r * N..strip_off + (r + 1) * N].try_into().unwrap();
             let dst = &mut b48[r];
-            dst[..12].copy_from_slice(&node_pfx);
+            dst[3] = h_u8;
             dst[12..16].copy_from_slice(&u.to_le_bytes());
-            if ((x_local >> h) & 1) == 0 {
-                dst[16..32].copy_from_slice(&cur[r]);
-                dst[32..48].copy_from_slice(sib);
-            } else {
-                dst[16..32].copy_from_slice(sib);
-                dst[32..48].copy_from_slice(&cur[r]);
-            }
+            // Branchless, zero-bounds-check left/right child select (`bit == 0` -> `(cur, sib)`, `bit == 1` -> `(sib, cur)`).
+            let swap_mask = 0u128.wrapping_sub(u128::from(u8::try_from((x_local >> h) & 1).unwrap()));
+            let cur_w = u128::from_ne_bytes(cur[r]);
+            let sib_w = u128::from_ne_bytes(sib);
+            let left = (cur_w & !swap_mask) | (sib_w & swap_mask);
+            let right = (sib_w & !swap_mask) | (cur_w & swap_mask);
+            dst[16..32].copy_from_slice(&left.to_ne_bytes());
+            dst[32..48].copy_from_slice(&right.to_ne_bytes());
         }
         engine.hash_many_48(&b48, &mut cur);
     }

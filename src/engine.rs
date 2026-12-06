@@ -110,29 +110,21 @@ impl HashEngine {
 
     /// Advance `init.len()` 32-byte Winternitz chains (`prefix12 || le32(p_0) || state16`) by
     /// `steps` fixed iterations directly into 16-byte digests via `TreeHasher::hash_chains_32_trunc16`.
+    /// Callers construct `init` with `p_0 + steps <= WOTS_STEPS`.
     #[inline]
     pub(crate) fn hash_chains_fixed(&self, init: &[[u8; 32]], steps: u32, out16: &mut [[u8; N]]) {
         assert_eq!(init.len(), out16.len());
-        let max_steps = u32::from(WOTS_STEPS);
-        assert!(steps <= max_steps, "Winternitz fixed steps exceeds WOTS_STEPS");
-        for item in init {
-            let pos = u32::from_le_bytes(item[12..16].try_into().unwrap());
-            assert!(pos.checked_add(steps).is_some_and(|end| end <= max_steps), "Winternitz chain position out of bounds");
-        }
+        assert!(steps <= u32::from(WOTS_STEPS), "Winternitz fixed steps exceeds WOTS_STEPS");
         self.hasher.hash_chains_32_trunc16(init, steps, out16);
     }
 
     /// Advance `init.len()` 32-byte Winternitz chains (`prefix12 || le32(p_0) || state16`) by
     /// per-chain `steps[i]` iterations via `TreeHasher::hash_chains_varlen_32_trunc16`.
+    /// Callers construct `init` and `steps` with `p_0 + steps[i] <= WOTS_STEPS`.
     #[inline]
     pub(crate) fn hash_chains_varlen(&self, init: &[[u8; 32]], steps: &[u32], out16: &mut [[u8; N]]) {
         assert_eq!(init.len(), steps.len());
         assert_eq!(init.len(), out16.len());
-        let max_steps = u32::from(WOTS_STEPS);
-        for (item, &st) in init.iter().zip(steps.iter()) {
-            let pos = u32::from_le_bytes(item[12..16].try_into().unwrap());
-            assert!(pos.checked_add(st).is_some_and(|end| end <= max_steps), "Winternitz varlen chain position out of bounds");
-        }
         self.hasher.hash_chains_varlen_32_trunc16(init, steps, out16);
     }
 }

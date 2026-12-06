@@ -207,8 +207,8 @@ CONTROLS = [
     (
         "signet-verify batched FORS climb checks odd/even child ordering in fors_verify()",
         "crates/signet-verify/src/lib.rs",
-        "            if ((g >> h) & 1) == 0 {\n                dst[16..32].copy_from_slice(&src[r]);\n                dst[32..48].copy_from_slice(sib);\n            } else {\n                dst[16..32].copy_from_slice(sib);\n                dst[32..48].copy_from_slice(&src[r]);\n            }",
-        "            dst[16..32].copy_from_slice(&src[r]);\n            dst[32..48].copy_from_slice(sib);",
+        "            let swap_mask = 0u128.wrapping_sub(u128::from(u8::try_from((g >> h) & 1).unwrap()));\n            let cur_w = u128::from_ne_bytes(src[r]);\n            let sib_w = u128::from_ne_bytes(sib);\n            let left = (cur_w & !swap_mask) | (sib_w & swap_mask);\n            let right = (sib_w & !swap_mask) | (cur_w & swap_mask);\n            dst[16..32].copy_from_slice(&left.to_ne_bytes());\n            dst[32..48].copy_from_slice(&right.to_ne_bytes());",
+        "            dst[16..32].copy_from_slice(&src[r]);\n            dst[32..48].copy_from_slice(&sib);",
         "reference_edge_and_kat_vectors_verify_oneshot_and_streamed",
     ),
     (

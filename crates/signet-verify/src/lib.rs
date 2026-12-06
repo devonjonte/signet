@@ -789,17 +789,17 @@ fn fors_verify(engine: &backend::KeyedEngine, j: u64, x: &[u8; 32], fors_sig: &[
         for (r, &x_r) in indices.iter().enumerate() {
             let g = (r << FORS_A) | usize::from(x_r);
             let u = u32::try_from(g >> (h + 1)).unwrap();
-            let sib = &fors_sig[strip_off + r * N..strip_off + (r + 1) * N];
+            let sib: [u8; N] = fors_sig[strip_off + r * N..strip_off + (r + 1) * N].try_into().unwrap();
             let dst = &mut b48[r];
             dst[3] = h_u8;
             dst[12..16].copy_from_slice(&u.to_le_bytes());
-            if ((g >> h) & 1) == 0 {
-                dst[16..32].copy_from_slice(&src[r]);
-                dst[32..48].copy_from_slice(sib);
-            } else {
-                dst[16..32].copy_from_slice(sib);
-                dst[32..48].copy_from_slice(&src[r]);
-            }
+            let swap_mask = 0u128.wrapping_sub(u128::from(u8::try_from((g >> h) & 1).unwrap()));
+            let cur_w = u128::from_ne_bytes(src[r]);
+            let sib_w = u128::from_ne_bytes(sib);
+            let left = (cur_w & !swap_mask) | (sib_w & swap_mask);
+            let right = (sib_w & !swap_mask) | (cur_w & swap_mask);
+            dst[16..32].copy_from_slice(&left.to_ne_bytes());
+            dst[32..48].copy_from_slice(&right.to_ne_bytes());
         }
         if (h & 1) == 0 {
             engine.hash_many_48(&b48, &mut next);

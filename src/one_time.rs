@@ -1,6 +1,9 @@
 #[cfg(feature = "std")]
 use std::cell::Cell;
 
+#[cfg(feature = "std")]
+use blake3_servil_core::throughput::Block;
+
 use crate::coding::encode_wots;
 use crate::engine::HashEngine;
 #[cfg(feature = "std")]
@@ -30,11 +33,14 @@ const SIGN_BULK_LEAVES: usize = HT_LOW_LAYERS * HT_LOW_LEAVES + 1;
 #[cfg(feature = "std")]
 const SIGN_ACTIVE_CHAINS: usize = HT_LAYERS * WOTS_LEN;
 
-// Single contiguous arena layout in 16-byte blocks (`476.75 KiB`, 0 B stack):
-//   [leaf_pks: 385 | pairs: 6192 | states: 6192 | work32_48: 12384 | hdr_or_a: 3096 | buf_b: 1548]
-// FORS 4-tree batched signing reuses the same arena (`304 KiB <= 476.75 KiB`) with zero extra allocations.
+// Single contiguous cache-line-aligned arena in 16-byte blocks (`476.94 KiB`, 0 B stack):
+//   [leaf_pks: 392 | pairs: 6192 | states: 6192 | work32_48: 12384 | hdr_or_a: 3096 | buf_b: 1552]
+// Every sub-slice starts on a 128-byte boundary (exact cache-line alignment on both x86-64 64 B and Apple 128 B).
+// FORS 4-tree batched signing reuses the same arena (`304 KiB <= 476.94 KiB`) with zero extra allocations.
 #[cfg(feature = "std")]
-const ARENA_LEAF_PKS: usize = SIGN_BULK_LEAVES;
+const ALIGN_BLOCKS: usize = 8;
+#[cfg(feature = "std")]
+const ARENA_LEAF_PKS: usize = SIGN_BULK_LEAVES.next_multiple_of(ALIGN_BLOCKS);
 #[cfg(feature = "std")]
 const ARENA_PAIRS_BLOCKS: usize = WOTS_SCRATCH_PAIRS * 2;
 #[cfg(feature = "std")]
@@ -44,7 +50,7 @@ const ARENA_WORK32_48_BLOCKS: usize = WOTS_SCRATCH_CHAINS * 2;
 #[cfg(feature = "std")]
 const ARENA_HDR_A_BLOCKS: usize = WOTS_SCRATCH_PAIRS;
 #[cfg(feature = "std")]
-const ARENA_BUF_B_BLOCKS: usize = WOTS_SCRATCH_MAX_LEAVES * (WOTS_PAIRS / 2);
+const ARENA_BUF_B_BLOCKS: usize = (WOTS_SCRATCH_MAX_LEAVES * (WOTS_PAIRS / 2)).next_multiple_of(ALIGN_BLOCKS);
 #[cfg(feature = "std")]
 const ARENA_TOTAL_BLOCKS: usize = ARENA_LEAF_PKS + ARENA_PAIRS_BLOCKS + ARENA_STATES_BLOCKS + ARENA_WORK32_48_BLOCKS + ARENA_HDR_A_BLOCKS + ARENA_BUF_B_BLOCKS;
 
@@ -59,50 +65,72 @@ const _: () = {
     assert!(WOTS_SCRATCH_MAX_LEAVES == 129 && WOTS_SCRATCH_PAIRS == 3_096 && WOTS_SCRATCH_CHAINS == 6_192);
     assert!(ARENA_WORK32_48_BLOCKS >= WOTS_SCRATCH_PAIRS * 3);
     assert!(ARENA_BUF_B_BLOCKS >= HT_LOW_LAYERS * (HT_LOW_LEAVES / 2));
-    assert!(ARENA_TOTAL_BLOCKS == 29_797);
+    assert!(ARENA_TOTAL_BLOCKS == 29_808 && ARENA_TOTAL_BLOCKS.is_multiple_of(ALIGN_BLOCKS));
+    assert!(ARENA_LEAF_PKS.is_multiple_of(ALIGN_BLOCKS) && ARENA_PAIRS_BLOCKS.is_multiple_of(ALIGN_BLOCKS));
+    assert!(ARENA_STATES_BLOCKS.is_multiple_of(ALIGN_BLOCKS) && ARENA_WORK32_48_BLOCKS.is_multiple_of(ALIGN_BLOCKS));
+    assert!(ARENA_HDR_A_BLOCKS.is_multiple_of(ALIGN_BLOCKS) && ARENA_BUF_B_BLOCKS.is_multiple_of(ALIGN_BLOCKS));
     let fors_blocks = FORS_TREE_PAIRS * 2 + FORS_BATCH_LEAVES * 2 + FORS_BATCH_LEAVES + FORS_TREE_PAIRS + FORS_K * FORS_FRONTIER_WIDTH;
     assert!(fors_blocks == 19_456 && fors_blocks <= ARENA_TOTAL_BLOCKS);
     assert!(TOP_CACHE_SUBTREES * TOP_CACHE_SUB_SLOTS == HT_TOP_LEAVES);
-    assert!(TOP_CACHE_TOTAL_SLOTS == 16_512);
+    assert!(TOP_CACHE_TOTAL_SLOTS == 16_512 && TOP_CACHE_TOTAL_SLOTS.is_multiple_of(ALIGN_BLOCKS));
+    assert!(TOP_CACHE_SUB_SLOTS == 2 * WOTS_TILE_LEAVES);
 };
 
-/// 2-level van Emde Boas layer-3 internal Merkle cache (`258 KiB` flat heap slice, `0 B` stack).
+/// 2-level van Emde Boas layer-3 internal Merkle cache (`258 KiB` 64-byte cache-line-aligned heap
+/// slice via `blake3_servil_core::throughput::Block`, `0 B` stack).
 ///
 /// Every signature touches at most `2` Apple `16 KiB` pages (`2` x86 `4 KiB` pages): the
 /// permanently L1-hot `2 KiB` top block (`h = 8..=13`) plus one contiguous `4 KiB` subtree block
 /// (`h = 1..=7`) for `sub = top_local >> 8`.
 #[cfg(feature = "std")]
-pub(crate) struct TopCache(Box<[[u8; N]]>);
+pub(crate) struct TopCache(Box<[Block]>);
+
+#[cfg(feature = "std")]
+#[inline]
+fn blocks_as_16(blocks: &[Block]) -> &[[u8; N]] {
+    let (chunks, rem) = Block::bytes(blocks).as_chunks::<N>();
+    assert!(rem.is_empty());
+    chunks
+}
+
+#[cfg(feature = "std")]
+#[inline]
+fn blocks_as_16_mut(blocks: &mut [Block]) -> &mut [[u8; N]] {
+    let (chunks, rem) = Block::bytes_mut(blocks).as_chunks_mut::<N>();
+    assert!(rem.is_empty());
+    chunks
+}
 
 #[cfg(feature = "std")]
 impl TopCache {
     #[inline]
     pub(crate) fn root(&self) -> &[u8; N] {
-        &self.0[1]
+        &blocks_as_16(&self.0)[1]
     }
 
     fn write_auth_siblings(&self, top_local: usize, dst: &mut [u8]) {
         assert!(top_local < HT_TOP_LEAVES && dst.len() == (HT_TOP_HEIGHT - 1) * N);
+        let slots = blocks_as_16(&self.0);
         let sub = top_local >> 8;
         let sub_base = TOP_CACHE_TOP_SLOTS + sub * TOP_CACHE_SUB_SLOTS;
         let mut idx = (TOP_CACHE_SUB_SLOTS / 2) + ((top_local & 0xFF) >> 1);
         for h in 0..TOP_CACHE_SUB_HEIGHT {
-            dst[h * N..(h + 1) * N].copy_from_slice(&self.0[sub_base + (idx ^ 1)]);
+            dst[h * N..(h + 1) * N].copy_from_slice(&slots[sub_base + (idx ^ 1)]);
             idx >>= 1;
         }
         let mut top_idx = TOP_CACHE_SUBTREES + sub;
         for h in TOP_CACHE_SUB_HEIGHT..(HT_TOP_HEIGHT - 1) {
-            dst[h * N..(h + 1) * N].copy_from_slice(&self.0[top_idx ^ 1]);
+            dst[h * N..(h + 1) * N].copy_from_slice(&slots[top_idx ^ 1]);
             top_idx >>= 1;
         }
     }
 }
 
-/// Single contiguous thread-local signing scratch arena (`0 B` stack) shared across 4-tree
-/// FORS batch signing, 128-leaf WOTS tiling, lower-HT folding, and active chains.
+/// Single contiguous 64-byte cache-line-aligned thread-local signing scratch arena (`0 B` stack)
+/// shared across 4-tree FORS batch signing, 128-leaf WOTS tiling, lower-HT folding, and active chains.
 #[cfg(feature = "std")]
 pub(crate) struct WotsTileScratch {
-    arena: Box<[[u8; N]]>,
+    arena: Box<[Block]>,
 }
 
 #[cfg(feature = "std")]
@@ -164,15 +192,16 @@ struct LowerFoldViews<'a> {
 #[cfg(feature = "std")]
 impl WotsTileScratch {
     fn new() -> Self {
-        Self { arena: vec![[0u8; N]; ARENA_TOTAL_BLOCKS].into_boxed_slice() }
+        Self { arena: vec![Block::ZERO; ARENA_TOTAL_BLOCKS / 4].into_boxed_slice() }
     }
 
     /// Borrow disjoint L2-resident slices `(pairs[2048], b32[4096], cur[4096], next[2048], frontier[1024])`
-    /// (`304 KiB <= 478.8 KiB` arena) for 4-tree batched `fors_sign`.
+    /// (`304 KiB <= 476.94 KiB` arena) for 4-tree batched `fors_sign`.
     pub(crate) fn fors_views(&mut self) -> ForsViews<'_> {
         use crate::few_time::{FORS_BATCH_LEAVES, FORS_FRONTIER_WIDTH, FORS_TREE_PAIRS};
         use crate::params::FORS_K;
-        let (pairs_blk, rest) = self.arena.split_at_mut(FORS_TREE_PAIRS * 2);
+        let arena = blocks_as_16_mut(&mut self.arena);
+        let (pairs_blk, rest) = arena.split_at_mut(FORS_TREE_PAIRS * 2);
         let (b32_blk, rest) = rest.split_at_mut(FORS_BATCH_LEAVES * 2);
         let (cur, rest) = rest.split_at_mut(FORS_BATCH_LEAVES);
         let (next, rest) = rest.split_at_mut(FORS_TREE_PAIRS);
@@ -181,18 +210,18 @@ impl WotsTileScratch {
     }
 
     fn leaf_pks_mut(&mut self) -> &mut [[u8; N]] {
-        &mut self.arena[..ARENA_LEAF_PKS]
+        &mut blocks_as_16_mut(&mut self.arena)[..SIGN_BULK_LEAVES]
     }
 
     fn pairs(&self) -> &[[u8; 32]] {
-        let blk = &self.arena[ARENA_LEAF_PKS..ARENA_LEAF_PKS + ARENA_PAIRS_BLOCKS];
+        let blk = &blocks_as_16(&self.arena)[ARENA_LEAF_PKS..ARENA_LEAF_PKS + ARENA_PAIRS_BLOCKS];
         let (chunks, rem) = blk.as_flattened().as_chunks::<32>();
         assert!(rem.is_empty());
         chunks
     }
 
     fn wots_chain_views(&mut self) -> WotsChainViews<'_> {
-        let rest = &mut self.arena[ARENA_LEAF_PKS..];
+        let rest = &mut blocks_as_16_mut(&mut self.arena)[ARENA_LEAF_PKS..];
         let (pairs_blk, rest) = rest.split_at_mut(ARENA_PAIRS_BLOCKS);
         let (states, rest) = rest.split_at_mut(ARENA_STATES_BLOCKS);
         let (chain_blk, rest) = rest.split_at_mut(ARENA_WORK32_48_BLOCKS);
@@ -201,7 +230,7 @@ impl WotsTileScratch {
     }
 
     fn wots_fold_ternary_views(&mut self) -> WotsTernaryFoldViews<'_> {
-        let rest = &mut self.arena[ARENA_LEAF_PKS + ARENA_PAIRS_BLOCKS..];
+        let rest = &mut blocks_as_16_mut(&mut self.arena)[ARENA_LEAF_PKS + ARENA_PAIRS_BLOCKS..];
         let (states, rest) = rest.split_at_mut(ARENA_STATES_BLOCKS);
         let (work_blk, rest) = rest.split_at_mut(ARENA_WORK32_48_BLOCKS);
         let (buf_a, rest) = rest.split_at_mut(ARENA_HDR_A_BLOCKS);
@@ -210,7 +239,7 @@ impl WotsTileScratch {
     }
 
     fn lower_fold_views(&mut self) -> LowerFoldViews<'_> {
-        let (leaf_pks, rest) = self.arena.split_at_mut(ARENA_LEAF_PKS);
+        let (leaf_pks, rest) = blocks_as_16_mut(&mut self.arena).split_at_mut(ARENA_LEAF_PKS);
         let rest = &mut rest[ARENA_PAIRS_BLOCKS + ARENA_STATES_BLOCKS..];
         let (work_blk, rest) = rest.split_at_mut(ARENA_WORK32_48_BLOCKS);
         let rest = &mut rest[ARENA_HDR_A_BLOCKS..];
@@ -219,7 +248,7 @@ impl WotsTileScratch {
     }
 
     fn active_chain_views(&mut self) -> (&mut [[u8; 32]], &mut [[u8; N]]) {
-        let rest = &mut self.arena[ARENA_LEAF_PKS + ARENA_PAIRS_BLOCKS..];
+        let rest = &mut blocks_as_16_mut(&mut self.arena)[ARENA_LEAF_PKS + ARENA_PAIRS_BLOCKS..];
         let (states, rest) = rest.split_at_mut(ARENA_STATES_BLOCKS);
         let chain_blk = &mut rest[..ARENA_WORK32_48_BLOCKS];
         (as_chunks_32_mut(chain_blk), states)
@@ -394,15 +423,17 @@ pub(crate) fn fold_wots_otk_single(engine: &HashEngine, layer: Layer, global_idx
 }
 
 /// Build the `258 KiB` 2-level van Emde Boas top-layer (`l = 3`, height 14) internal Merkle cache
-/// (`h = 1..=14`) using `128`-leaf SIMD tiling and zero-copy `hash_pairs_16_trunc16` Merkle folding
-/// (`BLINCS_SPEC.pdf` §4.1: `9,732,095` compressions exact, zero `Drop`).
+/// (`h = 1..=14`) using `128`-leaf SIMD tiling and wide cross-tree `hash_pairs_16_trunc16` waves
+/// (minimizing SME2 `smstart`/`smstop` transitions on Apple Silicon; `6,307,839` compressions exact,
+/// 64-byte cache-line-aligned `Block` storage, zero `Drop`).
 #[cfg(feature = "std")]
 pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> TopCache {
     let bulk = public.engine(Dispatch::Bulk);
     let core = public.engine(Dispatch::OnCore);
     let top_u8 = Layer::TOP.as_u8();
 
-    let mut leaves = vec![[0u8; N]; HT_TOP_LEAVES];
+    let mut leaves_box = vec![Block::ZERO; HT_TOP_LEAVES / 4].into_boxed_slice();
+    let leaves = blocks_as_16_mut(&mut leaves_box);
     with_tile_scratch(|sc| {
         let mut tile_ids = [(Layer::TOP, 0u64); WOTS_TILE_LEAVES];
         let mut leaf_base = 0usize;
@@ -416,16 +447,19 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> TopCach
         }
     });
 
-    // Fold height-14 Merkle tree via zero-copy `hash_pairs_16_trunc16`:
+    // Fold height-14 Merkle tree in wide zero-copy `hash_pairs_16_trunc16` waves:
     // heights `1..=7` scatter into the 64 contiguous 4 KiB subtree blocks (`slots[128..]`);
     // heights `8..=14` fold directly in `slots[1..128]` (`slots[1] == root`).
-    let mut slots = vec![[0u8; N]; TOP_CACHE_TOTAL_SLOTS].into_boxed_slice();
+    let mut slots_box = vec![Block::ZERO; TOP_CACHE_TOTAL_SLOTS / 4].into_boxed_slice();
+    let slots = blocks_as_16_mut(&mut slots_box);
     let half = HT_TOP_LEAVES / 2;
-    let mut level_a = vec![[0u8; N]; half];
-    let mut level_b = vec![[0u8; N]; half / 2];
+    let mut level_a_box = vec![Block::ZERO; half / 4].into_boxed_slice();
+    let mut level_b_box = vec![Block::ZERO; (half / 2) / 4].into_boxed_slice();
+    let level_a = blocks_as_16_mut(&mut level_a_box);
+    let level_b = blocks_as_16_mut(&mut level_b_box);
 
     let pfx0 = domain_prefix12(DomainTag::Node, top_u8, 0, 0);
-    bulk.hash_pairs_16(&pfx0, 0, &leaves, &mut level_a);
+    bulk.hash_pairs_16(&pfx0, 0, leaves, level_a);
     let mut width = half;
     let mut in_a = true;
     for h in 1..=TOP_CACHE_SUB_HEIGHT {
@@ -440,7 +474,6 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> TopCach
         let prefix = domain_prefix12(DomainTag::Node, top_u8, h_u8, 0);
         let eng = if parents >= BULK_BATCH_MIN { &bulk } else { &core };
         if h == TOP_CACHE_SUB_HEIGHT {
-            // h = 7 folds the 128 height-7 nodes into the 64 height-8 subtree roots in `top[64..128]`.
             eng.hash_pairs_16(&prefix, 0, src, &mut slots[TOP_CACHE_SUBTREES..TOP_CACHE_TOP_SLOTS]);
         } else if in_a {
             eng.hash_pairs_16(&prefix, 0, &level_a[..width], &mut level_b[..parents]);
@@ -470,7 +503,7 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> TopCach
         child_count = parents;
     }
     assert_eq!(child_start, 1);
-    TopCache(slots)
+    TopCache(slots_box)
 }
 
 /// Produce a complete 6,480-byte `BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14` (`PID = 0x5F`) signature
@@ -539,42 +572,42 @@ pub(crate) fn sign_superwave(
         let top_sib0 = sc.leaf_pks_mut()[SIGN_BULK_LEAVES - 1];
 
         // 4. Fold the 3 lower height-7 subtrees in lockstep (`192 -> 96 -> 48 -> 24 -> 12 -> 6 -> 3`),
-        //    writing their 7 siblings to `HT_SIBS` and collecting `val_1..val_3`.
+        //    ping-ponging `leaf_pks` <-> `buf_b` with zero intermediate copies while keeping each
+        //    height in a single wide wave (minimizing SME2 `smstart`/`smstop` transitions on Apple Silicon).
         let mut width = HT_LOW_LEAVES;
-        {
+        let targets: [[u8; N]; HT_LAYERS] = {
             let LowerFoldViews { leaf_pks, msgs48, buf_b } = sc.lower_fold_views();
+            let mut in_leaf = true;
             for h in 0..HT_LOW_HEIGHT {
                 let h_u8 = u8::try_from(h).unwrap();
                 let parents = width / 2;
+                let (src, dst): (&[[u8; N]], &mut [[u8; N]]) = if in_leaf { (&leaf_pks[..], &mut buf_b[..]) } else { (&buf_b[..], &mut leaf_pks[..]) };
                 let mut out_slot = 0usize;
                 for layer in Layer::LOWER {
                     let li = layer.index();
                     let (_, tree, local) = coords[li];
                     let base = li * width;
-                    let sib = &leaf_pks[base + ((local >> h) ^ 1)];
                     let sib_off = layer.sibs_offset() + h * N;
-                    sig[sib_off..sib_off + N].copy_from_slice(sib);
-
+                    sig[sib_off..sib_off + N].copy_from_slice(&src[base + ((local >> h) ^ 1)]);
                     for u in 0..parents {
                         pack_48(
                             &mut msgs48[out_slot],
                             domain_header(DomainTag::Node, layer.as_u8(), h_u8, tree, u32::try_from(u).unwrap()),
-                            &leaf_pks[base + 2 * u],
-                            &leaf_pks[base + 2 * u + 1],
+                            &src[base + 2 * u],
+                            &src[base + 2 * u + 1],
                         );
                         out_slot += 1;
                     }
                 }
                 let eng = if out_slot >= BULK_BATCH_MIN { &bulk } else { &core };
-                eng.hash_many_48(&msgs48[..out_slot], &mut buf_b[..out_slot]);
-                leaf_pks[..out_slot].copy_from_slice(&buf_b[..out_slot]);
+                eng.hash_many_48(&msgs48[..out_slot], &mut dst[..out_slot]);
+                in_leaf = !in_leaf;
                 width = parents;
             }
             assert_eq!(width, 1);
-        }
-
-        let lp = sc.leaf_pks_mut();
-        let targets: [[u8; N]; HT_LAYERS] = [val0, lp[0], lp[1], lp[2]];
+            let roots = if in_leaf { &leaf_pks[..HT_LOW_LAYERS] } else { &buf_b[..HT_LOW_LAYERS] };
+            [val0, roots[0], roots[1], roots[2]]
+        };
 
         // 5. Derive layer-3 active leaf's secret pairs, then advance ALL 192 active chains in one wave.
         secret.derive_wots_secret_pairs_one(Layer::TOP, coords[Layer::TOP.index()].0, Dispatch::OnCore, &mut active_pairs[Layer::TOP.index()]);
