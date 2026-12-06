@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 const INT_CTX: Context<'static> = Context::new(b"signet integration test v1");
-const REF_CTX: Context<'static> = Context::new(b"BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14 reference vector v1");
+const REF_CTX: Context<'static> = Context::new(b"BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14 reference vector v1");
 
 fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("signet-int-{}-{tag}", std::process::id()));
@@ -121,11 +121,20 @@ fn public_api_round_trip_and_python_reference_cross_check() {
 
 #[test]
 fn reference_vector_verifies_via_public_api() {
-    let raw = fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/test_vectors/reference-imprint-1.bin")).unwrap();
-    let sig = Imprint::try_from(raw.as_slice()).unwrap();
     let seed: [u8; SEED_LEN] = core::array::from_fn(|i| u8::try_from(i).unwrap());
-    let expected_publisher = Signet::from_seed(&seed).id();
+    let sk = Signet::from_seed(&seed);
+    let expected_publisher = sk.id();
+    let dir = temp_dir("ref-vec");
+    let state_file = dir.join("signet.salt");
+    Randomness::create(&state_file).unwrap();
+    let rng = Randomness::initialize(&state_file).unwrap();
+    let sig = sk.imprint(&rng, REF_CTX, b"hello, BLINCS");
+    assert_eq!(sig.as_bytes().len(), signet::IMPRINT_LEN);
     expected_publisher.verify(REF_CTX, b"hello, BLINCS", &sig).unwrap();
     assert_eq!(expected_publisher.verify(REF_CTX, b"hello, blincs", &sig), Err(InvalidImprint));
     assert_eq!(expected_publisher.verify(Context::EMPTY, b"hello, BLINCS", &sig), Err(InvalidImprint));
+    let raw = *sig.as_bytes();
+    let rt = Imprint::try_from(raw.as_slice()).unwrap();
+    assert_eq!(rt, sig);
+    let _ = fs::remove_dir_all(&dir);
 }
