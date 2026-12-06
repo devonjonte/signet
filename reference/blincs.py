@@ -12,22 +12,22 @@ import sys
 
 import blake3
 
-SUITE_NAME = "BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14"
-PID = 0x5E
+SUITE_NAME = "BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14"
+PID = 0x5F
 MAX_CONTEXT_LEN = 255
 
 N = 16
 SALT_LEN = 32
 CTX32_LEN = 32
-HT_LAYERS = 5
-HT_LOW_LAYERS = 4
+HT_LAYERS = 4
+HT_LOW_LAYERS = 3
 HT_LOW_HEIGHT = 7
 HT_LOW_LEAVES = 1 << HT_LOW_HEIGHT
 HT_TOP_HEIGHT = 14
 HT_TOP_LEAVES = 1 << HT_TOP_HEIGHT
-HT_HEIGHTS = (7, 7, 7, 7, 14)
-HT_SHIFTS = (0, 7, 14, 21, 28)
-HYPER_BITS = 42
+HT_HEIGHTS = (7, 7, 7, 14)
+HT_SHIFTS = (0, 7, 14, 21)
+HYPER_BITS = 35
 HYPER_MASK = (1 << HYPER_BITS) - 1
 
 WOTS_W = 8
@@ -46,15 +46,22 @@ PRF_ROLE_WOTS = 0x01
 
 FORS_STRIP_LEN = FORS_K * N  # 256
 FORS_SECTION_LEN = (1 + FORS_A) * FORS_STRIP_LEN  # 2816
-HT_LOW_LAYER_LEN = (WOTS_LEN + HT_LOW_HEIGHT) * N  # 880
-HT_TOP_LAYER_LEN = (WOTS_LEN + HT_TOP_HEIGHT) * N  # 992
-IMPRINT_LEN = SALT_LEN + FORS_SECTION_LEN + HT_LOW_LAYERS * HT_LOW_LAYER_LEN + HT_TOP_LAYER_LEN  # 7360
+WOTS_LAYER_LEN = WOTS_LEN * N  # 768
+WOTS_SECTION_LEN = HT_LAYERS * WOTS_LAYER_LEN  # 3072
+HT_LOW_SIBS_LEN = HT_LOW_HEIGHT * N  # 112
+HT_TOP_SIBS_LEN = HT_TOP_HEIGHT * N  # 224
+HT_SIBS_SECTION_LEN = HT_LOW_LAYERS * HT_LOW_SIBS_LEN + HT_TOP_SIBS_LEN  # 560
+WIRE_SALT_OFF = 0
+WIRE_FORS_OFF = SALT_LEN  # 32
+WIRE_WOTS_OFF = WIRE_FORS_OFF + FORS_SECTION_LEN  # 2848
+WIRE_HT_SIBS_OFF = WIRE_WOTS_OFF + WOTS_SECTION_LEN  # 5920
+IMPRINT_LEN = WIRE_HT_SIBS_OFF + HT_SIBS_SECTION_LEN  # 6480
 
-# Key-derivation contexts (`C->1 + C->2 + C->3` experimental suite).
+# Key-derivation contexts (`BLINCS-128-q10A` experimental suite).
 CTX_CTX32 = "BLINCS-ctx32-v1"
-CTX_SECRET_SEED = "Signet BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14 2026-12-06 secret seed"
-CTX_PUBLIC_SEED = "Signet BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14 2026-12-06 public seed"
-CTX_GENERATE_SIGNET = "Signet BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14 2026-12-06 generate signet"
+CTX_SECRET_SEED = "Signet BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14 2026-12-06 secret seed"
+CTX_PUBLIC_SEED = "Signet BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14 2026-12-06 public seed"
+CTX_GENERATE_SIGNET = "Signet BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14 2026-12-06 generate signet"
 CTX_MIX = "Signet 2026-11-28 randomness: mix"
 CTX_NEXT_SEED = "Signet 2026-11-28 randomness: next seed"
 CTX_RUN_KEY = "Signet 2026-11-28 randomness: key of this run"
@@ -144,6 +151,13 @@ def wots_otk_node_input(layer, height, global_idx, parent, left, right):
     return domain_header(TAG_WOTS_OTK_NODE, layer, height, global_idx, parent) + left + right
 
 
+def wots_otk_triple_input(layer, height, global_idx, parent, c0, c1, c2):
+    c0 = _check_len("c0", c0, N)
+    c1 = _check_len("c1", c1, N)
+    c2 = _check_len("c2", c2, N)
+    return domain_header(TAG_WOTS_OTK_NODE, layer, height, global_idx, parent) + c0 + c1 + c2
+
+
 def node_input(layer_byte, height, tree, parent, left, right):
     left = _check_len("left", left, N)
     right = _check_len("right", right, N)
@@ -154,6 +168,13 @@ def h_commit_node_input(height, j, parent, left, right):
     left = _check_len("left", left, N)
     right = _check_len("right", right, N)
     return domain_header(TAG_H_COMMIT_NODE, 0, height, j, parent) + left + right
+
+
+def h_commit_triple_input(height, j, parent, c0, c1, c2):
+    c0 = _check_len("c0", c0, N)
+    c1 = _check_len("c1", c1, N)
+    c2 = _check_len("c2", c2, N)
+    return domain_header(TAG_H_COMMIT_NODE, 0, height, j, parent) + c0 + c1 + c2
 
 
 def _build_hc8_table():
@@ -216,37 +237,37 @@ def chain(p_key, layer, chain_idx, global_idx, state, start, steps):
 
 
 def fold_wots_otk(p_key, layer, global_idx, endpoints):
-    """Fold 36 endpoints into 16-byte Winternitz public key (`36->18->9->5->3->2->1`, odd promotion at h=2,3,4)."""
+    """Fold 48 endpoints into 16-byte Winternitz public key via 3-ary 64 B (`48->16->6->2->1`, 24 comps)."""
     cur = list(endpoints)
     h = 0
-    while len(cur) > 1:
-        parents = len(cur) // 2
+    while len(cur) > 2:
+        triples = len(cur) // 3
         nxt = [
-            blake3.keyed_hash(p_key, wots_otk_node_input(layer, h, global_idx, u, cur[2 * u], cur[2 * u + 1]))[:N]
-            for u in range(parents)
+            blake3.keyed_hash(p_key, wots_otk_triple_input(layer, h, global_idx, u, cur[3 * u], cur[3 * u + 1], cur[3 * u + 2]))[:N]
+            for u in range(triples)
         ]
-        if len(cur) & 1:
-            nxt.append(cur[-1])
+        nxt.extend(cur[3 * triples :])
         cur = nxt
         h += 1
-    return cur[0]
+    assert len(cur) == 2 and h == 3
+    return blake3.keyed_hash(p_key, wots_otk_node_input(layer, h, global_idx, 0, cur[0], cur[1]))[:N]
 
 
 def fold_h_commit(p_key, j, roots):
-    """Fold (root_0..root_11) via 11 calls to H_COMMIT_NODE (`12->6->3->2->1`, odd promotion at h=2)."""
+    """Fold 16 FORS roots via 3-ary 64 B H_COMMIT_NODE (`16->6->2->1`, 8 comps)."""
     cur = list(roots)
     h = 0
-    while len(cur) > 1:
-        parents = len(cur) // 2
+    while len(cur) > 2:
+        triples = len(cur) // 3
         nxt = [
-            blake3.keyed_hash(p_key, h_commit_node_input(h, j, u, cur[2 * u], cur[2 * u + 1]))[:N]
-            for u in range(parents)
+            blake3.keyed_hash(p_key, h_commit_triple_input(h, j, u, cur[3 * u], cur[3 * u + 1], cur[3 * u + 2]))[:N]
+            for u in range(triples)
         ]
-        if len(cur) & 1:
-            nxt.append(cur[-1])
+        nxt.extend(cur[3 * triples :])
         cur = nxt
         h += 1
-    return cur[0]
+    assert len(cur) == 2 and h == 2
+    return blake3.keyed_hash(p_key, h_commit_node_input(h, j, 0, cur[0], cur[1]))[:N]
 
 
 def wots_leaf_pk(s_key, p_key, layer, global_idx):
@@ -323,15 +344,15 @@ class SignetId:
         if len(imprint) != IMPRINT_LEN:
             return False
 
-        r = imprint[:SALT_LEN]
+        r = imprint[WIRE_SALT_OFF : WIRE_SALT_OFF + SALT_LEN]
         k_1 = blake3.keyed_hash(self.k_v, kdf_msg_input(r, ctx32))
         mu = blake3.keyed_hash(k_1, message)
         x = blake3.keyed_hash(self.k_v, h_subset_input(mu))
         j = int.from_bytes(x[:8], "little") & HYPER_MASK
 
-        # FORS verification (level-major SoA: 11 strips × 256 B)
+        # FORS verification (level-major SoA: [0..2816), 11 strips x 256 B)
         indices = extract_fors_indices(x)
-        fors_base = SALT_LEN
+        fors_base = WIRE_FORS_OFF
         roots = []
         for tree_r, x_r in enumerate(indices):
             g = tree_r * FORS_T + x_r
@@ -344,10 +365,11 @@ class SignetId:
                 cur = blake3.keyed_hash(self.p_key, node_input(FORS_LAYER_BYTE, h, j, g >> (h + 1), left, right))[:N]
             roots.append(cur)
 
-        off = SALT_LEN + FORS_SECTION_LEN
         node = fold_h_commit(self.p_key, j, roots)
 
-        # Hypertree verification (5 layers: 7, 7, 7, 7, 14)
+        # Hypertree verification (4 layers: 7, 7, 7, 14; section-grouped 256 B-aligned WOTS + HT_SIBS)
+        wots_off = WIRE_WOTS_OFF
+        sibs_off = WIRE_HT_SIBS_OFF
         for layer, (h_l, shift) in enumerate(zip(HT_HEIGHTS, HT_SHIFTS)):
             global_idx = j >> shift
             tree = global_idx >> h_l
@@ -355,18 +377,18 @@ class SignetId:
             digits = encode_wots(node)
             ends = []
             for c, v_c in enumerate(digits):
-                st = imprint[off : off + N]
-                off += N
+                st = imprint[wots_off : wots_off + N]
+                wots_off += N
                 ends.append(chain(self.p_key, layer, c, global_idx, st, WOTS_STEPS - v_c, v_c))
             cur = fold_wots_otk(self.p_key, layer, global_idx, ends)
             for h in range(h_l):
-                sib = imprint[off : off + N]
-                off += N
+                sib = imprint[sibs_off : sibs_off + N]
+                sibs_off += N
                 left, right = (cur, sib) if ((local >> h) & 1) == 0 else (sib, cur)
                 cur = blake3.keyed_hash(self.p_key, node_input(layer, h, tree, local >> (h + 1), left, right))[:N]
             node = cur
 
-        return off == IMPRINT_LEN and hmac.compare_digest(node, self.root)
+        return wots_off == WIRE_HT_SIBS_OFF and sibs_off == IMPRINT_LEN and hmac.compare_digest(node, self.root)
 
     def verify(self, ctx, message, imprint):
         return self.verify_ctx32(ctx_to_ctx32(ctx), message, imprint)
@@ -379,8 +401,8 @@ class Signet:
         self.s_key = blake3.derive_key(CTX_SECRET_SEED, seed)
         self.pk_seed = blake3.derive_key(CTX_PUBLIC_SEED, seed)[:N]
         self.p_key = self.pk_seed + (b"\x00" * N)
-        top_leaves = [wots_leaf_pk(self.s_key, self.p_key, 4, l) for l in range(HT_TOP_LEAVES)]
-        self.top_levels = merkle_tree(self.p_key, 4, 0, top_leaves)
+        top_leaves = [wots_leaf_pk(self.s_key, self.p_key, 3, l) for l in range(HT_TOP_LEAVES)]
+        self.top_levels = merkle_tree(self.p_key, 3, 0, top_leaves)
         self.id = SignetId(self.pk_seed + self.top_levels[-1][0])
 
     def imprint_ctx32(self, opt_rand, ctx32, message):
@@ -395,7 +417,7 @@ class Signet:
         x = blake3.keyed_hash(self.id.k_v, h_subset_input(mu))
         j = int.from_bytes(x[:8], "little") & HYPER_MASK
 
-        # FORS signing (level-major SoA: 11 strips × 256 B)
+        # Salt-first section-grouped wire layout: [R 32 | FORS SoA 2816 | WOTS x 4 3072 | HT_SIBS 560]
         indices = extract_fors_indices(x)
         out = bytearray(r)
         strips = [bytearray() for _ in range(1 + FORS_A)]
@@ -430,7 +452,9 @@ class Signet:
 
         node = fold_h_commit(self.p_key, j, roots)
 
-        # Hypertree signing
+        # Hypertree signing (4 layers: 7, 7, 7, 14; section-grouped WOTS + HT_SIBS + tail R)
+        wots_buf = bytearray()
+        sibs_buf = bytearray()
         for layer, (h_l, shift) in enumerate(zip(HT_HEIGHTS, HT_SHIFTS)):
             global_idx = j >> shift
             tree = global_idx >> h_l
@@ -438,18 +462,21 @@ class Signet:
             digits = encode_wots(node)
             for pair in range(WOTS_PAIRS):
                 raw = prf_pair(self.s_key, layer, PRF_ROLE_WOTS, global_idx, pair)
-                out.extend(chain(self.p_key, layer, 2 * pair, global_idx, raw[:N], 0, WOTS_STEPS - digits[2 * pair]))
-                out.extend(chain(self.p_key, layer, 2 * pair + 1, global_idx, raw[N:], 0, WOTS_STEPS - digits[2 * pair + 1]))
-            if layer < 4:
+                wots_buf.extend(chain(self.p_key, layer, 2 * pair, global_idx, raw[:N], 0, WOTS_STEPS - digits[2 * pair]))
+                wots_buf.extend(chain(self.p_key, layer, 2 * pair + 1, global_idx, raw[N:], 0, WOTS_STEPS - digits[2 * pair + 1]))
+            if layer < 3:
                 base_i = tree << h_l
                 leaves = [wots_leaf_pk(self.s_key, self.p_key, layer, base_i + l) for l in range(1 << h_l)]
                 levels = merkle_tree(self.p_key, layer, tree, leaves)
             else:
                 levels = self.top_levels
             for h in range(h_l):
-                out.extend(levels[h][(local >> h) ^ 1])
+                sibs_buf.extend(levels[h][(local >> h) ^ 1])
             node = levels[-1][0]
 
+        out.extend(wots_buf)
+        out.extend(sibs_buf)
+        assert len(out) == IMPRINT_LEN
         sig = bytes(out)
         if not self.id.verify_ctx32(ctx32, message, sig):
             raise RuntimeError("self-verification failed")

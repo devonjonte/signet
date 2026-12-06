@@ -1,9 +1,9 @@
-//! Signet — stateless post-quantum digital signatures in Rust (`BLINCS-128-C123`, `PID = 0x5E`).
+//! Signet — stateless post-quantum digital signatures in Rust (`BLINCS-128-q10A`, `PID = 0x5F`).
 //!
 //! **Pre-1.0 experimental software (unsupported):** wire formats and APIs may change before 1.0,
 //! and no independent human cryptographic audit has been performed. See `SECURITY.md` for details.
 //!
-//! - **Sizes:** 32-byte verifying key ([`SignetId`]), 7,360-byte signature ([`Imprint`]), 32-byte
+//! - **Sizes:** 32-byte verifying key ([`SignetId`]), 6,480-byte signature ([`Imprint`]), 32-byte
 //!   persisted seed (`Signet::seed`).
 //! - **Signing budget:** up to **1 trillion ($10^{12}$)** signatures per key across all copies
 //!   (cap aggregate signing rate × key lifespan; no counters required).
@@ -15,7 +15,7 @@
 //!
 //! Because a cryptographic key is a transferable bearer authority rather than a person's
 //! handwritten signature, this API calls the signing key a `Signet` (or [`CompactSignet`] in
-//! `#![no_std]`), its 32-byte verifying key a [`SignetId`], and each 7,360-byte signature an
+//! `#![no_std]`), its 32-byte verifying key a [`SignetId`], and each 6,480-byte signature an
 //! [`Imprint`]. Pass a protocol-specific [`Context`] label (up to 255 bytes via [`Context::new`],
 //! or a raw 32-byte value via [`Context::from_ctx32`]) and the original message or stream.
 //!
@@ -101,7 +101,8 @@ use one_time::verify_layer;
 #[cfg(feature = "std")]
 use one_time::{TopCache, build_top_cache, sign_superwave};
 use params::{
-    BottomAddr, CTX_CTX32, FORS_SECTION_LEN, Layer, N, PublicKey, SALT_LEN, WIRE_FORS_OFF, derive_key, ensure_init, h_subset_input, kdf_msg_input, keyed,
+    BottomAddr, CTX_CTX32, FORS_SECTION_LEN, Layer, N, PublicKey, SALT_LEN, WIRE_FORS_OFF, WIRE_SALT_OFF, WOTS_LAYER_LEN, derive_key, ensure_init,
+    h_subset_input, kdf_msg_input, keyed,
 };
 #[cfg(feature = "std")]
 use params::{CTX_GENERATE_SIGNET, CTX_PUBLIC_SEED, SecretKey, first_n};
@@ -310,12 +311,13 @@ pub(crate) fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
 fn ct_eq_imprint(a: &[u8; IMPRINT_LEN], b: &[u8; IMPRINT_LEN]) -> bool {
     let (ac, ar) = a.as_chunks::<32>();
     let (bc, br) = b.as_chunks::<32>();
-    assert!(ar.is_empty() && br.is_empty());
+    assert_eq!(ar.len(), N);
+    assert_eq!(br.len(), N);
     let mut eq = true;
     for (ca, cb) in ac.iter().zip(bc.iter()) {
         eq &= ct_eq_32(ca, cb);
     }
-    eq
+    eq & ct_eq_n(ar.try_into().unwrap(), br.try_into().unwrap())
 }
 
 fn fmt_hex(f: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
@@ -337,24 +339,24 @@ pub(crate) fn compute_subset_digest(k_v: &[u8; 32], mu: &[u8; 32]) -> [u8; 32] {
     keyed(k_v, &input)
 }
 
-/// A 7,360-byte `BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14` imprint (proof produced by pressing a `Signet` or [`CompactSignet`] onto a context and message).
+/// A 6,480-byte `BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-7-7-7-14` imprint (proof produced by pressing a `Signet` or [`CompactSignet`] onto a context and message).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Imprint([u8; IMPRINT_LEN]);
 
 impl Imprint {
-    /// Wrap a raw 7,360-byte imprint array.
+    /// Wrap a raw 6,480-byte imprint array.
     #[must_use]
     pub fn from_bytes(bytes: &[u8; IMPRINT_LEN]) -> Self {
         Self(*bytes)
     }
 
-    /// Borrow the raw 7,360 imprint bytes.
+    /// Borrow the raw 6,480 imprint bytes.
     pub fn as_bytes(&self) -> &[u8; IMPRINT_LEN] {
         &self.0
     }
 
     fn salt(&self) -> &[u8; SALT_LEN] {
-        self.0[..SALT_LEN].try_into().unwrap()
+        self.0[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN].try_into().unwrap()
     }
 }
 
@@ -374,7 +376,7 @@ impl fmt::Debug for Imprint {
     }
 }
 
-/// A publisher's self-certifying 32-byte identifier and its complete `BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14`
+/// A publisher's self-certifying 32-byte identifier and its complete `BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-7-7-7-14`
 /// verifying key (`pk_seed || root`).
 ///
 /// Receiving a `SignetId` does not authenticate the sender: obtain the expected `SignetId` from a
@@ -439,11 +441,11 @@ impl SignetId {
         self.verify_bytes(ctx, message, imprint.as_bytes())
     }
 
-    /// Verify a raw 7,360-byte imprint buffer without copying it into an [`Imprint`] (zero heap allocation).
+    /// Verify a raw 6,480-byte imprint buffer without copying it into an [`Imprint`] (zero heap allocation).
     #[must_use = "imprint verification result must be checked"]
     pub fn verify_bytes(&self, ctx: Context<'_>, message: &[u8], sig: &[u8; IMPRINT_LEN]) -> Result<(), InvalidImprint> {
         let ctx32 = ctx.to_ctx32();
-        let r: &[u8; SALT_LEN] = sig[..SALT_LEN].try_into().unwrap();
+        let r: &[u8; SALT_LEN] = sig[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN].try_into().unwrap();
         let k_1 = compute_k1(&self.k_v, r, &ctx32);
         let mu = hash_message_slice(&k_1, message);
         self.verify_mu_bytes(r, &mu, sig)
@@ -479,7 +481,7 @@ impl SignetId {
     }
 
     pub(crate) fn verify_mu_bytes(&self, expected_r: &[u8; SALT_LEN], mu: &[u8; 32], sig: &[u8; IMPRINT_LEN]) -> Result<(), InvalidImprint> {
-        let salt: &[u8; SALT_LEN] = sig[..SALT_LEN].try_into().unwrap();
+        let salt: &[u8; SALT_LEN] = sig[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN].try_into().unwrap();
         if !ct_eq_32(salt, expected_r) {
             return Err(InvalidImprint);
         }
@@ -489,15 +491,17 @@ impl SignetId {
         let fors: &[u8; FORS_SECTION_LEN] = sig[WIRE_FORS_OFF..WIRE_FORS_OFF + FORS_SECTION_LEN].try_into().unwrap();
         let mut node = fors_verify(&public, j, &x, fors);
         for layer in Layer::ALL {
-            let off = layer.wire_offset();
-            node = verify_layer(&public, layer, j, &node, &sig[off..off + layer.wire_len()]);
+            let wots_off = layer.wots_offset();
+            let wots: &[u8; WOTS_LAYER_LEN] = sig[wots_off..wots_off + WOTS_LAYER_LEN].try_into().unwrap();
+            let sibs_off = layer.sibs_offset();
+            node = verify_layer(&public, layer, j, &node, wots, &sig[sibs_off..sibs_off + layer.sibs_len()]);
         }
         if ct_eq_n(&node, self.root()) { Ok(()) } else { Err(InvalidImprint) }
     }
 }
 
-/// A `BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14` (`PID = 0x5E`) signet (bearer authority derived from
-/// a 32-byte master seed, retaining the `258 KiB` 2-level van Emde Boas layer-4 internal Merkle cache).
+/// A `BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-7-7-7-14` (`PID = 0x5F`) signet (bearer authority derived from
+/// a 32-byte master seed, retaining the `258 KiB` 2-level van Emde Boas layer-3 internal Merkle cache).
 #[cfg(feature = "std")]
 pub struct Signet {
     seed: [u8; SEED_LEN],

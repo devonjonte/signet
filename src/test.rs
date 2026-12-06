@@ -5,9 +5,9 @@ use crate::content::{hash_message_slice, hash_message_with};
 use crate::engine::Dispatch;
 use crate::params::{
     BottomAddr, CTX_CTX32, CTX_GENERATE_SIGNET, CTX32_LEN, DomainTag, FORS_A, FORS_K, FORS_STRIP_LEN, FORS_T, HT_LAYERS, HT_LOW_HEIGHT, HT_TOP_HEIGHT,
-    HYPER_BITS, IMPRINT_LEN, Layer, MAX_CONTEXT_LEN, N, PID, PRF_ROLE_FORS, PRF_ROLE_WOTS, PublicKey, SALT_LEN, SEED_LEN, SIGNET_ID_LEN, SUITE_NAME,
-    WIRE_FORS_OFF, WIRE_HT_OFF, WIRE_HT_TOP_OFF, WOTS_LEN, WOTS_SIGMA, WOTS_STEPS, derive_key, domain_header, domain_prefix12, ensure_init, h_subset_input,
-    kdf_msg_input, kdf_salt_input, kdf_vk_input, keyed, pack_32, pack_48,
+    HT_TOP_INTERNAL_NODES, HYPER_BITS, IMPRINT_LEN, Layer, MAX_CONTEXT_LEN, N, PID, PRF_ROLE_FORS, PRF_ROLE_WOTS, PublicKey, SALT_LEN, SEED_LEN,
+    SIGNET_ID_LEN, SUITE_NAME, WIRE_FORS_OFF, WIRE_HT_SIBS_OFF, WIRE_SALT_OFF, WIRE_WOTS_OFF, WOTS_LEN, WOTS_SIGMA, WOTS_STEPS, derive_key, domain_header,
+    domain_prefix12, ensure_init, h_subset_input, kdf_msg_input, kdf_salt_input, kdf_vk_input, keyed, pack_32, pack_48,
 };
 use crate::randomness::{SEED_FILE_LEN, expand_pool, mix_pool, read_exact_seed, read_monotonic_clock, read_os_randomness};
 use crate::{Context, ContextTooLong, Imprint, ImprintError, InvalidImprint, Randomness, Signet, SignetId, VerifyError, compute_k1, generate_seed};
@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-const REF_CTX: Context<'static> = Context::new(b"BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14 reference vector v1");
+const REF_CTX: Context<'static> = Context::new(b"BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14 reference vector v1");
 const TEST_CTX: Context<'static> = Context::new(b"signet unit test v1");
 
 fn from_hex(s: &str) -> Vec<u8> {
@@ -108,11 +108,11 @@ impl Read for FailAfterReader {
 }
 
 #[test]
-fn c123_domain_and_hc8_winternitz_kats() {
+fn q10a_domain_and_hc8_winternitz_kats() {
     ensure_init();
-    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14");
-    assert_eq!(PID, 0x5E);
-    assert_eq!(IMPRINT_LEN, 7_360);
+    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14");
+    assert_eq!(PID, 0x5F);
+    assert_eq!(IMPRINT_LEN, 6_480);
 
     let a: [u8; 16] = core::array::from_fn(|i| u8::try_from(i).unwrap());
     let b: [u8; 16] = core::array::from_fn(|i| u8::try_from(0x10 + i).unwrap());
@@ -157,7 +157,7 @@ fn c123_domain_and_hc8_winternitz_kats() {
 
 #[test]
 fn reference_vector_roundtrip_and_determinism() {
-    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14");
+    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14");
     let seed: [u8; SEED_LEN] = core::array::from_fn(|i| u8::try_from(i).unwrap());
     let draw = [7u8; 32];
     let msg = b"hello, BLINCS";
@@ -252,7 +252,7 @@ fn verify_mu_rejects_mismatched_salt() {
     let sk = Signet::from_seed(&seed);
     let vk = sk.id();
     let sig = sk.imprint_with_draw(&[7u8; 32], REF_CTX, b"hello, BLINCS");
-    let mut r: [u8; SALT_LEN] = sig.as_bytes()[..SALT_LEN].try_into().unwrap();
+    let mut r: [u8; SALT_LEN] = sig.as_bytes()[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN].try_into().unwrap();
     let k_1 = compute_k1(vk.vk_key(), &r, &REF_CTX.to_ctx32());
     let mu = hash_message_slice(&k_1, b"hello, BLINCS");
     vk.verify_mu(&r, &mu, &sig).unwrap();
@@ -310,9 +310,9 @@ fn every_signature_region_is_checked() {
     let sig = sk.imprint_with_draw(&[7u8; 32], REF_CTX, msg);
     vk.verify(REF_CTX, msg, &sig).unwrap();
 
-    // Flip a bit in EVERY 16-byte chunk across all 7,360 bytes (R, all 11 FORS SoA strips, all 5 HT layers).
+    // Flip a bit in EVERY 16-byte chunk across all 6,480 bytes (all 11 FORS SoA strips, all 4 WOTS layers, all HT sibs, tail R).
     let mut buf = *sig.as_bytes();
-    for pos in (0..IMPRINT_LEN).step_by(N).chain([SALT_LEN - 1, WIRE_FORS_OFF + FORS_STRIP_LEN - 1, WIRE_HT_OFF, WIRE_HT_TOP_OFF, IMPRINT_LEN - 1]) {
+    for pos in (0..IMPRINT_LEN).step_by(N).chain([WIRE_FORS_OFF + FORS_STRIP_LEN - 1, WIRE_WOTS_OFF, WIRE_HT_SIBS_OFF, WIRE_SALT_OFF, IMPRINT_LEN - 1]) {
         buf[pos] ^= 0x01;
         assert_eq!(vk.verify(REF_CTX, msg, &Imprint::from_bytes(&buf)), Err(InvalidImprint), "bit flip at byte {pos} escaped verification");
         buf[pos] ^= 0x01;
@@ -762,7 +762,7 @@ fn debug_redacts_secrets() {
 
     let sig = sk.imprint_with_draw(&[1u8; 32], TEST_CTX, b"dbg");
     let sd = format!("{sig:?}");
-    assert!(sd.contains(SUITE_NAME) && sd.contains("7360 bytes") && sd.contains(&to_hex(&sig.as_bytes()[..SALT_LEN])));
+    assert!(sd.contains(SUITE_NAME) && sd.contains("6480 bytes") && sd.contains(&to_hex(&sig.as_bytes()[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN])));
 }
 
 #[test]
@@ -833,7 +833,7 @@ fn reentrant_producer_can_sign_and_verify_without_borrowing_panic() {
 #[test]
 fn hypertree_layer_coordinates_match_spec_boundaries() {
     let max_j = BottomAddr::from_word((1u64 << HYPER_BITS) - 1);
-    let expected_trees = [(1u64 << 35) - 1, (1u64 << 28) - 1, (1u64 << 21) - 1, (1u64 << 14) - 1, 0];
+    let expected_trees = [(1u64 << 28) - 1, (1u64 << 21) - 1, (1u64 << 14) - 1, 0];
     for layer in Layer::ALL {
         let li = layer.index();
         let (global_idx, tree, local) = max_j.layer_coords(layer);
@@ -1116,12 +1116,12 @@ fn compact_signet_matches_host_signet_byte_for_byte() {
         cache[idx] = *node;
         written += 1;
     });
-    assert_eq!(TOP_CACHE_LEN, 16_383);
-    assert_eq!(core::mem::size_of::<[[u8; N]; TOP_CACHE_LEN]>(), 262_128);
-    assert_eq!(written, TOP_CACHE_LEN);
+    assert_eq!(TOP_CACHE_LEN, 16_512);
+    assert_eq!(core::mem::size_of::<[[u8; N]; TOP_CACHE_LEN]>(), 264_192);
+    assert_eq!(written, HT_TOP_INTERNAL_NODES);
     assert_eq!(compact.id(), host.id());
     assert_eq!(compact.seed(), host.seed());
-    assert_eq!(&cache[0][..], &host.id().as_bytes()[N..]);
+    assert_eq!(&cache[1][..], &host.id().as_bytes()[N..]);
 
     // O(1) reconstruction from seed + precomputed SignetId
     let compact_fast = CompactSignet::from_seed_and_id(&seed, compact.id());
@@ -1163,7 +1163,7 @@ fn compact_signet_matches_host_signet_byte_for_byte() {
 }
 
 #[test]
-#[should_panic(expected = "layer-4 cache root mismatch")]
+#[should_panic(expected = "layer-3 vEB cache root mismatch")]
 fn compact_signet_rejects_mismatched_cache_root() {
     use crate::{CompactSignet, TOP_CACHE_LEN};
 
@@ -1172,7 +1172,7 @@ fn compact_signet_rejects_mismatched_cache_root() {
     let compact = CompactSignet::from_seed_with_cache_writer(&seed, |idx, node| {
         cache[idx] = *node;
     });
-    cache[0][0] ^= 0x01;
+    cache[1][0] ^= 0x01;
     let mut sig = [0u8; IMPRINT_LEN];
     compact.imprint_into(&[0x17u8; 32], Context::new(b"bad-cache"), b"msg", Some(&cache), &mut sig);
 }

@@ -90,12 +90,12 @@ impl HashEngine {
         self.hasher.hash_many_trunc16(msgs, out16);
     }
 
-    /// Fold `48` 16-byte Winternitz chain endpoints (`48 -> 24 -> 12 -> 6 -> 3 -> 2 -> 1`) via a
-    /// single fused on-core NEON / AVX-512 kernel (`m6-fors-soa` feature).
-    #[cfg(feature = "m6-fors-soa")]
+    /// Hash `msgs.len()` contiguous 64-byte 3-ary node inputs directly into 16-byte digests via
+    /// `TreeHasher::hash_many_trunc16` (`Packed<64>` direct loads, keyed `64 B -> 32 B`, zero XOF).
     #[inline]
-    pub(crate) fn hash_wots_otk48(&self, endpoints: &[[u8; N]; 48], prefix12: &[u8; 12]) -> [u8; N] {
-        self.hasher.hash_wots_otk48_trunc16(endpoints, prefix12)
+    pub(crate) fn hash_many_64(&self, msgs: &[[u8; 64]], out16: &mut [[u8; N]]) {
+        assert_eq!(msgs.len(), out16.len());
+        self.hasher.hash_many_trunc16(msgs, out16);
     }
 
     /// Verify 16 level-major (`SoA`) FORS trees of height `a = 10` (`2,816 B`) via the fused

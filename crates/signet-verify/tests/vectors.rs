@@ -25,19 +25,19 @@ fn json_u64_field(block: &str, key: &str) -> u64 {
 }
 
 #[test]
-fn c123_constants_and_rejection_contracts() {
-    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14");
-    assert_eq!(PID, 0x5E);
+fn q10a_constants_and_rejection_contracts() {
+    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14");
+    assert_eq!(PID, 0x5F);
     assert_eq!(SIGNET_ID_LEN, 32);
     assert_eq!(CTX32_LEN, 32);
-    assert_eq!(IMPRINT_LEN, 7_360);
+    assert_eq!(IMPRINT_LEN, 6_480);
     assert_eq!(MAX_CONTEXT_LEN, 255);
     assert_eq!(Context::try_new(&[0u8; 256]), Err(ContextTooLong { len: 256 }));
     assert_eq!(Context::EMPTY.to_ctx32(), [0u8; 32]);
     let imp = [0u8; IMPRINT_LEN];
     assert!(ImprintRef::try_from(&imp[..IMPRINT_LEN - 1]).is_err());
     let id = SignetId::from_bytes(&[0u8; SIGNET_ID_LEN]);
-    let ctx = Context::new(b"BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14 reference vector v1");
+    let ctx = Context::new(b"BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14 reference vector v1");
     assert_eq!(id.verify(ctx, b"hello, BLINCS", ImprintRef::from_bytes(&imp)), Err(InvalidImprint));
     let _ = (json_str_field, json_u64_field);
 }

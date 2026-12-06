@@ -1,8 +1,8 @@
-//! Encoding and bit-extraction primitives for experimental `BLINCS-128-C123`
-//! (`BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14`, tentative `PID = 0x5E`):
+//! Encoding and bit-extraction primitives for `BLINCS-128-q10A`
+//! (`BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-7-7-7-14`, tentative `PID = 0x5F`):
 //! - Deterministic Hypercube constant-sum Winternitz unranking (`HC8`: `w = 8, len = 48, Sigma = 108`)
-//!   using a forward-access-order reachable-band 2-tier `u128` / `u64` prefix-sum DP table
-//!   (`~46.2 KiB`, zero binary ROM bloat, `< 1 KiB` query stack, zero division) with branchless
+//!   using a forward-access-order reachable-band 3-tier `u128` / `u64` / `u32` prefix-sum DP table
+//!   (`~44.3 KiB`, zero binary ROM bloat, `< 1 KiB` query stack, zero division) with branchless
 //!   `2 x 4` parallel prefix-sum search per digit (4 compares/digit).
 //! - LSB-first 10-bit FORS index extraction from `X[8..28]` (`k = 16, a = 10`, `160` bits = `20` bytes exact).
 
@@ -14,7 +14,11 @@ use crate::params::{FORS_A, FORS_K, N, WOTS_LEN, WOTS_SIGMA, WOTS_STEPS, WOTS_W}
 const S_LEN: usize = WOTS_SIGMA + 1;
 const MAX_STEP: usize = WOTS_STEPS as usize;
 #[cfg(feature = "std")]
-const U64_MIN_M: usize = 1;
+const U32_MIN_M: usize = 1;
+#[cfg(feature = "std")]
+const U32_MAX_M: usize = 10;
+#[cfg(feature = "std")]
+const U64_MIN_M: usize = 11;
 const U64_MAX_M: usize = 21;
 #[cfg(feature = "std")]
 const U128_MIN_M: usize = 22;
@@ -59,10 +63,14 @@ struct Hc8Table {
     /// (`2,115 * 16 B = ~33.05 KiB`), indexed by `off = U128_MAX_M - m`.
     psum_u128: Box<[u128]>,
     bands_u128: [Band; U128_MAX_M - U128_MIN_M + 1],
-    /// Forward-access-order reachable-band inclusive prefix sums for rows `m = 21` down to `1`
-    /// (`1,677 * 8 B = ~13.10 KiB`), indexed by `off = U64_MAX_M - m`.
+    /// Forward-access-order inclusive prefix sums for rows `m = 21` down to `11`
+    /// (`1,202 * 8 B = ~9.39 KiB`), indexed by `off = U64_MAX_M - m`.
     psum_u64: Box<[u64]>,
     bands_u64: [Band; U64_MAX_M - U64_MIN_M + 1],
+    /// Forward-access-order inclusive prefix sums for rows `m = 10` down to `1`
+    /// (`475 * 4 B = ~1.86 KiB`, 16 entries per 64 B cache line!), indexed by `off = U32_MAX_M - m`.
+    psum_u32: Box<[u32]>,
+    bands_u32: [Band; U32_MAX_M - U32_MIN_M + 1],
     #[cfg(test)]
     row47_full: Box<[u128; S_LEN]>,
 }
@@ -72,8 +80,10 @@ impl Hc8Table {
     fn build() -> Self {
         let mut psum_u128 = Vec::with_capacity(2_115);
         let mut bands_u128 = [Band { off: 0, s_lo: 0 }; U128_MAX_M - U128_MIN_M + 1];
-        let mut psum_u64 = Vec::with_capacity(1_677);
+        let mut psum_u64 = Vec::with_capacity(1_202);
         let mut bands_u64 = [Band { off: 0, s_lo: 0 }; U64_MAX_M - U64_MIN_M + 1];
+        let mut psum_u32 = Vec::with_capacity(475);
+        let mut bands_u32 = [Band { off: 0, s_lo: 0 }; U32_MAX_M - U32_MIN_M + 1];
         let mut row47_prev = [0u128; ROW47_MAX_D + 1];
 
         let mut rows: Vec<Vec<u128>> = Vec::with_capacity(WOTS_LEN);
@@ -106,7 +116,7 @@ impl Hc8Table {
         let (_, carry_d5) = acc47.overflowing_add(row47[WOTS_SIGMA - ROW47_MAX_D]);
         assert!(carry_d5, "HC8 invariant sum_{{d=0..=5}} T[47, 108 - d] >= 2^128 violated");
 
-        // Phase 1 rows in forward access order: m = 46 down to 22.
+        // Phase 1 rows in forward access order: m = 46 down to 22 (`u128`).
         for (off, band_slot) in bands_u128.iter_mut().enumerate() {
             let m = U128_MAX_M - off;
             let cur = &rows[m];
@@ -123,7 +133,7 @@ impl Hc8Table {
             }
         }
 
-        // Phase 2 rows in forward access order: m = 21 down to 1.
+        // Phase 2 rows in forward access order: m = 21 down to 11 (`u64`).
         for (off, band_slot) in bands_u64.iter_mut().enumerate() {
             let m = U64_MAX_M - off;
             let cur = &rows[m];
@@ -132,8 +142,25 @@ impl Hc8Table {
             *band_slot = Band { off: u16::try_from(psum_u64.len()).unwrap(), s_lo: 0 };
             let mut acc = 0u64;
             for &val in &cur[..=s_hi] {
+                if m == U64_MIN_M {
+                    assert!(val <= u128::from(u32::MAX), "T[11, s] fits u32");
+                }
                 acc = acc.checked_add(u64::try_from(val).expect("T[m<=21, s] fits u64")).expect("P[m<=21, s] fits u64");
                 psum_u64.push(acc);
+            }
+        }
+
+        // Phase 3 rows in forward access order: m = 10 down to 1 (`u32`).
+        for (off, band_slot) in bands_u32.iter_mut().enumerate() {
+            let m = U32_MAX_M - off;
+            let cur = &rows[m];
+            let s_hi = (MAX_STEP * m).min(WOTS_SIGMA);
+            psum_u32.extend_from_slice(&[0u32; WOTS_W]);
+            *band_slot = Band { off: u16::try_from(psum_u32.len()).unwrap(), s_lo: 0 };
+            let mut acc = 0u32;
+            for &val in &cur[..=s_hi] {
+                acc = acc.checked_add(u32::try_from(val).expect("T[m<=10, s] fits u32")).expect("P[m<=10, s] fits u32");
+                psum_u32.push(acc);
             }
         }
 
@@ -146,6 +173,8 @@ impl Hc8Table {
             bands_u128,
             psum_u64: psum_u64.into_boxed_slice(),
             bands_u64,
+            psum_u32: psum_u32.into_boxed_slice(),
+            bands_u32,
             #[cfg(test)]
             row47_full,
         }
@@ -314,8 +343,8 @@ pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
     }
     let mut r64 = u64::try_from(r128).unwrap();
 
-    // Phase 2: c = 26..=46 (m = 21..=1) in native `u64` via forward-streaming 2x4 search.
-    for (off, dst) in v[26..47].iter_mut().enumerate() {
+    // Phase 2: c = 26..=36 (m = 21..=11) in native `u64` via forward-streaming 2x4 search.
+    for (off, dst) in v[26..37].iter_mut().enumerate() {
         if s_rem == 0 {
             assert_eq!(r64, 0);
             return v;
@@ -323,7 +352,7 @@ pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
         let m = U64_MAX_M - off;
         let band = table.bands_u64[off];
         let d_min = s_rem.saturating_sub(MAX_STEP * m);
-        let hi_idx = usize::from(band.off) + (s_rem - d_min - usize::from(band.s_lo));
+        let hi_idx = usize::from(band.off) + (s_rem - d_min);
         let win = &table.psum_u64[hi_idx - WOTS_W..=hi_idx];
         let target = win[WOTS_W] - r64;
 
@@ -335,8 +364,31 @@ pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
         *dst = DIGITS[d];
         s_rem -= d;
     }
+    let mut r32 = u32::try_from(r64).unwrap();
 
-    assert!(r64 == 0 && s_rem <= MAX_STEP);
+    // Phase 3: c = 37..=46 (m = 10..=1) in native `u32` (1.86 KiB L1D-hot table, 16 entries/cache line!).
+    for (off, dst) in v[37..47].iter_mut().enumerate() {
+        if s_rem == 0 {
+            assert_eq!(r32, 0);
+            return v;
+        }
+        let m = U32_MAX_M - off;
+        let band = table.bands_u32[off];
+        let d_min = s_rem.saturating_sub(MAX_STEP * m);
+        let hi_idx = usize::from(band.off) + (s_rem - d_min);
+        let win = &table.psum_u32[hi_idx - WOTS_W..=hi_idx];
+        let target = win[WOTS_W] - r32;
+
+        let base = usize::from(win[4] < target) * 4;
+        let pos = base + usize::from(win[base + 1] < target) + usize::from(win[base + 2] < target) + usize::from(win[base + 3] < target);
+        let j = pos + 1;
+        let d = d_min + (WOTS_W - j);
+        r32 = win[j] - target;
+        *dst = DIGITS[d];
+        s_rem -= d;
+    }
+
+    assert!(r32 == 0 && s_rem <= MAX_STEP);
     v[WOTS_LEN - 1] = DIGITS[s_rem];
     v
 }

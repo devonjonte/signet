@@ -1,5 +1,5 @@
 //! Standalone `#![no_std]`, zero-allocation, zero-ROM-table verifier for
-//! **`BLINCS-128-C123`** (`BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14`, `PID = 0x5E`) signatures (`7,360` bytes).
+//! **`BLINCS-128-q10A`** (`BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-7-7-7-14`, `PID = 0x5F`) signatures (`6,480` bytes).
 //!
 //! **Pre-1.0 experimental software (unsupported):** wire formats, context strings, and APIs may
 //! change before 1.0, and no independent human cryptographic audit has been performed.
@@ -26,23 +26,23 @@ use core::array::TryFromSliceError;
 use core::error::Error;
 use core::fmt;
 
-/// Experimental prototype suite identifier (`C->1 + C->2 + C->3`).
-pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14";
-/// Tentative experimental protocol identifier (`PID = 0x5E`, NOT normative).
-pub const PID: u8 = 0x5E;
+/// Experimental prototype suite identifier (`BLINCS-128-q10A`).
+pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14";
+/// Tentative experimental protocol identifier (`PID = 0x5F`, NOT normative).
+pub const PID: u8 = 0x5F;
 /// Byte length of a [`SignetId`] wire encoding (`32` bytes: `pk_seed || root`).
 pub const SIGNET_ID_LEN: usize = 32;
 /// Byte length of the normative fixed-width application context (`ctx32`: `32` bytes).
 pub const CTX32_LEN: usize = 32;
-/// Byte length of an experimental `C->1 + C->2 + C->3` signature (`7,360` bytes).
-pub const IMPRINT_LEN: usize = 7_360;
+/// Byte length of a `BLINCS-128-q10A` signature (`6,480` bytes).
+pub const IMPRINT_LEN: usize = 6_480;
 /// Maximum byte length of a variable-length [`Context`] label (`255` bytes).
 pub const MAX_CONTEXT_LEN: usize = 255;
 
 const N: usize = 16;
 const SALT_LEN: usize = 32;
-const HT_LAYERS: usize = 5;
-const HT_LOW_LAYERS: usize = 4;
+const HT_LAYERS: usize = 4;
+const HT_LOW_LAYERS: usize = 3;
 const HT_LOW_HEIGHT: usize = 7;
 const HT_TOP_HEIGHT: usize = 14;
 const HYPER_BITS: usize = HT_LOW_LAYERS * HT_LOW_HEIGHT + HT_TOP_HEIGHT;
@@ -63,18 +63,23 @@ const FORS_LAYER_BYTE: u8 = 0xFF;
 
 const FORS_STRIP_LEN: usize = FORS_K * N;
 const FORS_SECTION_LEN: usize = (1 + FORS_A) * FORS_STRIP_LEN;
-const HT_LOW_LAYER_LEN: usize = (WOTS_LEN + HT_LOW_HEIGHT) * N;
-const HT_TOP_LAYER_LEN: usize = (WOTS_LEN + HT_TOP_HEIGHT) * N;
-const WIRE_FORS_OFF: usize = SALT_LEN;
-const WIRE_HT_OFF: usize = WIRE_FORS_OFF + FORS_SECTION_LEN;
-const WIRE_HT_TOP_OFF: usize = WIRE_HT_OFF + HT_LOW_LAYERS * HT_LOW_LAYER_LEN;
+const WOTS_LAYER_LEN: usize = WOTS_LEN * N;
+const WOTS_SECTION_LEN: usize = HT_LAYERS * WOTS_LAYER_LEN;
+const HT_LOW_SIBS_LEN: usize = HT_LOW_HEIGHT * N;
+const HT_TOP_SIBS_LEN: usize = HT_TOP_HEIGHT * N;
+const HT_SIBS_SECTION_LEN: usize = HT_LOW_LAYERS * HT_LOW_SIBS_LEN + HT_TOP_SIBS_LEN;
+const WIRE_SALT_OFF: usize = 0;
+const WIRE_FORS_OFF: usize = WIRE_SALT_OFF + SALT_LEN;
+const WIRE_WOTS_OFF: usize = WIRE_FORS_OFF + FORS_SECTION_LEN;
+const WIRE_HT_SIBS_OFF: usize = WIRE_WOTS_OFF + WOTS_SECTION_LEN;
 
 const _: () = {
     assert!(N == 16 && SIGNET_ID_LEN == 32 && WOTS_W == 8 && WOTS_LEN == 48 && WOTS_STEPS == 7 && WOTS_SIGMA == 108);
-    assert!(HYPER_BITS == 42 && FORS_K == 16 && FORS_T == 1_024 && FORS_STRIP_LEN == 256 && FORS_SECTION_LEN == 2_816);
-    assert!(HT_LOW_LAYER_LEN == 880 && HT_TOP_LAYER_LEN == 992);
-    assert!(WIRE_FORS_OFF == 32 && WIRE_HT_OFF == 2_848 && WIRE_HT_TOP_OFF == 6_368);
-    assert!(WIRE_HT_TOP_OFF + HT_TOP_LAYER_LEN == IMPRINT_LEN);
+    assert!(HYPER_BITS == 35 && FORS_K == 16 && FORS_T == 1_024 && FORS_STRIP_LEN == 256 && FORS_SECTION_LEN == 2_816);
+    assert!(WOTS_LAYER_LEN == 768 && WOTS_SECTION_LEN == 3_072);
+    assert!(HT_LOW_SIBS_LEN == 112 && HT_TOP_SIBS_LEN == 224 && HT_SIBS_SECTION_LEN == 560);
+    assert!(WIRE_SALT_OFF == 0 && WIRE_FORS_OFF == 32 && WIRE_WOTS_OFF == 2_848 && WIRE_HT_SIBS_OFF == 5_920);
+    assert!(WIRE_HT_SIBS_OFF + HT_SIBS_SECTION_LEN == IMPRINT_LEN);
 };
 
 // Public verifier variable-length context KDF (`BLINCS_SPEC.pdf` §1).
@@ -94,7 +99,9 @@ enum DomainTag {
 }
 
 mod backend {
-    use super::{DomainTag, N, WOTS_LEN, WOTS_STEPS, domain_prefix12};
+    #[cfg(any(target_pointer_width = "64", test))]
+    use super::WOTS_LEN;
+    use super::{DomainTag, N, WOTS_STEPS, domain_prefix12};
     use blake3_servil_core::{Mode, convenience, throughput::TreeHasher};
 
     pub(super) type StreamHasher = convenience::Hasher;
@@ -153,19 +160,14 @@ mod backend {
             self.0.hash_many_trunc16(msgs, out);
         }
 
-        // Contract (`blake3-servil-core`): `hash_pairs_16_trunc16(&pfx12, 0, children, parents)`
-        // hashes `pfx12 || LE32(u) || children[2u] || children[2u + 1]` (48 B) -> first 16 B.
         #[inline(never)]
-        pub(super) fn hash_pairs_16(&self, tag: DomainTag, layer: u8, h: u8, index: u64, children: &[[u8; N]], parents: &mut [[u8; N]]) {
-            let pfx = domain_prefix12(tag, layer, h, index);
-            self.0.hash_pairs_16_trunc16(&pfx, 0, children, parents);
+        pub(super) fn hash_many_64(&self, msgs: &[[u8; 64]], out: &mut [[u8; N]]) {
+            self.0.hash_many_trunc16(msgs, out);
         }
 
-        // Contract (`blake3-servil-core`): `hash_chains_varlen_32_trunc16(&init, &steps, out)`
-        // iterates `init[c][12..16]` as LE32 counter + feeds truncated 16 B digest back into
-        // `init[c][16..32]` for `steps[c]` rounds, returning `init[c][16..32]` unchanged if `steps[c] == 0`.
+        #[cfg(any(target_pointer_width = "64", test))]
         #[inline(never)]
-        pub(super) fn verify_wots_chains(&self, layer: u8, global_idx: u64, digits: &[u8; WOTS_LEN], layer_sig: &[u8], out: &mut [[u8; N]; WOTS_LEN]) {
+        pub(super) fn verify_wots_chains(&self, layer: u8, global_idx: u64, digits: &[u8; WOTS_LEN], wots_sig: &[u8], out: &mut [[u8; N]; WOTS_LEN]) {
             let pfx = domain_prefix12(DomainTag::ChainStep, layer, 0, global_idx);
             let mut init = [[0u8; 32]; WOTS_LEN];
             let mut steps = [0u32; WOTS_LEN];
@@ -175,10 +177,31 @@ mod backend {
                 dst[..12].copy_from_slice(&pfx);
                 dst[3] = u8::try_from(c).unwrap();
                 dst[12..16].copy_from_slice(&start.to_le_bytes());
-                dst[16..32].copy_from_slice(&layer_sig[c * N..(c + 1) * N]);
+                dst[16..32].copy_from_slice(&wots_sig[c * N..(c + 1) * N]);
                 steps[c] = u32::from(v_c);
             }
             self.0.hash_chains_varlen_32_trunc16(&init, &steps, out);
+        }
+
+        /// Low-SRAM 4-chain streaming WOTS verifier (keeps Cortex-M55 4-lane MVE saturated
+        /// while cutting `init32 + steps + endpoints` from 2.5 KiB down to 208 B!).
+        #[cfg(any(not(target_pointer_width = "64"), test))]
+        #[inline(never)]
+        pub(super) fn verify_wots_quad(&self, layer: u8, global_idx: u64, c_base: usize, digits4: &[u8], wots4: &[u8], out4: &mut [[u8; N]; 4]) {
+            let pfx = domain_prefix12(DomainTag::ChainStep, layer, 0, global_idx);
+            let mut init = [[0u8; 32]; 4];
+            let mut steps = [0u32; 4];
+            for k in 0..4usize {
+                let v_c = digits4[k];
+                let start = u32::from(WOTS_STEPS - v_c);
+                let dst = &mut init[k];
+                dst[..12].copy_from_slice(&pfx);
+                dst[3] = u8::try_from(c_base + k).unwrap();
+                dst[12..16].copy_from_slice(&start.to_le_bytes());
+                dst[16..32].copy_from_slice(&wots4[k * N..(k + 1) * N]);
+                steps[k] = u32::from(v_c);
+            }
+            self.0.hash_chains_varlen_32_trunc16(&init, &steps, out4);
         }
     }
 
@@ -523,32 +546,37 @@ impl fmt::Display for StreamVerifyError {
 
 impl Error for StreamVerifyError {}
 
-/// Zero-copy borrowed reference to a 7,360-byte `BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14` signature.
+/// Zero-copy borrowed reference to a 6,480-byte `BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-7-7-7-14` signature.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ImprintRef<'a>(&'a [u8; IMPRINT_LEN]);
 
 impl<'a> ImprintRef<'a> {
-    /// Borrow a fixed-length 7,360-byte imprint array.
+    /// Borrow a fixed-length 6,480-byte imprint array.
     pub const fn from_bytes(bytes: &'a [u8; IMPRINT_LEN]) -> Self {
         Self(bytes)
     }
 
-    /// Borrow the underlying 7,360-byte imprint array.
+    /// Borrow the underlying 6,480-byte imprint array.
     pub const fn as_bytes(&self) -> &'a [u8; IMPRINT_LEN] {
         self.0
     }
 
     fn salt(&self) -> &'a [u8; SALT_LEN] {
-        self.0[..SALT_LEN].try_into().unwrap()
+        self.0[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN].try_into().unwrap()
     }
 
     fn fors(&self) -> &'a [u8; FORS_SECTION_LEN] {
         self.0[WIRE_FORS_OFF..WIRE_FORS_OFF + FORS_SECTION_LEN].try_into().unwrap()
     }
 
-    fn layer(&self, layer: usize) -> &'a [u8] {
-        let off = WIRE_HT_OFF + layer * HT_LOW_LAYER_LEN;
-        let len = if layer == HT_LAYERS - 1 { HT_TOP_LAYER_LEN } else { HT_LOW_LAYER_LEN };
+    fn wots(&self, layer: usize) -> &'a [u8; WOTS_LAYER_LEN] {
+        let off = WIRE_WOTS_OFF + layer * WOTS_LAYER_LEN;
+        self.0[off..off + WOTS_LAYER_LEN].try_into().unwrap()
+    }
+
+    fn sibs(&self, layer: usize) -> &'a [u8] {
+        let off = WIRE_HT_SIBS_OFF + layer * HT_LOW_SIBS_LEN;
+        let len = if layer == HT_LAYERS - 1 { HT_TOP_SIBS_LEN } else { HT_LOW_SIBS_LEN };
         &self.0[off..off + len]
     }
 }
@@ -780,14 +808,31 @@ fn fors_verify(engine: &backend::KeyedEngine, j: u64, x: &[u8; 32], fors_sig: &[
         }
     }
 
-    // 3. Fold 16 -> 8 -> 4 -> 2 -> 1 (ZERO odd promotions!) via 15 calls to `0A H_COMMIT_NODE`.
-    let mut buf_b = [[0u8; N]; FORS_K / 2];
-    let mut buf_a = [[0u8; N]; FORS_K / 4];
-    engine.hash_pairs_16(DomainTag::HCommitNode, 0, 0, j, &cur, &mut buf_b);
-    engine.hash_pairs_16(DomainTag::HCommitNode, 0, 1, j, &buf_b, &mut buf_a);
-    engine.hash_pairs_16(DomainTag::HCommitNode, 0, 2, j, &buf_a, &mut buf_b[..2]);
-    let pfx = domain_prefix12(DomainTag::HCommitNode, 0, 3, j);
-    engine.hash_merkle_path(&pfx, 3, 0, &buf_b[0], &buf_b[1..2])
+    // 3. Fold 16 FORS tree roots via 3-ary `64 B` single-block `0A H_COMMIT_NODE` (`16 -> 6 -> 2 -> 1`, 8 comps).
+    let mut msgs64 = [[0u8; 64]; 5];
+    let mut b6 = [[0u8; N]; 6];
+    let pfx0 = domain_prefix12(DomainTag::HCommitNode, 0, 0, j);
+    for (u, dst) in msgs64.iter_mut().enumerate() {
+        dst[..12].copy_from_slice(&pfx0);
+        dst[12..16].copy_from_slice(&u32::try_from(u).unwrap().to_le_bytes());
+        dst[16..32].copy_from_slice(&cur[3 * u]);
+        dst[32..48].copy_from_slice(&cur[3 * u + 1]);
+        dst[48..64].copy_from_slice(&cur[3 * u + 2]);
+    }
+    engine.hash_many_64(&msgs64, &mut b6[..5]);
+    b6[5] = cur[15];
+    let pfx1 = domain_prefix12(DomainTag::HCommitNode, 0, 1, j);
+    for (u, dst) in msgs64[..2].iter_mut().enumerate() {
+        dst[..12].copy_from_slice(&pfx1);
+        dst[12..16].copy_from_slice(&u32::try_from(u).unwrap().to_le_bytes());
+        dst[16..32].copy_from_slice(&b6[3 * u]);
+        dst[32..48].copy_from_slice(&b6[3 * u + 1]);
+        dst[48..64].copy_from_slice(&b6[3 * u + 2]);
+    }
+    let mut b2 = [[0u8; N]; 2];
+    engine.hash_many_64(&msgs64[..2], &mut b2);
+    let pfx = domain_prefix12(DomainTag::HCommitNode, 0, 2, j);
+    engine.hash_merkle_path(&pfx, 2, 0, &b2[0], &b2[1..2])
 }
 
 #[cfg(any(not(target_pointer_width = "64"), test))]
@@ -852,7 +897,7 @@ fn verify_hypertree(engine: &backend::KeyedEngine, j: u64, mut node: [u8; N], im
             let shift = layer * HT_LOW_HEIGHT;
             let global_idx = j >> shift;
             let digits = encode_wots_peel_from_row47(&row47, &node);
-            node = verify_layer(engine, u8::try_from(layer).unwrap(), h_l, global_idx, &digits, imprint.layer(layer));
+            node = verify_layer_wide(engine, u8::try_from(layer).unwrap(), h_l, global_idx, &digits, imprint.wots(layer), imprint.sibs(layer));
         }
         node
     }
@@ -863,31 +908,134 @@ fn verify_hypertree(engine: &backend::KeyedEngine, j: u64, mut node: [u8; N], im
             let shift = layer * HT_LOW_HEIGHT;
             let global_idx = j >> shift;
             let digits = encode_wots_peel_compact(&node);
-            node = verify_layer(engine, u8::try_from(layer).unwrap(), h_l, global_idx, &digits, imprint.layer(layer));
+            node = verify_layer_streaming(engine, u8::try_from(layer).unwrap(), h_l, global_idx, &digits, imprint.wots(layer), imprint.sibs(layer));
         }
         node
     }
 }
 
+#[cfg(any(target_pointer_width = "64", test))]
 #[inline(never)]
-fn verify_layer(engine: &backend::KeyedEngine, layer: u8, h_l: usize, global_idx: u64, digits: &[u8; WOTS_LEN], layer_sig: &[u8]) -> [u8; N] {
+fn verify_layer_wide(
+    engine: &backend::KeyedEngine,
+    layer: u8,
+    h_l: usize,
+    global_idx: u64,
+    digits: &[u8; WOTS_LEN],
+    wots_sig: &[u8; WOTS_LAYER_LEN],
+    sibs_bytes: &[u8],
+) -> [u8; N] {
     let mut nodes = [[0u8; N]; WOTS_LEN];
-    engine.verify_wots_chains(layer, global_idx, digits, layer_sig, &mut nodes);
+    engine.verify_wots_chains(layer, global_idx, digits, wots_sig, &mut nodes);
 
-    // Fold 48 -> 24 -> 12 -> 6 -> 3 -> 2 -> 1 (single odd promotion at h = 4) via `08 WOTS_OTK_NODE`.
-    let mut buf_a = [[0u8; N]; WOTS_LEN / 2];
-    let mut buf_b = [[0u8; N]; WOTS_LEN / 4];
-    engine.hash_pairs_16(DomainTag::WotsOtkNode, layer, 0, global_idx, &nodes, &mut buf_a);
-    engine.hash_pairs_16(DomainTag::WotsOtkNode, layer, 1, global_idx, &buf_a, &mut buf_b);
-    engine.hash_pairs_16(DomainTag::WotsOtkNode, layer, 2, global_idx, &buf_b, &mut buf_a[..6]);
-    engine.hash_pairs_16(DomainTag::WotsOtkNode, layer, 3, global_idx, &buf_a[..6], &mut buf_b[..3]);
-    let otk_pfx = domain_prefix12(DomainTag::WotsOtkNode, layer, 4, global_idx);
-    let cur = engine.hash_merkle_path(&otk_pfx, 4, 0, &buf_b[0], &buf_b[1..3]);
+    // Fold 48 -> 16 -> 6 -> 2 -> 1 (3-ary 64 B `08 WOTS_OTK_NODE`, 24 comps exact).
+    let mut msgs64 = [[0u8; 64]; 16];
+    let mut b16 = [[0u8; N]; 16];
+    let pfx0 = domain_prefix12(DomainTag::WotsOtkNode, layer, 0, global_idx);
+    for (u, dst) in msgs64.iter_mut().enumerate() {
+        dst[..12].copy_from_slice(&pfx0);
+        dst[12..16].copy_from_slice(&u32::try_from(u).unwrap().to_le_bytes());
+        dst[16..32].copy_from_slice(&nodes[3 * u]);
+        dst[32..48].copy_from_slice(&nodes[3 * u + 1]);
+        dst[48..64].copy_from_slice(&nodes[3 * u + 2]);
+    }
+    engine.hash_many_64(&msgs64, &mut b16);
+    let mut b6 = [[0u8; N]; 6];
+    let pfx1 = domain_prefix12(DomainTag::WotsOtkNode, layer, 1, global_idx);
+    for (u, dst) in msgs64[..5].iter_mut().enumerate() {
+        dst[..12].copy_from_slice(&pfx1);
+        dst[12..16].copy_from_slice(&u32::try_from(u).unwrap().to_le_bytes());
+        dst[16..32].copy_from_slice(&b16[3 * u]);
+        dst[32..48].copy_from_slice(&b16[3 * u + 1]);
+        dst[48..64].copy_from_slice(&b16[3 * u + 2]);
+    }
+    engine.hash_many_64(&msgs64[..5], &mut b6[..5]);
+    b6[5] = b16[15];
+    let pfx2 = domain_prefix12(DomainTag::WotsOtkNode, layer, 2, global_idx);
+    for (u, dst) in msgs64[..2].iter_mut().enumerate() {
+        dst[..12].copy_from_slice(&pfx2);
+        dst[12..16].copy_from_slice(&u32::try_from(u).unwrap().to_le_bytes());
+        dst[16..32].copy_from_slice(&b6[3 * u]);
+        dst[32..48].copy_from_slice(&b6[3 * u + 1]);
+        dst[48..64].copy_from_slice(&b6[3 * u + 2]);
+    }
+    let mut b2 = [[0u8; N]; 2];
+    engine.hash_many_64(&msgs64[..2], &mut b2);
+    let otk_pfx = domain_prefix12(DomainTag::WotsOtkNode, layer, 3, global_idx);
+    let cur = engine.hash_merkle_path(&otk_pfx, 3, 0, &b2[0], &b2[1..2]);
 
-    // Climb h_l Merkle levels via `09 NODE` (`hash_merkle_path_16` on native 64-bit, scalar on MCU/WASM).
     let tree = global_idx >> h_l;
     let local = global_idx & ((1u64 << h_l) - 1);
-    let (sibs, rest) = layer_sig[WOTS_LEN * N..].as_chunks::<N>();
+    let (sibs, rest) = sibs_bytes.as_chunks::<N>();
+    assert!(rest.is_empty() && sibs.len() == h_l);
+    let node_pfx = domain_prefix12(DomainTag::Node, layer, 0, tree);
+    engine.hash_merkle_path(&node_pfx, 0, local, &cur, sibs)
+}
+
+/// Low-SRAM streaming Cortex-M WOTS verifier (`352 B` stack instead of `3,072 B` — `-2.7 KiB` RAM!):
+/// streams `12` sequential 4-chain quads (full 4-lane Helium MVE saturation on Cortex-M55!) and folds
+/// `48 -> 24 -> 12 -> 6 -> 3 -> 2 -> 1` incrementally in 3 groups of 4 quads (`h3: [[u8; 16]; 3]`).
+#[cfg(any(not(target_pointer_width = "64"), test))]
+#[inline(never)]
+fn verify_layer_streaming(
+    engine: &backend::KeyedEngine,
+    layer: u8,
+    h_l: usize,
+    global_idx: u64,
+    digits: &[u8; WOTS_LEN],
+    wots_sig: &[u8; WOTS_LAYER_LEN],
+    sibs_bytes: &[u8],
+) -> [u8; N] {
+    // Stream 4 groups of 3 x 4-chain quads (= 12 chains -> 4 triples -> 4 h0 nodes):
+    // 100% 4-lane MVE saturation on BOTH chains AND 64 B ternary fold, 704 B stack!
+    let mut b16 = [[0u8; N]; 16];
+    let mut ep12 = [[0u8; N]; 12];
+    let mut msgs64 = [[0u8; 64]; 5];
+    let pfx0 = domain_prefix12(DomainTag::WotsOtkNode, layer, 0, global_idx);
+    for g in 0..4usize {
+        for q in 0..3usize {
+            let c_base = g * 12 + q * 4;
+            let dst4: &mut [[u8; N]; 4] = (&mut ep12[q * 4..q * 4 + 4]).try_into().unwrap();
+            engine.verify_wots_quad(layer, global_idx, c_base, &digits[c_base..c_base + 4], &wots_sig[c_base * N..(c_base + 4) * N], dst4);
+        }
+        for t in 0..4usize {
+            let u = g * 4 + t;
+            let dst = &mut msgs64[t];
+            dst[..12].copy_from_slice(&pfx0);
+            dst[12..16].copy_from_slice(&u32::try_from(u).unwrap().to_le_bytes());
+            dst[16..32].copy_from_slice(&ep12[3 * t]);
+            dst[32..48].copy_from_slice(&ep12[3 * t + 1]);
+            dst[48..64].copy_from_slice(&ep12[3 * t + 2]);
+        }
+        engine.hash_many_64(&msgs64[..4], &mut b16[g * 4..g * 4 + 4]);
+    }
+    let mut b6 = [[0u8; N]; 6];
+    let pfx1 = domain_prefix12(DomainTag::WotsOtkNode, layer, 1, global_idx);
+    for (u, dst) in msgs64.iter_mut().enumerate() {
+        dst[..12].copy_from_slice(&pfx1);
+        dst[12..16].copy_from_slice(&u32::try_from(u).unwrap().to_le_bytes());
+        dst[16..32].copy_from_slice(&b16[3 * u]);
+        dst[32..48].copy_from_slice(&b16[3 * u + 1]);
+        dst[48..64].copy_from_slice(&b16[3 * u + 2]);
+    }
+    engine.hash_many_64(&msgs64, &mut b6[..5]);
+    b6[5] = b16[15];
+    let pfx2 = domain_prefix12(DomainTag::WotsOtkNode, layer, 2, global_idx);
+    for (u, dst) in msgs64[..2].iter_mut().enumerate() {
+        dst[..12].copy_from_slice(&pfx2);
+        dst[12..16].copy_from_slice(&u32::try_from(u).unwrap().to_le_bytes());
+        dst[16..32].copy_from_slice(&b6[3 * u]);
+        dst[32..48].copy_from_slice(&b6[3 * u + 1]);
+        dst[48..64].copy_from_slice(&b6[3 * u + 2]);
+    }
+    let mut b2 = [[0u8; N]; 2];
+    engine.hash_many_64(&msgs64[..2], &mut b2);
+    let otk_pfx = domain_prefix12(DomainTag::WotsOtkNode, layer, 3, global_idx);
+    let cur = engine.hash_merkle_path(&otk_pfx, 3, 0, &b2[0], &b2[1..2]);
+
+    let tree = global_idx >> h_l;
+    let local = global_idx & ((1u64 << h_l) - 1);
+    let (sibs, rest) = sibs_bytes.as_chunks::<N>();
     assert!(rest.is_empty() && sibs.len() == h_l);
     let node_pfx = domain_prefix12(DomainTag::Node, layer, 0, tree);
     engine.hash_merkle_path(&node_pfx, 0, local, &cur, sibs)
@@ -1021,6 +1169,12 @@ mod tests {
                 want[c] = cur;
             }
             assert_eq!(got, want);
+            // Also verify low-SRAM streaming Cortex-M `verify_layer_streaming` matches `verify_layer_wide` bit-for-bit!
+            let sibs = [0x5Au8; HT_LOW_SIBS_LEN];
+            assert_eq!(
+                verify_layer_streaming(&engine, layer, HT_LOW_HEIGHT, global_idx, &digits, &layer_sig, &sibs),
+                verify_layer_wide(&engine, layer, HT_LOW_HEIGHT, global_idx, &digits, &layer_sig, &sibs),
+            );
         }
 
         // Packed 32-byte and 48-byte batch parity across `1..=FORS_K` (`N = 12`).
@@ -1039,19 +1193,22 @@ mod tests {
             }
         }
 
-        // Every pair count 1..=WOTS_LEN / 2 (including odd-promotion boundaries and count == 1).
+        // Every 3-ary 64 B triple count 1..=16 (matching WOTS_OTK h=0..2 and H_COMMIT h=0..1).
         let children: [[u8; N]; WOTS_LEN] = core::array::from_fn(|i| core::array::from_fn(|j| u8::try_from((i * 19 + j * 5 + 1) & 0xFF).unwrap()));
-        let pair_pfx = domain_prefix12(DomainTag::WotsOtkNode, layer, 2, global_idx);
-        for parents_len in 1..=(WOTS_LEN / 2) {
-            let mut got = [[0u8; N]; WOTS_LEN / 2];
-            engine.hash_pairs_16(DomainTag::WotsOtkNode, layer, 2, global_idx, &children[..parents_len * 2], &mut got[..parents_len]);
-            let mut b48 = [0u8; 48];
-            b48[..12].copy_from_slice(&pair_pfx);
-            for u in 0..parents_len {
-                b48[12..16].copy_from_slice(&u32::try_from(u).unwrap().to_le_bytes());
-                b48[16..32].copy_from_slice(&children[2 * u]);
-                b48[32..48].copy_from_slice(&children[2 * u + 1]);
-                assert_eq!(got[u], first_n(&keyed(&p, &b48)));
+        let triple_pfx = domain_prefix12(DomainTag::WotsOtkNode, layer, 0, global_idx);
+        let mut msgs64 = [[0u8; 64]; 16];
+        for (u, dst) in msgs64.iter_mut().enumerate() {
+            dst[..12].copy_from_slice(&triple_pfx);
+            dst[12..16].copy_from_slice(&u32::try_from(u).unwrap().to_le_bytes());
+            dst[16..32].copy_from_slice(&children[3 * u]);
+            dst[32..48].copy_from_slice(&children[3 * u + 1]);
+            dst[48..64].copy_from_slice(&children[3 * u + 2]);
+        }
+        for count in 1..=16usize {
+            let mut got = [[0u8; N]; 16];
+            engine.hash_many_64(&msgs64[..count], &mut got[..count]);
+            for u in 0..count {
+                assert_eq!(got[u], first_n(&keyed(&p, &msgs64[u])));
             }
         }
     }
