@@ -1,67 +1,74 @@
-//! Signet — a Rust implementation of **BLINCS-128-0x5B** (`BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14`,
-//! `PID = 0x5B`), a stateless hash-based post-quantum signature algorithm on BLAKE3.
+//! Signet — stateless post-quantum digital signatures in Rust (`BLINCS-128-0x5B`).
 //!
-//! **Pre-1.0 experimental software (unsupported):** formats, context strings, and APIs may change
-//! incompatibly before 1.0, and no independent human cryptographic audit has been performed.
+//! **Pre-1.0 experimental software (unsupported):** wire formats and APIs may change before 1.0,
+//! and no independent human cryptographic audit has been performed. See `SECURITY.md` for details.
 //!
-//! Designed for post-quantum use with a 128-bit classical security target at up to 2⁴⁰ imprints
-//! per signet (do not imprint more than 2⁴⁰ things with one signet; see `SPEC.md` for bounds).
-//! Runs strictly on the calling thread (`blake3-servil-core = "=0.15.0"`; no background worker
-//! threads) with a 5-layer `(7, 7, 7, 7, 14)` Hypercube `HC16` Winternitz hypertree (`w = 16`,
-//! `len = 36`, exact constant sum `Sigma = 169`, `256 KiB` cached layer-4 internal Merkle nodes)
-//! and a `12 × 2¹²` FORS forest (`6,080`-byte fixed-length imprints).
-//! Supported platforms: Linux (`x86_64`, `aarch64`, `riscv64`) and macOS (`aarch64`).
+//! - **Sizes:** 32-byte verifying key ([`SignetId`]), 6,080-byte signature ([`Imprint`]), 32-byte
+//!   persisted seed (`Signet::seed`).
+//! - **Signing budget:** up to **1 trillion ($10^{12}$)** signatures per key across all copies
+//!   (cap aggregate signing rate × key lifespan; no counters required).
+//! - **Threading & memory:** `Signet` and `Randomness` are `Send + Sync` and run strictly on the
+//!   calling thread (zero background threads). Secret material is not zeroized on drop; it stays
+//!   in process memory until exit.
+//! - **Embedded `#![no_std]`:** disable default features (`default-features = false`) for
+//!   [`CompactSignet`] (`<16 KiB` SRAM), or use standalone `signet-verify` for verify-only code.
 //!
-//! Because a cryptographic key is a transferable bearer authority rather than a person's handwritten
-//! signature, this API calls the secret a `Signet` (or [`CompactSignet`] in `#![no_std]` builds), its 32-byte self-certifying identifier a
-//! [`SignetId`] (which names which signet you mean and verifies its imprints), and the 6,080-byte
-//! proof an [`Imprint`]. Pass a domain-separating [`Context`] (either a variable-length `0..=255` B
-//! label mapped via `BLAKE3_derive_key("BLINCS-ctx32-v1", ctx)`, with [`Context::EMPTY`] mapping to
-//! `0^32`, or a raw 32-byte normative `ctx32` via [`Context::from_ctx32`]) and the original message
-//! bytes or stream directly. Verification hashes the message in a single pass.
+//! Because a cryptographic key is a transferable bearer authority rather than a person's
+//! handwritten signature, this API calls the signing key a `Signet` (or [`CompactSignet`] in
+//! `#![no_std]`), its 32-byte verifying key a [`SignetId`], and each 6,080-byte signature an
+//! [`Imprint`]. Pass a protocol-specific [`Context`] label (up to 255 bytes via [`Context::new`],
+//! or a raw 32-byte value via [`Context::from_ctx32`]) and the original message or stream.
 //!
-//! **Physical glitch hardening:** By default, signing runs full pre-release `Verify` before
-//! returning an imprint. For physically exposed deployments where voltage, clock, or
-//! laser glitch attacks are in scope, enable the **`glitch-hardening`** Cargo feature (off by
-//! default): it runs two independent signing passes and verifies constant-time equality before
-//! pre-release `Verify`.
+//! Enable Cargo feature **`glitch-hardening`** (off by default) on physically exposed hardware to
+//! run two independent signing passes and compare them in constant time before self-verification.
 //!
 //! ```no_run
+//! use std::io::ErrorKind;
 //! use signet::{Context, Randomness, Signet, SignetId};
 //!
 //! const RELEASE_CTX: Context<'static> = Context::new(b"example.org release manifest v1");
 //!
-//! Randomness::create("/path/to/signet.salt")?;
-//! let randomness = Randomness::initialize("/path/to/signet.salt")?;
+//! // Provision the per-host randomness state file once; rotate on every startup.
+//! match Randomness::create("/var/lib/myapp/signet.salt") {
+//!     Ok(()) => {}
+//!     Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+//!     Err(e) => return Err(e.into()),
+//! }
+//! let randomness = Randomness::initialize("/var/lib/myapp/signet.salt")?;
+//!
+//! // First run: generate a key, store `seed` (32 B) privately, and distribute `expected_publisher`.
 //! let publisher = Signet::generate(&randomness)?;
+//! let seed = *publisher.seed();
 //! let expected_publisher: SignetId = publisher.id();
 //!
-//! let imprint = publisher.imprint(&randomness, RELEASE_CTX, b"hello, BLINCS");
-//! expected_publisher.verify(RELEASE_CTX, b"hello, BLINCS", &imprint)?;
+//! // Subsequent runs: reload the same signing key from its 32-byte seed.
+//! let publisher = Signet::from_seed(&seed);
 //!
-//! // Streaming or structured messages push bytes into a `Sink` (which implements `std::io::Write`).
-//! // Signing calls `produce` twice (`H_SALT`, then `H_MSG` in parallel with a keyed `H_SALT`
-//! // re-check); verification streams once.
+//! let imprint = publisher.imprint(&randomness, RELEASE_CTX, b"hello, world");
+//! expected_publisher.verify(RELEASE_CTX, b"hello, world", &imprint)?;
+//!
+//! // Streaming: `imprint_with` calls the closure twice (returning `StreamChanged` if the bytes
+//! // differ); `verify_with` reads the stream once.
 //! let streamed = publisher.imprint_with(&randomness, RELEASE_CTX, |sink| {
 //!     sink.update(b"hello, ");
-//!     sink.update(b"BLINCS");
+//!     sink.update(b"world");
 //!     Ok::<(), std::io::Error>(())
 //! })?;
 //! expected_publisher.verify_with(RELEASE_CTX, &streamed, |sink| {
-//!     std::io::copy(&mut &b"hello, BLINCS"[..], sink)?;
+//!     std::io::copy(&mut &b"hello, world"[..], sink)?;
 //!     Ok::<(), std::io::Error>(())
 //! })?;
 //!
-//! // A valid imprint from a different signet or a different context must be rejected.
+//! // A valid imprint from a different key or context is rejected.
 //! let other = Signet::generate(&randomness)?;
-//! let other_imprint = other.imprint(&randomness, RELEASE_CTX, b"hello, BLINCS");
-//! assert!(expected_publisher.verify(RELEASE_CTX, b"hello, BLINCS", &other_imprint).is_err());
-//! assert!(expected_publisher.verify(Context::new(b"other-protocol"), b"hello, BLINCS", &imprint).is_err());
+//! let other_imprint = other.imprint(&randomness, RELEASE_CTX, b"hello, world");
+//! assert!(expected_publisher.verify(RELEASE_CTX, b"hello, world", &other_imprint).is_err());
+//! assert!(expected_publisher.verify(Context::new(b"other-protocol"), b"hello, world", &imprint).is_err());
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 #![cfg_attr(not(feature = "std"), no_std)]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod coding;
 mod compact;
@@ -92,7 +99,7 @@ use engine::Dispatch;
 use few_time::fors_verify;
 use one_time::verify_layer;
 #[cfg(feature = "std")]
-use one_time::{build_top_cache, sign_superwave};
+use one_time::{TopCache, build_top_cache, sign_superwave};
 use params::{
     BottomAddr, CTX_CTX32, FORS_SECTION_LEN, Layer, N, PublicKey, SALT_LEN, WIRE_FORS_OFF, derive_key, ensure_init, h_subset_input, kdf_msg_input, keyed,
 };
@@ -285,12 +292,30 @@ impl From<io::Error> for ImprintError<io::Error> {
     }
 }
 
+#[inline]
 pub(crate) fn ct_eq_n(a: &[u8; N], b: &[u8; N]) -> bool {
-    constant_time_eq::constant_time_eq_16(a, b)
+    let mut pa = [0u8; 32];
+    let mut pb = [0u8; 32];
+    pa[..N].copy_from_slice(a);
+    pb[..N].copy_from_slice(b);
+    blake3_servil_core::Hash::from_bytes(pa) == blake3_servil_core::Hash::from_bytes(pb)
 }
 
+#[inline]
 pub(crate) fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
-    constant_time_eq::constant_time_eq_32(a, b)
+    blake3_servil_core::Hash::from_bytes(*a) == blake3_servil_core::Hash::from_bytes(*b)
+}
+
+#[cfg(all(feature = "std", feature = "glitch-hardening"))]
+fn ct_eq_imprint(a: &[u8; IMPRINT_LEN], b: &[u8; IMPRINT_LEN]) -> bool {
+    let (ac, ar) = a.as_chunks::<32>();
+    let (bc, br) = b.as_chunks::<32>();
+    assert!(ar.is_empty() && br.is_empty());
+    let mut eq = true;
+    for (ca, cb) in ac.iter().zip(bc.iter()) {
+        eq &= ct_eq_32(ca, cb);
+    }
+    eq
 }
 
 fn fmt_hex(f: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
@@ -472,13 +497,13 @@ impl SignetId {
 }
 
 /// A `BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14` (`PID = 0x5B`) signet (bearer authority derived from
-/// a 32-byte master seed, retaining the `256 KiB` cached layer-4 internal Merkle nodes in memory).
+/// a 32-byte master seed, retaining the `258 KiB` 2-level van Emde Boas layer-4 internal Merkle cache).
 #[cfg(feature = "std")]
 pub struct Signet {
     seed: [u8; SEED_LEN],
     secret_key: SecretKey,
     id: SignetId,
-    top_cache: Box<[[u8; N]]>,
+    top_cache: TopCache,
 }
 
 #[cfg(feature = "std")]
@@ -499,10 +524,11 @@ pub(crate) fn generate_seed(local: &[u8; 32], os: &[u8; 32]) -> [u8; SEED_LEN] {
 
 #[cfg(feature = "std")]
 impl Signet {
-    /// Generate a fresh signet by mixing a domain-separated draw from `randomness` with fresh OS
-    /// randomness (`getrandom`). Persist [`Signet::seed`] securely if you need to reload this signet.
+    /// Generate a fresh signet by mixing a domain-separated ratcheting draw from `randomness`
+    /// with fresh OS cryptographic randomness (`getrandom`). Persist [`Signet::seed`] securely
+    /// if you need to reload this signet.
     pub fn generate(randomness: &Randomness) -> io::Result<Self> {
-        let seed = generate_seed(&randomness.draw_for_keygen(), &read_os_randomness()?);
+        let seed = generate_seed(&randomness.draw_for_keygen()?, &read_os_randomness()?);
         Ok(Self::from_seed(&seed))
     }
 
@@ -525,7 +551,7 @@ impl Signet {
 
         let mut id_bytes = [0u8; SIGNET_ID_LEN];
         id_bytes[..N].copy_from_slice(&pk_seed);
-        id_bytes[N..].copy_from_slice(&top_cache[1]);
+        id_bytes[N..].copy_from_slice(top_cache.root());
         Self { seed, secret_key, id: SignetId::from_parts(id_bytes, public_key), top_cache }
     }
 
@@ -552,7 +578,7 @@ impl Signet {
         #[cfg(feature = "glitch-hardening")]
         {
             let sig2 = sign_superwave(&self.secret_key, &self.id.public_key, r, j, &x, &self.top_cache);
-            assert!(constant_time_eq::constant_time_eq(&sig, &sig2), "internal error: glitch-hardening double-sign mismatch detected");
+            assert!(ct_eq_imprint(&sig, &sig2), "internal error: glitch-hardening double-sign mismatch detected");
         }
         Imprint(sig)
     }
@@ -593,33 +619,25 @@ impl Signet {
         Ok(imprint)
     }
 
-    /// Imprint an in-memory `message` under `ctx`, drawing fresh 32-byte `opt_rand` from `randomness`.
+    /// Sign an in-memory `message` under `ctx`, returning a 6,080-byte [`Imprint`].
     ///
-    /// Executes full `Verify(v, ctx32, M, sig)` before returning. Enable
-    /// the optional **`glitch-hardening`** Cargo feature (off by default, recommended for physically
-    /// exposed deployments) to run two independent signing passes and verify constant-time equality
-    /// before pre-release `Verify`. Do not imprint more than 2⁴⁰ things
-    /// with one signet.
+    /// Draws 32 fresh bytes from the OS CSPRNG mixed with `randomness` and self-verifies the
+    /// generated imprint before returning. Panics if the OS CSPRNG fails or self-verification fails.
+    /// Keep aggregate signing below 1 trillion ($10^{12}$) imprints per key (see `SECURITY.md`).
     #[must_use]
     pub fn imprint(&self, randomness: &Randomness, ctx: Context<'_>, message: &[u8]) -> Imprint {
         let opt_rand = randomness.draw();
         self.imprint_with_draw(&opt_rand, ctx, message)
     }
 
-    /// Imprint bytes streamed into [`Sink`] by `produce` under `ctx`, drawing fresh 32-byte
-    /// `opt_rand` from `randomness`.
+    /// Sign bytes streamed into [`Sink`] by `produce` under `ctx`, returning a 6,080-byte [`Imprint`].
     ///
-    /// Because BLINCS hedges the per-imprint salt over the message (`R = H_SALT(K_salt, M)`, then
-    /// `mu = H_MSG(K_1, M)`), `produce` is invoked **twice** and must be a repeatable `Fn` closure
-    /// (for example, opening a fresh reader on each invocation; taking `Fn` rather than `FnMut`
-    /// prevents capturing `&mut reader` and forgetting to rewind). Pass 1 computes `R = H_SALT(K_salt, M)`.
-    /// Pass 2 feeds each chunk simultaneously into `H_MSG(K_1, M)` and a keyed re-check `H_SALT(K_salt, M)`,
-    /// returning `Err(ImprintError::StreamChanged)` fail-closed if the bytes or length changed between
-    /// passes (zero unkeyed hashing, zero extra I/O pass, no panic on external disk mutation).
-    /// Returns `Err(ImprintError::Source(e))` if `produce` fails, and `Err(ImprintError::LengthOverflow)`
-    /// if the stream exceeds `u64::MAX` bytes. Self-verifies the finished imprint against `(R, mu)` without a third stream pass.
-    /// Enable the optional **`glitch-hardening`** Cargo feature for physically exposed deployments.
-    /// Do not imprint more than 2⁴⁰ things with one signet.
+    /// `produce` is called **twice** and must emit identical bytes both times (for example, by
+    /// opening a fresh reader or seeking to byte 0 on each call). Returns
+    /// `Err(ImprintError::StreamChanged)` if the bytes or length change between passes,
+    /// `Err(ImprintError::Source(e))` if `produce` returns an error, or
+    /// `Err(ImprintError::LengthOverflow)` if the stream exceeds `u64::MAX` bytes. Panics if the
+    /// OS CSPRNG fails. Keep aggregate signing below 1 trillion ($10^{12}$) imprints per key.
     pub fn imprint_with<E>(
         &self,
         randomness: &Randomness,

@@ -1,19 +1,14 @@
-//! Compact `#![no_std]`, zero-allocation, `<16 KiB`-SRAM streaming KeyGen and Imprinter
-//! (`CompactSignet`) for `BLINCS-128-0x5B` (`BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14`, `PID = 0x5B`).
+//! Compact `#![no_std]`, zero-allocation, `<16 KiB`-SRAM signer (`CompactSignet`) for
+//! `BLINCS-128-0x5B` on Arm Cortex-M33/M55 microcontrollers and bare-metal 64-bit targets
+//! (`default-features = false`).
 //!
-//! Designed for Arm Cortex-M33 and Cortex-M55/M85 (Helium MVE) microcontrollers as well as
-//! bare-metal 64-bit targets (`default-features = false`), sharing the exact same protocol
-//! constants, domain separation, [`Context`], [`SignetId`], [`Sink`], and verification logic
-//! as the host `std` [`crate::Signet`]:
-//! - Zero heap allocation, zero static RAM (`4 B` `.bss` in `blake3-servil-core`), zero `Drop`.
-//! - Streaming treehash for FORS (16-leaf 4-lane MVE mini-subtrees + 16-node height-4/5 4-lane MVE
-//!   fold) and hypertree layers (4-leaf `48 B`-packed 4-lane MVE `WOTS_OTK` fold for `h = 1..=5`,
-//!   zero scalar tails, `~4.8 KiB` Sign peak stack).
-//! - Supports Flash-resident `256 KiB` layer-4 cache (`Option<&[[u8; 16]; TOP_CACHE_LEN]>` = `0 B`
-//!   SRAM, exact `428,096` compressions matching host `Signet`) AND `0 B` Flash uncached mode.
-//! - Runs pre-release `Verify` by default; enabling Cargo feature `glitch-hardening` adds a second
-//!   independent signing pass into the caller's single `6,080`-byte buffer, comparing 32-byte
-//!   keyed BLAKE3 tags (`0 B` extra signature RAM) before pre-release `Verify`.
+//! Shares the exact wire format, [`Context`], [`SignetId`], [`Sink`], and verification logic as
+//! the host `std` [`crate::Signet`]:
+//! - Zero heap allocation, zero static RAM, `<16 KiB` peak stack during signing.
+//! - Supports an optional Flash-resident `262,128 B` (`16,383`-node) signing cache (`0 B` SRAM)
+//!   for fast signing, or `None` for zero-Flash signing.
+//! - Self-verifies every generated signature before returning; enable Cargo feature
+//!   `glitch-hardening` for double-sign verification with zero extra signature buffer RAM.
 
 use core::fmt;
 
@@ -31,15 +26,16 @@ use crate::params::{
 };
 use crate::{Context, ImprintError, SignetId, Sink, compute_k1, compute_subset_digest, ct_eq_32, ct_eq_n};
 
-/// Number of 16-byte slots in the optional 1-indexed layer-4 Merkle cache (`16,384 × 16 B = 256 KiB`,
-/// with `cache[1] == root` and `cache[0]` unused). Store in Flash (`&'static [[u8; 16]; TOP_CACHE_LEN]`)
-/// for `0 B` SRAM overhead and `428,096`-compression cached signing.
-pub const TOP_CACHE_LEN: usize = HT_TOP_LEAVES;
+/// Number of 16-byte internal nodes in the canonical `BLINCS_SPEC.pdf` §4.3 layer-4 Merkle cache
+/// (`16,383 × 16 B = 262,128 B`), stored in 1-indexed binary-heap order shifted by `-1` so
+/// heap index `j in 1..=16,383` sits at `cache[j - 1]` (`cache[0] == root`). Store in Flash
+/// (`&'static [[u8; 16]; TOP_CACHE_LEN]`) for `0 B` SRAM overhead and `428,096`-compression cached signing.
+pub const TOP_CACHE_LEN: usize = HT_TOP_LEAVES - 1;
 
 /// Compact `#![no_std]` zero-allocation `BLINCS-128-0x5B` signer (`96` bytes, zero heap, `<16 KiB` SRAM).
 ///
 /// Use [`CompactSignet::from_seed`] (or [`CompactSignet::from_seed_with_cache_writer`] to stream
-/// the `256 KiB` layer-4 cache directly into Flash during provisioning), then sign into a
+/// the `262,128 B` signing cache directly into Flash during provisioning), then sign into a
 /// caller-owned `[u8; IMPRINT_LEN]` buffer with [`CompactSignet::imprint_into`] or
 /// [`CompactSignet::imprint_with_into`].
 pub struct CompactSignet {
@@ -61,9 +57,10 @@ impl CompactSignet {
         Self::from_seed_with_cache_writer(seed, |_, _| {})
     }
 
-    /// Derive a compact signet from `seed` and stream every internal node of the `256 KiB` layer-4
-    /// Merkle cache (`heap_idx in 1..TOP_CACHE_LEN`, `16` bytes each) to `emit_cache_node` for
-    /// direct Flash programming (`<4 KiB` working SRAM, `0` heap).
+    /// Derive a compact signet from `seed` and stream every internal node of the canonical
+    /// `262,128 B` layer-4 Merkle cache (`idx in 0..TOP_CACHE_LEN`, where `idx = heap_idx - 1`
+    /// and `idx == 0` is `root`) to `emit_cache_node` for direct Flash programming
+    /// (`<4 KiB` working SRAM, `0` heap).
     #[must_use]
     pub fn from_seed_with_cache_writer(seed: &[u8; SEED_LEN], mut emit_cache_node: impl FnMut(usize, &[u8; N])) -> Self {
         ensure_init();
@@ -73,7 +70,7 @@ impl CompactSignet {
     }
 
     /// Reconstruct a compact signet in constant time (`O(1)`, zero KeyGen compressions) when `seed`
-    /// and its precomputed `id` (or `top_cache[1]`) are already stored in non-volatile memory.
+    /// and its precomputed `id` (or `top_cache[0]`) are already stored in non-volatile memory.
     ///
     /// Asserts that `id` matches `pk_seed` derived from `seed`.
     #[must_use]
@@ -114,7 +111,7 @@ impl CompactSignet {
         sig: &mut [u8; IMPRINT_LEN],
     ) {
         if let Some(cache) = top_cache {
-            assert!(ct_eq_n(&cache[1], self.id.root()), "internal error: layer-4 cache root mismatch");
+            assert!(ct_eq_n(&cache[0], self.id.root()), "internal error: layer-4 cache root mismatch");
         }
         let x = compute_subset_digest(self.id.vk_key(), mu);
         let j = BottomAddr::from_x(&x);
@@ -130,12 +127,13 @@ impl CompactSignet {
         assert!(self.id.verify_mu_bytes(r, mu, sig).is_ok(), "internal error: generated imprint failed self-verification");
     }
 
-    /// Sign an in-memory `message` into caller-owned `sig` (`6,080` B) using `<16 KiB` SRAM.
+    /// Sign an in-memory `message` into caller-owned `sig` (`6,080` bytes) using `<16 KiB` SRAM.
     ///
-    /// Supply fresh 32-byte `opt_rand` from the platform's hardware TRNG / non-volatile RNG state
-    /// (for hedged signing; all-zero `opt_rand` yields deterministic signing). Pass `Some(cache)`
-    /// for Flash-cached `428,096`-compression signing (`0 B` SRAM for cache), or `None` for
-    /// zero-Flash streaming signing. Runs full pre-release `Verify` before returning.
+    /// Supply 32 fresh bytes for `opt_rand` from a 256-bit-strength hardware TRNG / RBG on every
+    /// production signing call, aborting on any RNG error (never substitute a fixed constant in
+    /// production; fixed values are for conformance tests only). Pass `Some(cache)` for a
+    /// Flash-resident `262,128 B` signing cache (`0 B` SRAM; panics if `cache[0] != id.root()`),
+    /// or `None` for zero-Flash signing. Self-verifies before returning.
     pub fn imprint_into(
         &self,
         opt_rand: &[u8; 32],
@@ -153,9 +151,13 @@ impl CompactSignet {
         self.sign_from_mu(&k_salt, &r, &mu, top_cache, sig);
     }
 
-    /// Streaming two-pass signing into caller-owned `sig` (`6,080` B) with keyed Pass-2 `H_SALT`
-    /// re-check (`Fn(&mut Sink)`), returning `Err(ImprintError::StreamChanged)` fail-closed if
-    /// bytes or length changed between passes (`BLINCS_SPEC.pdf` §5.4).
+    /// Streaming two-pass signing into caller-owned `sig` (`6,080` bytes) using `<16 KiB` SRAM.
+    ///
+    /// `produce` is called twice and must emit identical bytes both times (returning
+    /// `Err(ImprintError::StreamChanged)` if the bytes or length differ). Supply 32 fresh bytes
+    /// for `opt_rand` from a 256-bit-strength hardware TRNG / RBG on every production call,
+    /// aborting on any RNG error (see [`Self::imprint_into`]). Pass `Some(cache)` for the
+    /// `262,128 B` Flash cache (panics on root mismatch) or `None` for uncached signing.
     pub fn imprint_with_into<E>(
         &self,
         opt_rand: &[u8; 32],
@@ -345,12 +347,12 @@ fn build_layer4_root_streaming(secret: &SecretKey, public: &PublicKey, emit_cach
 
         let pfx0 = domain_prefix12(DomainTag::Node, Layer::TOP.as_u8(), 0, 0);
         pub_eng.hash_pairs_16(&pfx0, u32::try_from(q * 2).unwrap(), &quad, &mut h1);
-        emit_cache_node((1 << 13) + q * 2, &h1[0]);
-        emit_cache_node((1 << 13) + q * 2 + 1, &h1[1]);
+        emit_cache_node((1 << 13) + q * 2 - 1, &h1[0]);
+        emit_cache_node((1 << 13) + q * 2, &h1[1]);
 
         let pfx1 = domain_prefix12(DomainTag::Node, Layer::TOP.as_u8(), 1, 0);
         pub_eng.hash_pairs_16(&pfx1, u32::try_from(q).unwrap(), &h1, &mut h2);
-        emit_cache_node((1 << 12) + q, &h2[0]);
+        emit_cache_node((1 << 12) + q - 1, &h2[0]);
 
         let mut cur = h2[0];
         let mut idx = q;
@@ -365,7 +367,7 @@ fn build_layer4_root_streaming(secret: &SecretKey, public: &PublicKey, emit_cach
             let mut parent = [[0u8; N]; 1];
             pub_eng.hash_pairs_16(&pfx, u32::try_from(u).unwrap(), &pair, &mut parent);
             cur = parent[0];
-            emit_cache_node((1 << (HT_TOP_HEIGHT - 1 - h)) + u, &cur);
+            emit_cache_node((1 << (HT_TOP_HEIGHT - 1 - h)) + u - 1, &cur);
             idx = u;
         }
         if q + 1 == HT_TOP_LEAVES / 4 {
@@ -655,7 +657,7 @@ fn sign_once(
         for h in 1..HT_TOP_HEIGHT {
             let level_start = 1usize << (HT_TOP_HEIGHT - h);
             let sib_node = (top_local >> h) ^ 1;
-            sig[auth_off + h * N..auth_off + (h + 1) * N].copy_from_slice(&cache[level_start + sib_node]);
+            sig[auth_off + h * N..auth_off + (h + 1) * N].copy_from_slice(&cache[(level_start + sib_node) - 1]);
         }
         let mut active_pairs = [[0u8; 32]; WOTS_PAIRS];
         secret.derive_wots_secret_pairs_one(Layer::TOP, top_i, Dispatch::OnCore, &mut active_pairs);

@@ -18,7 +18,7 @@ src/
   content.rs            Raw keyed-BLAKE3 message hashing (H_SALT, H_MSG) for slices & invariant HRTB streaming Sink
   few_time.rs           12×2^12 FORS forest signer, H_COMMIT_NODE fold, and zero-alloc stack-batched verifier
   one_time.rs           5-layer (7,7,7,7,14) Winternitz hypertree, 256 KiB layer-4 internal cache, SIMD super-wave, zero-alloc verify
-  randomness.rs         Lock-free atomic 32-byte state file (create, initialize) and in-memory opt_rand draws
+  randomness.rs         Atomic 32-byte state file (create, initialize), direct OS CSPRNG FFI, and fast-key-erasure ratcheting opt_rand draws
   test.rs               Unit tests, 13 Section 6 KATs, intermediate KATs, reference/edge vector checks, fuzzing, negative tests
 crates/
   signet-verify/        Standalone #![no_std], zero-alloc, zero-ROM-table verifier
@@ -34,8 +34,8 @@ tools/
   cargo_lock_hashsets.py BLAKE3 + SHA-256 hashset verification over Cargo.lock
   causal_check.py       Causal Testing Half 1: deterministic RED->GREEN test/code diff split check
   test_causal_check.py  7 planted-fault self-tests for causal_check.py
-  controls.py           25 handcrafted planted-fault controls (executed inside a disposable copy)
-  counts.py             Shipped-code safety counts (0 unsafe, 0 debug_assert!, 0 truncation allows, 0 Drop)
+  controls.py           31 handcrafted planted-fault controls (executed inside a disposable copy)
+  counts.py             Shipped-code safety counts (0 unsafe outside src/randomness.rs, 0 debug_assert!, 0 truncation allows, 0 Drop)
   domain_sep.py         Static SPEC-table & dynamic domain-separation / prefix-uniqueness check
   optimize.py           Exact parameter, wire-layout, HC16 table & compression-count checker
   land.py               Exact-commit landing gate
@@ -48,7 +48,7 @@ audits/                 Unedited cross-family review reports
 - **Simplicity & immediate deletion:** prefer one clear mechanism with the fewest runtime cases and fewest new concepts. Finish changes in one landing and delete superseded code immediately.
 - **Types carry their rules:** keep invariants behind private fields, checked constructors, and purpose-built newtypes so invalid states are unwriteable; fail stop in release builds on broken invariants.
 - **Crash-only:** zero explicit `Drop` implementations and no shutdown hooks; verification uses only stack buffers (zero heap allocation after one-time table init).
-- **Zero `unsafe`:** both `signet` and `signet-verify` enforce `#![forbid(unsafe_code)]`.
+- **Minimal audited `unsafe` / zero third-party deps:** root `signet` enforces `#![deny(unsafe_code)]` (allowing only the audited Linux `getrandom(2)` / macOS `getentropy(2)` FFI wrapper in `src/randomness.rs`, checked by `tools/counts.py`), while `crates/signet-verify` enforces `#![forbid(unsafe_code)]`. Neither crate has any third-party dependencies beyond `blake3-servil-core`.
 - **Causal Testing (SSF Manual Ch. 2):** deterministic `RED -> GREEN` split checks (`tools/causal_check.py`) plus single-round cross-family AI semantic fault planting (Rule 2) and handcrafted planted-fault controls (`tools/controls.py`). Declare a `Causal-Mode:` commit trailer when a commit is not a standard bug fix (`fix`, `api`, `perf`, `refactor`).
 - **Terminology:** the algorithm is **BLINCS-128-0x5B (`BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14`, `PID = 0x5B`)**; this codebase/crate is **Signet (`signet`)**; call the 32-byte secret bearer object a **signet** (`Signet`), its 32-byte self-certifying identifier a **signet ID** (`SignetId`), and the 6,080-byte proof an **imprint** (`Imprint`).
 - **Two hashes:** whenever recording or checking a file digest, record both SHA-256 and BLAKE3.

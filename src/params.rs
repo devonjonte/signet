@@ -314,16 +314,6 @@ impl SecretKey {
         tree_hasher(&self.0, dispatch).hash_counter_range(&tmpl, 3, pair_start, out);
     }
 
-    /// Derive all `2,048` FORS secret pairs (`4,096` 16-byte leaf secrets) for FORS tree `tree_r`
-    /// (`0..12`) at `j` via `01 PRF_PAIR` (`hash_counter_range` on calling thread).
-    #[cfg(feature = "std")]
-    pub(crate) fn derive_fors_tree_secret_pairs(&self, j: BottomAddr, tree_r: usize, dispatch: Dispatch, out: &mut [[u8; 32]]) {
-        assert!(tree_r < FORS_K);
-        assert_eq!(out.len(), FORS_T / 2);
-        let start_pair = u32::try_from(tree_r * (FORS_T / 2)).unwrap();
-        self.derive_fors_secret_pairs_range(j, start_pair, dispatch, out);
-    }
-
     /// Derive all `18` Winternitz secret pairs (`36` 16-byte chain starts) for one leaf via `01 PRF_PAIR`.
     pub(crate) fn derive_wots_secret_pairs_one(&self, layer: Layer, global_idx: u64, dispatch: Dispatch, out: &mut [[u8; 32]; WOTS_PAIRS]) {
         let tmpl = domain_header(DomainTag::PrfPair, layer.as_u8(), PRF_ROLE_WOTS, global_idx, 0);

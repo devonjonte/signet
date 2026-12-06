@@ -1,8 +1,8 @@
 //! Encoding and bit-extraction primitives for `BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14` (`PID = 0x5B`):
 //! - Deterministic Hypercube constant-sum Winternitz unranking (`HC16`: `w = 16, len = 36, Sigma = 169`,
-//!   `BLINCS_SPEC.pdf` §3.2) using a compact reachable-band 2-tier `u128` / `u64` prefix-sum DP table
-//!   initialized once on the heap (`~52 KiB`, zero binary ROM bloat, `< 1 KiB` query stack, zero division)
-//!   with constant-4-step branchless binary search per digit.
+//!   `BLINCS_SPEC.pdf` §3.2) using a forward-access-order reachable-band 2-tier `u128` / `u64` prefix-sum
+//!   DP table initialized once on the heap (`~56 KiB`, zero binary ROM bloat, `< 1 KiB` query stack, zero division)
+//!   with 2-level `4 x 4` parallel prefix-sum search per digit.
 //! - LSB-first 12-bit FORS index extraction from `X[8..26]` (`k = 12, a = 12`, `BLINCS_SPEC.pdf` §3.1).
 
 #[cfg(feature = "std")]
@@ -37,11 +37,18 @@ struct Band {
 
 #[cfg(feature = "std")]
 #[inline]
-const fn row_band(m: usize) -> (usize, usize) {
-    let s_lo = WOTS_SIGMA.saturating_sub(MAX_STEP * (WOTS_LEN - m));
+const fn u128_row_storage(m: usize) -> (usize, usize, usize) {
+    // At row `m`, `c = 35 - m` prior digits have been chosen (`v[0] <= 14`, `v[1..c] <= 15`),
+    // so `s_rem >= s_lo_reach = max(0, 169 - (15 * c - 1))`. The 17-entry window reads
+    // `P[m, s_rem - 16..=s_rem]`, needing only `pad = max(0, 16 - s_lo_reach)` leading zero
+    // sentinels before `P[m, store_lo..=s_hi]`.
+    let c = (WOTS_LEN - 1) - m;
+    let s_lo_reach = WOTS_SIGMA.saturating_sub(MAX_STEP * c - 1);
+    let store_lo = s_lo_reach.saturating_sub(WOTS_W);
+    let pad = WOTS_W.saturating_sub(s_lo_reach);
     let max_sum = MAX_STEP * m;
     let s_hi = if max_sum < WOTS_SIGMA { max_sum } else { WOTS_SIGMA };
-    (s_lo, s_hi)
+    (store_lo, s_hi, pad)
 }
 
 #[cfg(feature = "std")]
@@ -49,15 +56,15 @@ struct Hc16Table {
     /// Exclusive cumulative prior counts at `c = 0` (`m = 35, s_rem = 169`):
     /// `row35_prev[d] = sum_{0 <= k < d} T[35, 169 - k]` for `d in 0..=14` (`row35_prev[0] = 0`).
     row35_prev: [u128; ROW35_MAX_D + 1],
-    /// Reachable-band inclusive prefix sums for rows `m = 1..=16` (`2,107 * 8 B = ~16.5 KiB`),
-    /// each band preceded by `WOTS_W = 16` zero sentinels so every 17-entry query window
-    /// `[hi - 16..=hi]` has fixed length 17 with zero bounds checks during binary search.
-    psum_u64: Box<[u64]>,
-    bands_u64: [Band; U64_MAX_M - U64_MIN_M + 1],
-    /// Reachable-band inclusive prefix sums for rows `m = 17..=34` (`2,633 * 16 B = ~41.1 KiB`),
-    /// each band preceded by `WOTS_W = 16` zero sentinels.
+    /// Forward-access-order reachable-band inclusive prefix sums for rows `m = 34` down to `17`
+    /// (`2,468 * 16 B = ~38.6 KiB`), indexed by `off = U128_MAX_M - m` so `encode_wots` streams
+    /// strictly forward through memory with the hardware prefetcher.
     psum_u128: Box<[u128]>,
     bands_u128: [Band; U128_MAX_M - U128_MIN_M + 1],
+    /// Forward-access-order reachable-band inclusive prefix sums for rows `m = 16` down to `1`
+    /// (`2,107 * 8 B = ~16.5 KiB`), indexed by `off = U64_MAX_M - m`.
+    psum_u64: Box<[u64]>,
+    bands_u64: [Band; U64_MAX_M - U64_MIN_M + 1],
     #[cfg(test)]
     row35_full: Box<[u128; S_LEN]>,
 }
@@ -65,18 +72,21 @@ struct Hc16Table {
 #[cfg(feature = "std")]
 impl Hc16Table {
     fn build() -> Self {
+        let mut psum_u128 = Vec::with_capacity(2_468);
+        let mut bands_u128 = [Band { off: 0, s_lo: 0 }; U128_MAX_M - U128_MIN_M + 1];
         let mut psum_u64 = Vec::with_capacity(2_107);
         let mut bands_u64 = [Band { off: 0, s_lo: 0 }; U64_MAX_M - U64_MIN_M + 1];
-        let mut psum_u128 = Vec::with_capacity(2_633);
-        let mut bands_u128 = [Band { off: 0, s_lo: 0 }; U128_MAX_M - U128_MIN_M + 1];
         let mut row35_prev = [0u128; ROW35_MAX_D + 1];
 
-        // Heap-allocated 2-row scratch (`2.7 KiB` each) keeps runtime query stack `< 1 KiB`.
-        let mut prev = vec![0u128; S_LEN];
-        let mut cur = vec![0u128; S_LEN];
-        prev[0] = 1;
-
+        // Compute rows `m = 1..=35` once on the heap (`~95 KiB` temporary), then pack into
+        // forward access order (`m = 34 -> 17`, `m = 16 -> 1`) so every query streams forward.
+        let mut rows: Vec<Vec<u128>> = Vec::with_capacity(WOTS_LEN);
+        let mut row0 = vec![0u128; S_LEN];
+        row0[0] = 1;
+        rows.push(row0);
         for m in 1..WOTS_LEN {
+            let prev = &rows[m - 1];
+            let mut cur = vec![0u128; S_LEN];
             let mut running = 0u128;
             for s in 0..S_LEN {
                 running = running.checked_add(prev[s]).expect("HC16 u128 overflow");
@@ -85,56 +95,61 @@ impl Hc16Table {
                 }
                 cur[s] = running;
             }
-            if m <= U64_MAX_M {
-                let (s_lo, s_hi) = row_band(m);
-                // Store 16 leading zeros (`s_lo - 16 .. s_lo - 1`), then `P[m, s_lo..=s_hi]`.
-                // `band.off` points directly to `P[m, s_lo]` so `hi = band.off + (s - s_lo)` always has `hi >= 16`.
-                psum_u64.extend_from_slice(&[0u64; WOTS_W]);
-                bands_u64[m - U64_MIN_M] = Band { off: u16::try_from(psum_u64.len()).unwrap(), s_lo: u16::try_from(s_lo).unwrap() };
-                let mut acc = 0u64;
-                for &val in &cur[s_lo..=s_hi] {
-                    acc = acc.checked_add(u64::try_from(val).expect("T[m<=16, s] fits u64")).expect("P[m<=16, s] fits u64");
-                    psum_u64.push(acc);
-                }
-            } else if m <= U128_MAX_M {
-                let (s_lo, s_hi) = row_band(m);
-                psum_u128.extend_from_slice(&[0u128; WOTS_W]);
-                bands_u128[m - U128_MIN_M] = Band { off: u16::try_from(psum_u128.len()).unwrap(), s_lo: u16::try_from(s_lo).unwrap() };
-                let mut acc = 0u128;
-                for &val in &cur[s_lo..=s_hi] {
-                    if m == U128_MIN_M {
-                        assert!(val <= u128::from(u64::MAX), "T[17, s] fits u64");
-                    }
-                    acc = acc.checked_add(val).expect("P[m<=34, s] fits u128");
-                    psum_u128.push(acc);
-                }
-            } else {
-                // Row m = 35 (c = 0, fixed s_rem = 169): store exact cumulative prior sums for d = 0..=14
-                // and verify `sum_{d=0..=14} T[35, 169 - d] >= 2^128` (which implies `T[36, 169] >= 2^128`
-                // and guarantees `v[0] <= 14` for every 128-bit input `y`).
-                let mut acc = 0u128;
-                for (d, slot) in row35_prev.iter_mut().enumerate() {
-                    *slot = acc;
-                    if d < ROW35_MAX_D {
-                        acc = acc.checked_add(cur[WOTS_SIGMA - d]).expect("row35_prev[0..=14] fits u128");
-                    }
-                }
-                let (_, carry_d14) = acc.overflowing_add(cur[WOTS_SIGMA - ROW35_MAX_D]);
-                assert!(carry_d14, "HC16 invariant sum_{{d=0..=14}} T[35, 169 - d] >= 2^128 violated");
-            }
-            core::mem::swap(&mut prev, &mut cur);
+            rows.push(cur);
         }
 
-        // `prev` now holds row `m = 35` after final swap.
+        // Row m = 35 (c = 0, fixed s_rem = 169): cumulative prior sums for d = 0..=14.
+        let row35 = &rows[WOTS_LEN - 1];
+        let mut acc35 = 0u128;
+        for (d, slot) in row35_prev.iter_mut().enumerate() {
+            *slot = acc35;
+            if d < ROW35_MAX_D {
+                acc35 = acc35.checked_add(row35[WOTS_SIGMA - d]).expect("row35_prev[0..=14] fits u128");
+            }
+        }
+        let (_, carry_d14) = acc35.overflowing_add(row35[WOTS_SIGMA - ROW35_MAX_D]);
+        assert!(carry_d14, "HC16 invariant sum_{{d=0..=14}} T[35, 169 - d] >= 2^128 violated");
+
+        // Phase 1 rows in forward access order: m = 34 down to 17.
+        for (off, band_slot) in bands_u128.iter_mut().enumerate() {
+            let m = U128_MAX_M - off;
+            let cur = &rows[m];
+            let (store_lo, s_hi, pad) = u128_row_storage(m);
+            psum_u128.resize(psum_u128.len() + pad, 0u128);
+            *band_slot = Band { off: u16::try_from(psum_u128.len()).unwrap(), s_lo: u16::try_from(store_lo).unwrap() };
+            let mut acc = 0u128;
+            for &val in &cur[store_lo..=s_hi] {
+                if m == U128_MIN_M {
+                    assert!(val <= u128::from(u64::MAX), "T[17, s] fits u64");
+                }
+                acc = acc.checked_add(val).expect("P[m<=34, s] fits u128");
+                psum_u128.push(acc);
+            }
+        }
+
+        // Phase 2 rows in forward access order: m = 16 down to 1.
+        for (off, band_slot) in bands_u64.iter_mut().enumerate() {
+            let m = U64_MAX_M - off;
+            let cur = &rows[m];
+            let s_hi = (MAX_STEP * m).min(WOTS_SIGMA);
+            psum_u64.extend_from_slice(&[0u64; WOTS_W]);
+            *band_slot = Band { off: u16::try_from(psum_u64.len()).unwrap(), s_lo: 0 };
+            let mut acc = 0u64;
+            for &val in &cur[..=s_hi] {
+                acc = acc.checked_add(u64::try_from(val).expect("T[m<=16, s] fits u64")).expect("P[m<=16, s] fits u64");
+                psum_u64.push(acc);
+            }
+        }
+
         #[cfg(test)]
-        let row35_full = Box::new(<[u128; S_LEN]>::try_from(prev.as_slice()).unwrap());
+        let row35_full = Box::new(<[u128; S_LEN]>::try_from(row35.as_slice()).unwrap());
 
         Self {
             row35_prev,
-            psum_u64: psum_u64.into_boxed_slice(),
-            bands_u64,
             psum_u128: psum_u128.into_boxed_slice(),
             bands_u128,
+            psum_u64: psum_u64.into_boxed_slice(),
+            bands_u64,
             #[cfg(test)]
             row35_full,
         }
@@ -293,15 +308,14 @@ pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
     v[0] = u8::try_from(d0).unwrap();
     let mut s_rem = WOTS_SIGMA - d0;
 
-    // Phase 1: c = 1..=18 (m = 34..=17) in native `u128` via 2-level 4x4 fixed-window search.
+    // Phase 1: c = 1..=18 (m = 34..=17) in native `u128` via forward-streaming 2-level 4x4 search.
     // For m >= 17, `15 * m >= 255 > 169`, so `d_min == 0` and `s_hi_eff == s_rem` unconditionally.
     for (off, dst) in v[1..19].iter_mut().enumerate() {
         if s_rem == 0 {
             assert_eq!(r128, 0);
             return v;
         }
-        let m = U128_MAX_M - off;
-        let band = table.bands_u128[m - U128_MIN_M];
+        let band = table.bands_u128[off];
         let hi_idx = usize::from(band.off) + (s_rem - usize::from(band.s_lo));
         let win: &[u128; WOTS_W + 1] = table.psum_u128[hi_idx - WOTS_W..=hi_idx].try_into().unwrap();
         let target = win[WOTS_W].checked_sub(r128).expect("HC16 rank within slice bound");
@@ -318,14 +332,14 @@ pub(crate) fn encode_wots(y: &[u8; N]) -> [u8; WOTS_LEN] {
     }
     let mut r64 = u64::try_from(r128).unwrap();
 
-    // Phase 2: c = 19..=34 (m = 16..=1) in native `u64` via 2-level 4x4 fixed-window search.
+    // Phase 2: c = 19..=34 (m = 16..=1) in native `u64` via forward-streaming 2-level 4x4 search.
     for (off, dst) in v[19..35].iter_mut().enumerate() {
         if s_rem == 0 {
             assert_eq!(r64, 0);
             return v;
         }
         let m = U64_MAX_M - off;
-        let band = table.bands_u64[m - U64_MIN_M];
+        let band = table.bands_u64[off];
         let d_min = s_rem.saturating_sub(MAX_STEP * m);
         let hi_idx = usize::from(band.off) + (s_rem - d_min - usize::from(band.s_lo));
         let win: &[u64; WOTS_W + 1] = table.psum_u64[hi_idx - WOTS_W..=hi_idx].try_into().unwrap();
@@ -392,22 +406,23 @@ mod tests {
                 }
                 full[m][s] = acc;
             }
-            let (s_lo, s_hi) = row_band(m);
             if m <= U64_MAX_M {
-                let b = table.bands_u64[m - U64_MIN_M];
-                assert_eq!(usize::from(b.s_lo), s_lo);
+                let s_hi = (MAX_STEP * m).min(WOTS_SIGMA);
+                let b = table.bands_u64[U64_MAX_M - m];
+                assert_eq!(usize::from(b.s_lo), 0);
                 assert_eq!(&table.psum_u64[usize::from(b.off) - WOTS_W..usize::from(b.off)], &[0u64; WOTS_W]);
                 let mut acc = 0u128;
-                for (off, &want) in full[m][s_lo..=s_hi].iter().enumerate() {
+                for (off, &want) in full[m][..=s_hi].iter().enumerate() {
                     acc += want;
                     assert_eq!(u128::from(table.psum_u64[usize::from(b.off) + off]), acc);
                 }
             } else if m <= U128_MAX_M {
-                let b = table.bands_u128[m - U128_MIN_M];
-                assert_eq!(usize::from(b.s_lo), s_lo);
-                assert_eq!(&table.psum_u128[usize::from(b.off) - WOTS_W..usize::from(b.off)], &[0u128; WOTS_W]);
+                let (store_lo, s_hi, pad) = u128_row_storage(m);
+                let b = table.bands_u128[U128_MAX_M - m];
+                assert_eq!(usize::from(b.s_lo), store_lo);
+                assert_eq!(&table.psum_u128[usize::from(b.off) - pad..usize::from(b.off)], &vec![0u128; pad][..]);
                 let mut acc = 0u128;
-                for (off, &want) in full[m][s_lo..=s_hi].iter().enumerate() {
+                for (off, &want) in full[m][store_lo..=s_hi].iter().enumerate() {
                     acc += want;
                     assert_eq!(table.psum_u128[usize::from(b.off) + off], acc);
                 }

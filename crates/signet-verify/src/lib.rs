@@ -663,7 +663,11 @@ impl SignetId {
         let val0 = fors_verify(&engine, j, &x, imprint.fors());
         let node = verify_hypertree(&engine, j, val0, imprint);
 
-        if constant_time_eq::constant_time_eq_16(&node, &root) { Ok(()) } else { Err(InvalidImprint) }
+        let mut pa = [0u8; 32];
+        let mut pb = [0u8; 32];
+        pa[..N].copy_from_slice(&node);
+        pb[..N].copy_from_slice(&root);
+        if blake3_servil_core::Hash::from_bytes(pa) == blake3_servil_core::Hash::from_bytes(pb) { Ok(()) } else { Err(InvalidImprint) }
     }
 }
 

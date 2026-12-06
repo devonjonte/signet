@@ -1,6 +1,6 @@
 # BLINCS-128-0x5B Specification (`BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14`, `PID = 0x5B`)
 
-> **Pre-1.0 — Experimental & Unsupported.** This document specifies Signet's implementation of **`BLINCS-128-0x5B`** (normative suite **`BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14`**, **`PID = 0x5B`**, [`BLINCS_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/download/v2026.12/BLINCS_SPEC.pdf), SHA-256 `ab7c1d5ee8e56c29c1facba241d2be353127a03ca484beca129f31c77f3486df`, BLAKE3 `ea186a60cfec3d21db1517e43d700f7b0d6333cba13f4160b83f82da53357d9a`, cross-verified against `blincs_0x5b_kat.json`), plus Signet's deterministic 32-byte master-seed expansion, variable-length `Context` mapping, and lock-free local randomness state file. **Note on crash-only memory retention:** Signet intentionally preserves its crash-only / zero-`Drop` policy (Nothing is wiped on drop). **No independent human cryptographic audit has been performed.** Do not rely on Signet / BLINCS-128-0x5B to protect production assets.
+> **Pre-1.0 — Experimental & Unsupported.** This document specifies Signet's implementation of **`BLINCS-128-0x5B`** (normative suite **`BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14`**, **`PID = 0x5B`**, [`BLINCS_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/download/v2026.12/BLINCS_SPEC.pdf), SHA-256 `fe46609b01391e9152f008c9e8556d2fc7830809a0785e3bbbb34320602af19b`, BLAKE3 `1bb897ad1801342b202b19411aed082b901e5f1dbfb03cd07e229b1b7744c4d4`, cross-verified against `blincs_0x5b_kat.json`), plus Signet's deterministic 32-byte master-seed expansion, variable-length `Context` mapping, and lock-free local randomness state file with per-call OS CSPRNG + fast-key-erasure ratcheting. **Note on crash-only memory retention:** Signet intentionally preserves its crash-only / zero-`Drop` policy (Nothing is wiped on drop). **No independent human cryptographic audit has been performed.** Do not rely on Signet / BLINCS-128-0x5B to protect production assets.
 
 ---
 
@@ -133,7 +133,7 @@ At layer `l in 0..5` with cumulative shift `s_l = 7 * l` (`[0, 7, 14, 21, 28]`):
   2. Read `R = sig[0..32)`. Derive `K_v = KDF_VK(P; root)` (cached in `signet::SignetId`), `K_1 = KDF_MSG(K_v; R, ctx32)`, stream raw `M` **once** to compute `mu = H_MSG(K_1; M)`, compute `X = H_SUBSET(K_v; mu)`, and parse `J = low_42(X[0..8])` and `x_0..x_11` from `X[8..26]`.
   3. Verify the 12 FORS records (`[32..2528)`) -> `root_0..11` -> `val_0`.
   4. Verify hypertree layers `l = 0..5` (`[2528..6080)`) -> `val_5`.
-  5. Accept iff `constant_time_eq_16(val_5, v[16..32))`.
+  5. Accept iff constant-time equality (`blake3_servil_core::Hash::eq` over 0-padded 32-byte values) holds between `val_5` and `v[16..32)`.
 
 ### 5.2 Exact Wire Layout (`6,080` Bytes, Zero Padding Bits, 64-Byte Multiple)
 
@@ -157,11 +157,11 @@ At layer `l in 0..5` with cumulative shift `s_l = 7 * l` (`[0, 7, 14, 21, 28]`):
 
 ## 6. Signer Randomness State File (Signet)
 
-Signet's lock-free `Randomness` generator supplies 32-byte `opt_rand` draws from a private 32-byte regular state file (`0600` on Unix):
+Signet's `Randomness` generator supplies 32-byte `opt_rand` draws by combining fresh per-call OS cryptographic randomness (`getrandom(2)` / `getentropy`) with a fast-key-erasure ratcheting key seeded from a private 32-byte regular state file (`0600` on Unix):
 - `mix_pool(prior_salt, system, pid, clock) = Derive(MIX, prefix || system || le32(pid) || clock)`, where `prefix = 0x00` if `prior_salt` is absent else `0x20 || prior_salt`.
 - `expand_pool(pool) = (Derive(NEXT_SEED, pool), Derive(RUN_KEY, pool), Derive(KEYGEN_KEY, pool))`.
-- Per-imprint draw `count` (`u64`, checked increment panicking on exhaustion): `Keyed(run_key, le64(count))`.
-- Keygen draw: `Keyed(keygen_key, le64(count))`.
+- Per-imprint draw (`count: u64`, checked increment panicking on exhaustion): draw 32 fresh bytes `os` from the OS CSPRNG (panicking fail-closed on OS RNG error per `BLINCS_SPEC.pdf` §5 item 3), compute `out[0..64] = KeyedXOF(run_key, os || le64(count))`, overwrite `run_key = out[0..32]` (fast key erasure), and return `out[32..64]` as `opt_rand`.
+- Keygen draw: draw 32 fresh bytes `os` from the OS CSPRNG (returning `io::Error` on failure), compute `out[0..64] = KeyedXOF(keygen_key, os || le64(count))`, overwrite `keygen_key = out[0..32]`, and return `out[32..64]`.
 
 ---
 

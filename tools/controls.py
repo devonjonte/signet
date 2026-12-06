@@ -50,10 +50,10 @@ CONTROLS = [
         "every_signature_region_is_checked",
     ),
     (
-        "verify_mu rejects mismatched serialized R against expected_r",
+        "verify_mu_bytes rejects mismatched serialized R against expected_r",
         "src/lib.rs",
-        "        if !ct_eq_32(imprint.salt(), expected_r) {\n            return Err(InvalidImprint);\n        }",
-        "        let _ = expected_r;",
+        "        if !ct_eq_32(salt, expected_r) {\n            return Err(InvalidImprint);\n        }",
+        "        let _ = (salt, expected_r);",
         "verify_mu_rejects_mismatched_salt",
     ),
     (
@@ -157,8 +157,8 @@ CONTROLS = [
     (
         "Randomness::draw panics instead of wrapping at u64::MAX",
         "src/randomness.rs",
-        '        self.count.try_update(Ordering::Relaxed, Ordering::Relaxed, |c| c.checked_add(1)).expect("randomness draw counter exhausted")',
-        "        self.count.fetch_add(1, Ordering::Relaxed)",
+        '        st.count = st.count.checked_add(1).expect("randomness draw counter exhausted");',
+        "        st.count = st.count.wrapping_add(1);",
         "randomness_draw_panics_on_counter_exhaustion",
     ),
     (
@@ -171,8 +171,8 @@ CONTROLS = [
     (
         "signet-verify top-root constant-time equality check",
         "crates/signet-verify/src/lib.rs",
-        "        if constant_time_eq::constant_time_eq_16(&node, &root) { Ok(()) } else { Err(InvalidImprint) }",
-        "        let _ = (node, root);\n        Ok(())",
+        "        if blake3_servil_core::Hash::from_bytes(pa) == blake3_servil_core::Hash::from_bytes(pb) { Ok(()) } else { Err(InvalidImprint) }",
+        "        let _ = (pa, pb);\n        Ok(())",
         "reference_and_edge_vectors_verify_oneshot_and_streamed",
     ),
     (
@@ -209,6 +209,27 @@ CONTROLS = [
         "        let x = compute_subset_digest(&self.k_v, mu);\n        let j = BottomAddr::from_x(&x);",
         "        let x = compute_subset_digest(&self.k_v, mu);\n        let j = BottomAddr::from_x(mu);",
         "spec_pid5b_kats_full_conformance",
+    ),
+    (
+        "Randomness::ratchet_draw mixes per-call OS CSPRNG bytes into XOF input",
+        "src/randomness.rs",
+        "        input[..32].copy_from_slice(&os_bytes);",
+        "        let _ = os_bytes;",
+        "randomness_mix_matches_python_reference",
+    ),
+    (
+        "Randomness::ratchet_draw overwrites ratcheting key in place (fast key erasure)",
+        "src/randomness.rs",
+        "        key.copy_from_slice(&out[..32]);",
+        "        let _ = &out[..32];",
+        "randomness_mix_matches_python_reference",
+    ),
+    (
+        "CompactSignet::sign_from_mu panics when layer-4 cache[0] != id.root()",
+        "src/compact.rs",
+        '        if let Some(cache) = top_cache {\n            assert!(ct_eq_n(&cache[0], self.id.root()), "internal error: layer-4 cache root mismatch");\n        }',
+        "        let _ = top_cache;",
+        "compact_signet_rejects_mismatched_cache_root",
     ),
 ]
 

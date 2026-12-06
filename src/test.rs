@@ -719,10 +719,17 @@ fn randomness_mix_matches_python_reference() {
     assert_ne!(mix_pool(Some(&prior), &system, pid, b"other-clock"), pool);
 
     let r = Randomness::from_keys_at(run_key, keygen_key, 0);
-    assert_eq!(to_hex(&r.draw()), "6371148f39d4c4b1db3157415242e067b62b55f2f91a7b7fb79f957f658e3e46");
+    let os_fixed = [0x42u8; 32];
+    let d0 = r.draw_with_os(Ok(os_fixed));
+    assert_ne!(r.run_key_snapshot(), run_key, "run_key must ratchet (fast key erasure) on every draw");
+    let d1 = r.draw_with_os(Ok(os_fixed));
+    assert_ne!(d0, d1, "repeated OS entropy must still yield distinct ratcheted draws");
+    let r_other_os = Randomness::from_keys_at(run_key, keygen_key, 0);
+    assert_ne!(r_other_os.draw_with_os(Ok([0x43u8; 32])), d0, "distinct OS entropy must change draw output");
     assert_ne!(r.draw(), r.draw());
     let rk = Randomness::from_keys_at(run_key, keygen_key, 0);
-    assert_eq!(to_hex(&rk.draw_for_keygen()), "f23c0dcdc1454dabea35bc0dd65c494d14a810cd4208ee8fbe5829f0775fa14c");
+    assert_ne!(rk.draw_for_keygen_with_os(os_fixed), d0, "keygen key must remain domain-separated from run key");
+    assert_ne!(rk.draw_for_keygen().unwrap(), rk.draw_for_keygen().unwrap());
 
     let mut frag32 = FragmentedReader::new(&[0x55u8; SEED_FILE_LEN], 5, 2);
     assert_eq!(read_exact_seed(&mut frag32).unwrap(), [0x55u8; SEED_FILE_LEN]);
@@ -741,6 +748,14 @@ fn randomness_draw_panics_on_counter_exhaustion() {
     ensure_init();
     let r = Randomness::from_keys_at([1u8; 32], [2u8; 32], u64::MAX);
     let _ = r.draw();
+}
+
+#[test]
+#[should_panic(expected = "OS cryptographic randomness failed")]
+fn randomness_draw_panics_fail_closed_on_os_rng_error() {
+    ensure_init();
+    let r = Randomness::from_keys_at([1u8; 32], [2u8; 32], 0);
+    let _ = r.draw_with_os(Err(io::Error::other("simulated OS CSPRNG failure")));
 }
 
 #[test]
@@ -1300,10 +1315,12 @@ fn compact_signet_matches_host_signet_byte_for_byte() {
         cache[idx] = *node;
         written += 1;
     });
-    assert_eq!(written, TOP_CACHE_LEN - 1);
+    assert_eq!(TOP_CACHE_LEN, 16_383);
+    assert_eq!(core::mem::size_of::<[[u8; N]; TOP_CACHE_LEN]>(), 262_128);
+    assert_eq!(written, TOP_CACHE_LEN);
     assert_eq!(compact.id(), host.id());
     assert_eq!(compact.seed(), host.seed());
-    assert_eq!(&cache[1][..], &host.id().as_bytes()[N..]);
+    assert_eq!(&cache[0][..], &host.id().as_bytes()[N..]);
 
     // O(1) reconstruction from seed + precomputed SignetId
     let compact_fast = CompactSignet::from_seed_and_id(&seed, compact.id());
@@ -1342,4 +1359,19 @@ fn compact_signet_matches_host_signet_byte_for_byte() {
     let mut sig_uncached = [0u8; IMPRINT_LEN];
     compact_fast.imprint_into(&opt_rand, ctx, msg, None, &mut sig_uncached);
     assert_eq!(&sig_uncached, expected.as_bytes());
+}
+
+#[test]
+#[should_panic(expected = "layer-4 cache root mismatch")]
+fn compact_signet_rejects_mismatched_cache_root() {
+    use crate::{CompactSignet, TOP_CACHE_LEN};
+
+    let seed = [0x42u8; SEED_LEN];
+    let mut cache = Box::new([[0u8; N]; TOP_CACHE_LEN]);
+    let compact = CompactSignet::from_seed_with_cache_writer(&seed, |idx, node| {
+        cache[idx] = *node;
+    });
+    cache[0][0] ^= 0x01;
+    let mut sig = [0u8; IMPRINT_LEN];
+    compact.imprint_into(&[0x17u8; 32], Context::new(b"bad-cache"), b"msg", Some(&cache), &mut sig);
 }
