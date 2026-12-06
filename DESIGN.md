@@ -1,12 +1,12 @@
-# BLINCS-160-0x5D (`BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14`, `PID = 0x5D`) and Signet design rationale
+# BLINCS-160-0x5D (`BLINCS-BLAKE3-q1e12-192-hc16-f16-7-7-7-7-14`, `PID = 0x5D`) and Signet design rationale
 
-This document records why **`BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14` (`PID = 0x5D`)** and this Signet variant are structured the way they are: the 160-bit single-user classical security target, 24-byte (`192`-bit = `6 × u32` = `3 × u64`) tree nodes sitting directly on unmodified BLAKE3's 64-byte single-compression ceiling, the `16 × 2^{12}` FORS + 5-layer `(7, 7, 7, 7, 14)` Hypercube constant-sum Winternitz (`HC16`, `w = 16, len = 52, Sigma = 270`, `12,272` bytes, zero checksum chains, zero grinding, zero-variance verification), joint `(J, xs)` derivation from `X = H_SUBSET(K_v; mu)`, single-compression 40/64-byte public tree domains, `K_v = KDF_VK(P; root)` derivation, hedged message randomization with single-pass verification, the lock-free state file, and crash-only engineering choices. For the normative byte-level specification, see [`SPEC.md`](SPEC.md) and [`BLINCS160_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/tag/v2026.12).
+This document records why **`BLINCS-BLAKE3-q1e12-192-hc16-f16-7-7-7-7-14` (`PID = 0x5D`)** and this Signet variant are structured the way they are: the 160-bit single-user classical security target, 24-byte (`192`-bit = `6 × u32` = `3 × u64`) tree nodes sitting directly on unmodified BLAKE3's 64-byte single-compression ceiling, the `16 × 2^{12}` FORS + 5-layer `(7, 7, 7, 7, 14)` Hypercube constant-sum Winternitz (`HC16`, `w = 16, len = 52, Sigma = 270`, `12,272` bytes, zero checksum chains, zero grinding, zero-variance verification), joint `(J, xs)` derivation from `X = H_SUBSET(K_v; mu)`, single-compression 40/64-byte public tree domains, `K_v = KDF_VK(P; root)` derivation, hedged message randomization with single-pass verification, the lock-free state file, and crash-only engineering choices. For the normative byte-level specification, see [`SPEC.md`](SPEC.md) and [`BLINCS160_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/tag/v2026.12).
 
 ---
 
 ## 1. Goals and threat model
 
-BLINCS-160-0x5D targets **160-bit single-user classical EU-CMA/SUF-CMA security** at $q_s \le 2^{40}$ while keeping every public tree and subset call inside a single 64-byte BLAKE3 compression:
+BLINCS-160-0x5D targets **160-bit single-user classical EU-CMA/SUF-CMA security** at $q_s \le 10^{12}$ while keeping every public tree and subset call inside a single 64-byte BLAKE3 compression:
 
 - **Pure BLAKE3 (`KEYED_HASH` + single-block 48-byte XOF for `PRF_PAIR` + `DERIVE_KEY`):** security rests strictly on BLAKE3 and this SPHINCS-family hash-based signature construction.
 - **Exact 64-byte single-compression ceiling (`n = 24 B = 6 × u32 = 3 × u64`):** every public node, chain state, and FORS secret is 24 bytes (`192` bits); all public hashes (`40 B` for `FORS_LEAF`/`CHAIN_STEP`/`KDF_VK`, `64 B` exact for `WOTS_OTK_NODE`/`NODE`/`H_COMMIT_NODE`/`H_SUBSET`) execute in **1 BLAKE3 compression**.

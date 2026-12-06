@@ -1,6 +1,6 @@
 // EDUCATIONAL / SPECIFICATION-CONFORMANCE REFERENCE ONLY — FOR READING, NOT PRODUCTION EXECUTION.
 //
-// BLINCS-160 (BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14, PID = 0x5D) verifier.
+// BLINCS-160 (BLINCS-BLAKE3-q1e12-192-hc16-f16-7-7-7-7-14, PID = 0x5D) verifier.
 // Runs without dependencies under Node 24 native TypeScript type-stripping.
 
 import { readFileSync } from "node:fs";
@@ -79,7 +79,7 @@ const enc = new TextEncoder();
 export const derive = (ctx: string, m: Uint8Array): Uint8Array =>
   b3(toWords(b3(IV, DK_CTX, enc.encode(ctx)), 0, 32, 8), DK_MAT, m);
 
-// ---------------- BLINCS-160 (BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14, PID = 0x5D) ----------------
+// ---------------- BLINCS-160 (BLINCS-BLAKE3-q1e12-192-hc16-f16-7-7-7-7-14, PID = 0x5D) ----------------
 const PID = 0x5d, N = 24, VK_LEN = 48, SALT_LEN = 32, SIG_LEN = 12272, MAX_CTX = 255;
 const HT_HEIGHTS = [7, 7, 7, 7, 14] as const;
 const HT_SHIFTS = [0n, 7n, 14n, 21n, 28n] as const;

@@ -1,6 +1,6 @@
-# BLINCS-160-0x5D Specification (`BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14`, `PID = 0x5D`)
+# BLINCS-160-0x5D Specification (`BLINCS-BLAKE3-q1e12-192-hc16-f16-7-7-7-7-14`, `PID = 0x5D`)
 
-> **Pre-1.0 — Experimental & Unsupported.** This document specifies Signet's implementation of the normative **`BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14` (`BLINCS-160-0x5D`, `PID = 0x5D`)** specification ([`BLINCS160_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/tag/v2026.12), `blincs-paper` release `v2026.12`, conformance KAT `blincs160_0x5d_kat.json` SHA-256 `7f1fe633bf0dbe63428b9e37898f7ea1da7cc446a1e92ed48f967efc83c61053`, BLAKE3 `8a55af74a9352d11c1c51c129de1b15bc90ca346d75df6f7b7b5ff9297f2fe85`), plus Signet's deterministic 32-byte master-seed expansion, variable-length `Context` mapping, and lock-free local randomness state file. Signet intentionally preserves its crash-only / zero-`Drop` policy (Nothing is wiped on drop). **No independent human cryptographic audit has been performed.** Do not rely on Signet / BLINCS-160-0x5D to protect production assets.
+> **Pre-1.0 — Experimental & Unsupported.** This document specifies Signet's implementation of the normative **`BLINCS-BLAKE3-q1e12-192-hc16-f16-7-7-7-7-14` (`BLINCS-160-0x5D`, `PID = 0x5D`)** specification ([`BLINCS160_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/tag/v2026.12), `blincs-paper` release `v2026.12`, conformance KAT `blincs160_0x5d_kat.json` SHA-256 `1ad2b66d8f33f43aad38c4d46c5087492ea690725c133b1da6199fa2410faccf`, BLAKE3 `ab524342702cf0943c0ffbd3684493d62830a410f9f16b5274037a520f16bf03`), plus Signet's deterministic 32-byte master-seed expansion, variable-length `Context` mapping, and lock-free local randomness state file. Signet intentionally preserves its crash-only / zero-`Drop` policy (Nothing is wiped on drop). **No independent human cryptographic audit has been performed.** Do not rely on Signet / BLINCS-160-0x5D to protect production assets.
 
 ---
 
@@ -8,9 +8,9 @@
 
 | Parameter | Value |
 |---|---|
-| Suite identifier | `BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14` |
+| Suite identifier | `BLINCS-BLAKE3-q1e12-192-hc16-f16-7-7-7-7-14` |
 | Protocol identifier byte (`PID`) | `0x5D` |
-| Maximum signing budget $q_s$ | $2^{40}$ signatures per key pair |
+| Maximum signing budget $q_s$ | $10^{12}$ signatures per key pair |
 | Public node, chain state, forest secret width ($n$) | `24` bytes (`192` bits = `6 × u32` = `3 × u64`) |
 | Secret seed $S$, salt $R$, `opt_rand`, context `ctx32`, digest $\mu$, subset digest $X$, derived keys ($\kappa$) | `32` bytes (`256` bits) |
 | Public seed `pk_seed`, public root `root` | `24` bytes each |
@@ -41,9 +41,9 @@ Normative BLINCS-160-0x5D uses `KEYED_HASH` for all 12 core domains in Section 3
 | Name | Context string |
 |---|---|
 | `CTX32` | `"BLINCS-ctx32-v1"` |
-| `SECRET_SEED` | `"Signet BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14 2026-12-05 secret seed"` |
-| `PUBLIC_SEED` | `"Signet BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14 2026-12-05 public seed"` |
-| `GENERATE_SIGNET` | `"Signet BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14 2026-12-05 generate signet"` |
+| `SECRET_SEED` | `"Signet BLINCS-BLAKE3-q1e12-192-hc16-f16-7-7-7-7-14 2026-12-05 secret seed"` |
+| `PUBLIC_SEED` | `"Signet BLINCS-BLAKE3-q1e12-192-hc16-f16-7-7-7-7-14 2026-12-05 public seed"` |
+| `GENERATE_SIGNET` | `"Signet BLINCS-BLAKE3-q1e12-192-hc16-f16-7-7-7-7-14 2026-12-05 generate signet"` |
 | `MIX` | `"Signet 2026-11-28 randomness: mix"` |
 | `NEXT_SEED` | `"Signet 2026-11-28 randomness: next seed"` |
 | `RUN_KEY` | `"Signet 2026-11-28 randomness: key of this run"` |

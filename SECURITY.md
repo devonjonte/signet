@@ -2,7 +2,7 @@
 
 ## Status
 
-> **Pre-1.0 — Experimental & Unsupported.** Signet (`signet 0.1.0`, implementing **BLINCS-160-0x5D** `BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14`, `PID = 0x5D`) is under active development. Its wire format, key-derivation contexts, and APIs may change incompatibly before 1.0, there is no support commitment, and **no independent human cryptographic audit has been performed**. Do not rely on Signet / BLINCS-160-0x5D to protect high-value assets until independent review is complete.
+> **Pre-1.0 — Experimental & Unsupported.** Signet (`signet 0.1.0`, implementing **BLINCS-160-0x5D** `BLINCS-BLAKE3-q1e12-192-hc16-f16-7-7-7-7-14`, `PID = 0x5D`) is under active development. Its wire format, key-derivation contexts, and APIs may change incompatibly before 1.0, there is no support commitment, and **no independent human cryptographic audit has been performed**. Do not rely on Signet / BLINCS-160-0x5D to protect high-value assets until independent review is complete.
 
 ## Reporting a vulnerability
 
@@ -12,7 +12,7 @@ Report suspected security vulnerabilities privately through GitHub's private vul
 
 Full mathematical and operational details are in [`SPEC.md`](SPEC.md) and [`DESIGN.md`](DESIGN.md). Key boundaries callers must uphold:
 
-- **Per-key signing budget:** do not imprint more than $2^{40}$ things (1,099,511,627,776) with one signet. Signet does not enforce this limit across copies of a seed or across runs.
+- **Per-key signing budget:** do not imprint more than $10^{12}$ things (1,000,000,000,000) with one signet. Signet does not enforce this limit across copies of a seed or across runs.
 - **Application domain separation (`Context`):** always pass a distinct, protocol-specific `Context` (`<= 255` B label mapped via `BLAKE3_derive_key("BLINCS-ctx32-v1", ctx)`, or raw 32-byte `Context::from_ctx32`) for each message purpose so imprints from one protocol cannot verify in another under the same `SignetId`. Note that `Context::EMPTY` maps to `0^32` (`Context::from_ctx32(&[0u8; 32])`).
 - **Repeatable streaming producer (`Signet::imprint_with`):** because BLINCS-160-0x5D hedges `R = H_SALT(K_salt; M)` over the message before computing `mu = H_MSG(K_1; M)`, `imprint_with` requires a repeatable `Fn(&mut Sink)` closure (preventing `&mut reader` capture and forgotten rewinds at compile time). Pass 1 computes `R = H_SALT(K_salt; M)`. Pass 2 feeds each chunk simultaneously into `H_MSG(K_1; M)` and a keyed re-check `H_SALT(K_salt; M)`, returning `Err(ImprintError::StreamChanged)` fail-closed if the bytes or length changed between passes (zero unkeyed hashing, zero extra I/O pass, no panic on external disk mutation; `BLINCS160_SPEC.pdf` §5.4).
 - **Physical glitch hardening (`glitch-hardening` feature):** by default, signing executes full pre-release `Verify`. For physically exposed deployments where voltage, clock, or laser glitch attacks are in scope, **enable the `glitch-hardening` Cargo feature** (off by default): it executes two independent signing passes and checks constant-time equality before pre-release `Verify`.
@@ -31,12 +31,12 @@ In Signet's Rust code, every branch and memory index during signing and verifica
 
 Where this repository records digests, it records both SHA-256 and BLAKE3:
 
-- `test_vectors/reference-imprint-1.bin` (`12,272` bytes, `ctx = b"BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14 reference vector v1"`):
-  - SHA-256: `c7379b1564088439382dcd4c190ffed5e90b6844b34186244ee4333bfc5a94f8`
-  - BLAKE3:  `954122b0e1b3e61fdf40de00aa6879b39a3dfbf15824fe4902d5543afe9c6db4`
+- `test_vectors/reference-imprint-1.bin` (`12,272` bytes, `ctx = b"BLINCS-BLAKE3-q1e12-192-hc16-f16-7-7-7-7-14 reference vector v1"`):
+  - SHA-256: `7cabbf7deb29b3982b7ac0c0325c471d8d8fe1d67cc66787ec7cd01edbe9fae1`
+  - BLAKE3:  `54fc8a51bc607152644704543e4915434d7b4c6dccedbd90c486890dfaec6036`
 - `test_vectors/edge-vectors.json` (5 boundary vectors):
-  - SHA-256: `d211671e0d0758e12ddc3b2c886e85ec818192e65b6aa9a18901af5fe24e52ce`
-  - BLAKE3:  `107f1e1da3a83d48ea3b8bebe44f8d9f30101c941f80f25521746bb081fcfb8e`
+  - SHA-256: `70ffafb92ce1d6517fed7636b5ba341d6a6e83c3725b5f6e37f4fad020a2a764`
+  - BLAKE3:  `65a43147fcd523e8b58f5412d1068bf70fd357e153f24c7579886e6af9b34c6f`
 - `test_vectors/blincs160_0x5d_kat.json` (`BLINCS160_SPEC.pdf` `v2026.12`, `PID = 0x5D` §6.2 end-to-end Vectors A, B, C):
-  - SHA-256: `7f1fe633bf0dbe63428b9e37898f7ea1da7cc446a1e92ed48f967efc83c61053`
-  - BLAKE3:  `8a55af74a9352d11c1c51c129de1b15bc90ca346d75df6f7b7b5ff9297f2fe85`
+  - SHA-256: `1ad2b66d8f33f43aad38c4d46c5087492ea690725c133b1da6199fa2410faccf`
+  - BLAKE3:  `ab524342702cf0943c0ffbd3684493d62830a410f9f16b5274037a520f16bf03`

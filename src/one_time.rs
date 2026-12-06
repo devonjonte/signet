@@ -283,7 +283,7 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> Box<[[u
     cache
 }
 
-/// Produce a complete 12,272-byte `BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14` (`PID = 0x5D`)
+/// Produce a complete 12,272-byte `BLINCS-BLAKE3-q1e12-192-hc16-f16-7-7-7-7-14` (`PID = 0x5D`)
 /// signature using a single thread-local L2-resident scratch workspace (zero per-call heap allocations
 /// on warm signing).
 #[inline(never)]

@@ -1,6 +1,6 @@
 # Benchmarks — Signet BLINCS-160-0x5D
 
-Exact single-core counts and benchmark status for **`BLINCS-BLAKE3-q40-192-hc16-f16-7-7-7-7-14`** (**`BLINCS-160-0x5D`**, `PID = 0x5D`, `12,272`-byte imprints, `48`-byte `SignetId`, exact zero-variance `1,875` Verify compressions on 0–64 B messages), wired to native `N = 24` SIMD kernels (`hash_many_xof48`, `hash_chains_40_trunc24`, `hash_chains_varlen_40_trunc24`, `hash_pairs_24_trunc24`, and `hash_merkle_path_24`) in `blake3-servil-core`.
+Exact single-core counts and benchmark status for **`BLINCS-BLAKE3-q1e12-192-hc16-f16-7-7-7-7-14`** (**`BLINCS-160-0x5D`**, `PID = 0x5D`, `12,272`-byte imprints, `48`-byte `SignetId`, exact zero-variance `1,875` Verify compressions on 0–64 B messages), wired to native `N = 24` SIMD kernels (`hash_many_xof48`, `hash_chains_40_trunc24`, `hash_chains_varlen_40_trunc24`, `hash_pairs_24_trunc24`, and `hash_merkle_path_24`) in `blake3-servil-core`.
 
 ## 1. Exact BLAKE3 compression counts (`64 B` message)
 
