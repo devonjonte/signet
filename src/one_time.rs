@@ -378,25 +378,33 @@ fn fold_wots_otk_bulk(engine: &HashEngine, leaves: &[(Layer, u64)], sc: &mut Wot
 }
 
 /// Zero-allocation stack-batched single-leaf `WOTS_OTK_NODE` fold (`48 -> 24 -> 12 -> 6 -> 3 -> 2 -> 1`,
-/// single odd promotion at `h = 4`) via zero-copy `hash_pairs_16_trunc16` with ping-pong buffers.
+/// single odd promotion at `h = 4`) via fused on-core SIMD (`m6-fors-soa`) or zero-copy `hash_pairs_16`.
 fn fold_wots_otk_single(engine: &HashEngine, layer: Layer, global_idx: u64, endpoints: &[[u8; N]; WOTS_LEN]) -> [u8; N] {
+    #[cfg_attr(feature = "m6-fors-soa", allow(unused_mut))]
     let mut prefix = domain_prefix12(DomainTag::WotsOtkNode, layer.as_u8(), 0, global_idx);
-    let mut buf_a = [[0u8; N]; WOTS_PAIRS];
-    let mut buf_b = [[0u8; N]; WOTS_PAIRS / 2];
+    #[cfg(feature = "m6-fors-soa")]
+    {
+        engine.hash_wots_otk48(endpoints, &prefix)
+    }
+    #[cfg(not(feature = "m6-fors-soa"))]
+    {
+        let mut buf_a = [[0u8; N]; WOTS_PAIRS];
+        let mut buf_b = [[0u8; N]; WOTS_PAIRS / 2];
 
-    // h = 0: 48 -> 24 (direct from `endpoints`, zero copy)
-    engine.hash_pairs_16(&prefix, 0, endpoints, &mut buf_a);
-    // h = 1: 24 -> 12 (buf_a -> buf_b)
-    prefix[3] = 1;
-    engine.hash_pairs_16(&prefix, 0, &buf_a, &mut buf_b);
-    // h = 2: 12 -> 6 (buf_b -> buf_a[..6])
-    prefix[3] = 2;
-    engine.hash_pairs_16(&prefix, 0, &buf_b, &mut buf_a[..6]);
-    // h = 3: 6 -> 3 (buf_a[..6] -> buf_b[..3])
-    prefix[3] = 3;
-    engine.hash_pairs_16(&prefix, 0, &buf_a[..6], &mut buf_b[..3]);
-    // h = 4..=5: 3 -> 2 (pair buf_b[0..2], promote buf_b[2]) -> 1 (WOTS public key) via pruned 2-level Merkle climb.
-    engine.hash_merkle_path(&prefix, 4, 0, &buf_b[0], &buf_b[1..3])
+        // h = 0: 48 -> 24 (direct from `endpoints`, zero copy)
+        engine.hash_pairs_16(&prefix, 0, endpoints, &mut buf_a);
+        // h = 1: 24 -> 12 (buf_a -> buf_b)
+        prefix[3] = 1;
+        engine.hash_pairs_16(&prefix, 0, &buf_a, &mut buf_b);
+        // h = 2: 12 -> 6 (buf_b -> buf_a[..6])
+        prefix[3] = 2;
+        engine.hash_pairs_16(&prefix, 0, &buf_b, &mut buf_a[..6]);
+        // h = 3: 6 -> 3 (buf_a[..6] -> buf_b[..3])
+        prefix[3] = 3;
+        engine.hash_pairs_16(&prefix, 0, &buf_a[..6], &mut buf_b[..3]);
+        // h = 4..=5: 3 -> 2 (pair buf_b[0..2], promote buf_b[2]) -> 1 (WOTS public key) via pruned 2-level Merkle climb.
+        engine.hash_merkle_path(&prefix, 4, 0, &buf_b[0], &buf_b[1..3])
+    }
 }
 
 /// Build the `258 KiB` 2-level van Emde Boas layer-4 internal Merkle cache (`h = 1..=14`) using
