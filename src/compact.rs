@@ -1,19 +1,19 @@
 //! Compact `#![no_std]`, zero-allocation, `<16 KiB`-SRAM signer (`CompactSignet`) for
-//! `BLINCS-128-C123` (`PID = 0x5E`) on Arm Cortex-M33/M55 microcontrollers and bare-metal 64-bit targets
+//! `BLINCS-128` (`PID = 0x5F`) on Arm Cortex-M33/M55 microcontrollers and bare-metal 64-bit targets
 //! (`default-features = false`).
 //!
 //! Shares the exact wire format, [`Context`], [`SignetId`], [`Sink`], and verification logic as
 //! the host `std` [`crate::Signet`]:
 //! - Zero heap allocation, zero static RAM, `<16 KiB` peak stack during signing.
-//! - Supports an optional Flash-resident `262,128 B` (`16,383`-node) signing cache (`0 B` SRAM)
-//!   for fast signing, or `None` for zero-Flash signing.
+//! - Supports an optional Flash-resident `264,192 B` (`258 KiB`, `TOP_CACHE_LEN = 16,512` slots,
+//!   2-level van Emde Boas) signing cache (`0 B` SRAM) for fast signing, or `None` for zero-Flash signing.
 //! - Self-verifies every generated signature before returning; enable Cargo feature
 //!   `glitch-hardening` for double-sign verification with zero extra signature buffer RAM.
 
 use core::fmt;
 
 #[cfg(feature = "glitch-hardening")]
-use blake3_servil_core::{Mode, convenience};
+use blake3_servil_core::convenience;
 
 use crate::coding::{encode_wots_compact, extract_fors_indices};
 use crate::content::{hash_message_slice, hash_message_with, hash_message_with_recheck};
@@ -33,10 +33,10 @@ use crate::{Context, ImprintError, SignetId, Sink, compute_k1, compute_subset_di
 /// for `0 B` SRAM overhead, clustering all 7 lower sibling reads inside ONE `4 KiB` Flash block!
 pub const TOP_CACHE_LEN: usize = TOP_CACHE_TOTAL_SLOTS;
 
-/// Compact `#![no_std]` zero-allocation `BLINCS-128-C123` signer (`96` bytes, zero heap, `<16 KiB` SRAM).
+/// Compact `#![no_std]` zero-allocation `BLINCS-128` (`PID = 0x5F`) signer (`96` bytes, zero heap, `<16 KiB` SRAM).
 ///
 /// Use [`CompactSignet::from_seed`] (or [`CompactSignet::from_seed_with_cache_writer`] to stream
-/// the `262,128 B` signing cache directly into Flash during provisioning), then sign into a
+/// the `264,192 B` (`258 KiB`) signing cache directly into Flash during provisioning), then sign into a
 /// caller-owned `[u8; IMPRINT_LEN]` buffer with [`CompactSignet::imprint_into`] or
 /// [`CompactSignet::imprint_with_into`].
 pub struct CompactSignet {
@@ -59,8 +59,8 @@ impl CompactSignet {
     }
 
     /// Derive a compact signet from `seed` and stream every internal node of the canonical
-    /// `262,128 B` layer-4 Merkle cache (`idx in 0..TOP_CACHE_LEN`, where `idx = heap_idx - 1`
-    /// and `idx == 0` is `root`) to `emit_cache_node` for direct Flash programming
+    /// `264,192 B` (`258 KiB`) 2-level van Emde Boas layer-3 Merkle cache (`idx in 1..TOP_CACHE_LEN`,
+    /// where `idx == 1` is `root`) to `emit_cache_node` for direct Flash programming
     /// (`<4 KiB` working SRAM, `0` heap).
     #[must_use]
     pub fn from_seed_with_cache_writer(seed: &[u8; SEED_LEN], mut emit_cache_node: impl FnMut(usize, &[u8; N])) -> Self {
@@ -71,7 +71,7 @@ impl CompactSignet {
     }
 
     /// Reconstruct a compact signet in constant time (`O(1)`, zero KeyGen compressions) when `seed`
-    /// and its precomputed `id` (or `top_cache[0]`) are already stored in non-volatile memory.
+    /// and its precomputed `id` (or `top_cache[1]`) are already stored in non-volatile memory.
     ///
     /// Asserts that `id` matches `pk_seed` derived from `seed`.
     #[must_use]
@@ -86,7 +86,7 @@ impl CompactSignet {
 
     fn from_key_parts(seed: [u8; SEED_LEN], secret_key: SecretKey, pk_seed: [u8; N], emit_cache_node: &mut impl FnMut(usize, &[u8; N])) -> Self {
         let public_key = PublicKey::from_seed(&pk_seed);
-        let root = build_layer4_root_streaming(&secret_key, &public_key, emit_cache_node);
+        let root = build_top_root_streaming(&secret_key, &public_key, emit_cache_node);
         let mut id_bytes = [0u8; SIGNET_ID_LEN];
         id_bytes[..N].copy_from_slice(&pk_seed);
         id_bytes[N..].copy_from_slice(&root);
@@ -103,14 +103,7 @@ impl CompactSignet {
         self.id
     }
 
-    fn sign_from_mu(
-        &self,
-        #[cfg_attr(not(feature = "glitch-hardening"), allow(unused_variables))] k_salt: &[u8; 32],
-        r: &[u8; SALT_LEN],
-        mu: &[u8; 32],
-        top_cache: Option<&[[u8; N]; TOP_CACHE_LEN]>,
-        sig: &mut [u8; IMPRINT_LEN],
-    ) {
+    fn sign_from_mu(&self, r: &[u8; SALT_LEN], mu: &[u8; 32], top_cache: Option<&[[u8; N]; TOP_CACHE_LEN]>, sig: &mut [u8; IMPRINT_LEN]) {
         if let Some(cache) = top_cache {
             assert!(ct_eq_n(&cache[1], self.id.root()), "internal error: layer-3 vEB cache root mismatch");
         }
@@ -120,21 +113,28 @@ impl CompactSignet {
         sign_once(&self.secret_key, &self.id.public_key, r, j, &x, top_cache, sig);
         #[cfg(feature = "glitch-hardening")]
         {
-            let tag1 = *convenience::hash_with(Mode::Keyed(k_salt), sig).as_bytes();
+            let tag1 = *convenience::hash(sig).as_bytes();
             sign_once(&self.secret_key, &self.id.public_key, r, j, &x, top_cache, sig);
-            let tag2 = *convenience::hash_with(Mode::Keyed(k_salt), sig).as_bytes();
-            assert!(ct_eq_32(&tag1, &tag2), "internal error: glitch-hardening double-sign mismatch detected");
+            let tag2 = *convenience::hash(sig).as_bytes();
+            if !ct_eq_32(&tag1, &tag2) {
+                sig.fill(0);
+                panic!("internal error: glitch-hardening double-sign mismatch detected");
+            }
         }
-        assert!(self.id.verify_mu_bytes(r, mu, sig).is_ok(), "internal error: generated imprint failed self-verification");
+        if self.id.verify_mu_bytes(r, mu, sig).is_err() {
+            sig.fill(0);
+            panic!("internal error: generated imprint failed self-verification");
+        }
     }
 
-    /// Sign an in-memory `message` into caller-owned `sig` (`7,360` bytes) using `<16 KiB` SRAM.
+    /// Sign an in-memory `message` into caller-owned `sig` (`6,480` bytes) using `<16 KiB` SRAM.
     ///
     /// Supply 32 fresh bytes for `opt_rand` from a 256-bit-strength hardware TRNG / RBG on every
     /// production signing call, aborting on any RNG error (never substitute a fixed constant in
     /// production; fixed values are for conformance tests only). Pass `Some(cache)` for a
-    /// Flash-resident `262,128 B` signing cache (`0 B` SRAM; panics if `cache[0] != id.root()`),
-    /// or `None` for zero-Flash signing. Self-verifies before returning.
+    /// Flash-resident `264,192 B` (`258 KiB`) signing cache (`0 B` SRAM; panics if `cache[1] != id.root()`),
+    /// or `None` for zero-Flash signing. Self-verifies against `(ctx, message)` before returning
+    /// and clears `sig` before panicking on any internal check failure.
     pub fn imprint_into(
         &self,
         opt_rand: &[u8; 32],
@@ -149,16 +149,20 @@ impl CompactSignet {
         let r = hash_message_slice(&k_salt, message);
         let k_1 = compute_k1(self.id.vk_key(), &r, &ctx32);
         let mu = hash_message_slice(&k_1, message);
-        self.sign_from_mu(&k_salt, &r, &mu, top_cache, sig);
+        self.sign_from_mu(&r, &mu, top_cache, sig);
+        if self.id.verify_bytes(ctx, message, sig).is_err() {
+            sig.fill(0);
+            panic!("internal error: generated imprint failed full self-verification");
+        }
     }
 
-    /// Streaming two-pass signing into caller-owned `sig` (`7,360` bytes) using `<16 KiB` SRAM.
+    /// Streaming two-pass signing into caller-owned `sig` (`6,480` bytes) using `<16 KiB` SRAM.
     ///
     /// `produce` is called twice and must emit identical bytes both times (returning
     /// `Err(ImprintError::StreamChanged)` if the bytes or length differ). Supply 32 fresh bytes
     /// for `opt_rand` from a 256-bit-strength hardware TRNG / RBG on every production call,
     /// aborting on any RNG error (see [`Self::imprint_into`]). Pass `Some(cache)` for the
-    /// `262,128 B` Flash cache (panics on root mismatch) or `None` for uncached signing.
+    /// `264,192 B` (`258 KiB`) Flash cache (panics on root mismatch) or `None` for uncached signing.
     pub fn imprint_with_into<E>(
         &self,
         opt_rand: &[u8; 32],
@@ -180,7 +184,7 @@ impl CompactSignet {
         if len1 != pass2.total_bytes || !ct_eq_32(&r, &pass2.recheck_salt) {
             return Err(ImprintError::StreamChanged);
         }
-        self.sign_from_mu(&k_salt, &r, &pass2.digest, top_cache, sig);
+        self.sign_from_mu(&r, &pass2.digest, top_cache, sig);
         Ok(())
     }
 }
@@ -259,20 +263,8 @@ fn fold_wots_quad_h1_to_pk(pub_eng: &HashEngine, layer: Layer, base_global: u64,
     for (k, leaf_h0) in h0.iter().enumerate() {
         let g = base_global + u64::try_from(k).unwrap();
         let base = k * 5;
-        pack_64(
-            &mut msgs64[k * 2],
-            domain_header(DomainTag::WotsOtkNode, l_u8, 2, g, 0),
-            &out20[base],
-            &out20[base + 1],
-            &out20[base + 2],
-        );
-        pack_64(
-            &mut msgs64[k * 2 + 1],
-            domain_header(DomainTag::WotsOtkNode, l_u8, 2, g, 1),
-            &out20[base + 3],
-            &out20[base + 4],
-            &leaf_h0[15],
-        );
+        pack_64(&mut msgs64[k * 2], domain_header(DomainTag::WotsOtkNode, l_u8, 2, g, 0), &out20[base], &out20[base + 1], &out20[base + 2]);
+        pack_64(&mut msgs64[k * 2 + 1], domain_header(DomainTag::WotsOtkNode, l_u8, 2, g, 1), &out20[base + 3], &out20[base + 4], &leaf_h0[15]);
     }
     pub_eng.hash_many_64(&msgs64[..8], &mut out8);
 
@@ -316,24 +308,12 @@ fn compute_wots_leaf_pk_single(secret: &SecretKey, pub_eng: &HashEngine, layer: 
     let mut msgs64 = [[0u8; 64]; 5];
     let mut b6 = [[0u8; N]; 6];
     for (u, dst) in msgs64.iter_mut().enumerate() {
-        pack_64(
-            dst,
-            domain_header(DomainTag::WotsOtkNode, l_u8, 1, i_global, u32::try_from(u).unwrap()),
-            &h0[3 * u],
-            &h0[3 * u + 1],
-            &h0[3 * u + 2],
-        );
+        pack_64(dst, domain_header(DomainTag::WotsOtkNode, l_u8, 1, i_global, u32::try_from(u).unwrap()), &h0[3 * u], &h0[3 * u + 1], &h0[3 * u + 2]);
     }
     pub_eng.hash_many_64(&msgs64, &mut b6[..5]);
     b6[5] = h0[15];
     for (u, dst) in msgs64[..2].iter_mut().enumerate() {
-        pack_64(
-            dst,
-            domain_header(DomainTag::WotsOtkNode, l_u8, 2, i_global, u32::try_from(u).unwrap()),
-            &b6[3 * u],
-            &b6[3 * u + 1],
-            &b6[3 * u + 2],
-        );
+        pack_64(dst, domain_header(DomainTag::WotsOtkNode, l_u8, 2, i_global, u32::try_from(u).unwrap()), &b6[3 * u], &b6[3 * u + 1], &b6[3 * u + 2]);
     }
     let mut b2 = [[0u8; N]; 2];
     pub_eng.hash_many_64(&msgs64[..2], &mut b2);
@@ -344,7 +324,7 @@ fn compute_wots_leaf_pk_single(secret: &SecretKey, pub_eng: &HashEngine, layer: 
 // ---------- Streaming Layer-4 KeyGen / Top Cache Builder (`<4 KiB` SRAM) ----------
 
 #[inline(never)]
-fn build_layer4_root_streaming(secret: &SecretKey, public: &PublicKey, emit_cache_node: &mut impl FnMut(usize, &[u8; N])) -> [u8; N] {
+fn build_top_root_streaming(secret: &SecretKey, public: &PublicKey, emit_cache_node: &mut impl FnMut(usize, &[u8; N])) -> [u8; N] {
     let pub_eng = public.engine(Dispatch::OnCore);
     let mut stack = [[0u8; N]; HT_TOP_HEIGHT + 1];
     let mut h1 = [[0u8; N]; 2];
@@ -494,9 +474,8 @@ fn sign_subtree_streaming(
     root
 }
 
-/// Build all 12 FORS trees with `<2.5 KiB` working SRAM using 16-leaf 4-lane MVE mini-subtrees
-/// (`h = 0..4`) AND 16-node buffered height-4/5 4-lane MVE folding (`h = 4..6`, converting 2,304
-/// internal FORS hashes from scalar to 4-lane MVE).
+/// Build all 16 FORS trees (`1,024` leaves each) with `<3 KiB` working SRAM using 16-leaf 4-lane MVE mini-subtrees
+/// (`h = 0..4`) AND 16-node buffered height-4..7 4-lane MVE folding.
 #[inline(never)]
 fn fors_sign_streaming(secret: &SecretKey, pub_eng: &HashEngine, j: BottomAddr, x: &[u8; 32], fors_out: &mut [u8; FORS_SECTION_LEN]) -> [u8; N] {
     let indices = extract_fors_indices(x);
@@ -656,7 +635,7 @@ fn sign_once(
     sig[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN].copy_from_slice(r);
     let pub_eng = public.engine(Dispatch::OnCore);
 
-    // 1. FORS streaming sign (`[0..2816)`).
+    // 1. FORS streaming sign (`[32..2848)`).
     let fors_slice: &mut [u8; FORS_SECTION_LEN] = (&mut sig[WIRE_FORS_OFF..WIRE_FORS_OFF + FORS_SECTION_LEN]).try_into().unwrap();
     let mut cur = fors_sign_streaming(secret, &pub_eng, j, x, fors_slice);
 

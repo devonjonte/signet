@@ -19,7 +19,7 @@ cast_possible_wrap = "deny"
 name = "signet"
 version = "0.1.0"
 edition = "2024"
-description = "Signet (BLINCS-128-q10A): Rust implementation of BLINCS-128-q10A (BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14, tentative PID = 0x5F), stateless hash-based post-quantum signatures on BLAKE3."
+description = "Signet (BLINCS-128-0x5F): Rust implementation of BLINCS-128 (BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14, PID = 0x5F), stateless hash-based post-quantum signatures on BLAKE3."
 repository = "https://github.com/servil-software-factory/signet"
 license = "MIT OR Apache-2.0 OR TGPPL-1.0" # OR BOSL-1.0, see LICENSE-BOSL.txt
 readme = "README.md"
@@ -51,8 +51,6 @@ std = []
 # and checks constant-time equality before pre-release Verify. Recommended for physically exposed
 # deployments (such as Cortex-M / HSM signers).
 glitch-hardening = []
-# Opt-in fused on-core NEON / AVX-512 FORS SoA (k=16, a=10) & 3-ary WOTS_OTK kernels (BLAKE3 fork).
-m6-fors-soa = []
 
 [dependencies]
 blake3-servil-core = { version = "=0.15.0", default-features = false }

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Planted-fault positive controls for Signet BLINCS-128-0x5B (BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14, PID = 0x5B).
+"""Planted-fault positive controls for Signet BLINCS-128 (BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14, PID = 0x5F).
 
 Runs all mutations inside a disposable temporary copy (sharing target/ for speed),
 so the main repository checkout is never modified even if interrupted.
 """
 
+import argparse
 import os
 import shutil
 import subprocess
@@ -15,28 +16,28 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CONTROLS = [
     (
-        "HC16 Phase-1 prefix-sum rank update writes remaining r128 in encode_wots()",
+        "HC8 Phase-1 prefix-sum rank update writes remaining r128 in encode_wots()",
         "src/coding.rs",
         "        r128 = win[j] - target;",
         "        let _ = target;",
-        "spec_section_6_1_and_6_3_domain_and_winternitz_kats",
+        "q10a_domain_and_hc8_winternitz_kats",
     ),
     (
-        "HC16 final digit v[35] receives remaining sum s_rem in encode_wots()",
+        "HC8 final digit v[47] receives remaining sum s_rem in encode_wots()",
         "src/coding.rs",
-        "    v[WOTS_LEN - 1] = u8::try_from(s_rem).unwrap();",
+        "    v[WOTS_LEN - 1] = DIGITS[s_rem];",
         "    v[WOTS_LEN - 1] = 0;",
         "coding_winternitz_and_fors_indices_are_exact",
     ),
     (
-        "FORS 12-bit index extraction starts at X[8..26] (not X[0..18]) in extract_fors_indices()",
+        "FORS 10-bit index extraction starts at X[8..28] (not X[0..20]) in extract_fors_indices()",
         "src/coding.rs",
-        "        let base = 8 + pair * 3;",
-        "        let base = pair * 3;",
+        "    let bytes = &x[8..28];",
+        "    let bytes = &x[0..20];",
         "coding_winternitz_and_fors_indices_are_exact",
     ),
     (
-        "42-bit BottomAddr masking in BottomAddr::from_word()",
+        "35-bit BottomAddr masking in BottomAddr::from_word()",
         "src/params.rs",
         "        Self(word & HYPER_MASK)",
         "        Self(word)",
@@ -61,7 +62,7 @@ CONTROLS = [
         "src/params.rs",
         "    out[32..64].copy_from_slice(r);",
         "    let _ = r;",
-        "reference_vector_and_intermediate_kats_match_python_byte_for_byte",
+        "reference_vector_roundtrip_and_determinism",
     ),
     (
         "Application ctx32 bound into KDF_MSG (kdf_msg_input)",
@@ -71,11 +72,25 @@ CONTROLS = [
         "context_validation_ctx32_and_error_contracts",
     ),
     (
-        "H_COMMIT_NODE tail h=2..=3 combines all 3 nodes via hash_merkle_path() in h_commit()",
+        "3-ary H_COMMIT_NODE promotes roots[15] into b6[5] in h_commit()",
         "src/few_time.rs",
-        "    engine.hash_merkle_path(&prefix, 2, 0, &buf_a[0], &buf_a[1..3])",
-        "    let _ = &prefix;\n    buf_a[0]",
+        "    b6[5] = roots[15];",
+        "    b6[5] = [0u8; N];",
         "every_signature_region_is_checked",
+    ),
+    (
+        "3-ary H_COMMIT_NODE final h=2 combines both b2[0] and b2[1] in h_commit()",
+        "src/few_time.rs",
+        "    engine.hash_merkle_path(&prefix, 2, 0, &b2[0], &b2[1..2])",
+        "    let _ = &prefix;\n    b2[0]",
+        "every_signature_region_is_checked",
+    ),
+    (
+        "3-ary WOTS_OTK_NODE promotes b16[15] into b6[5] in fold_wots_otk_single()",
+        "src/one_time.rs",
+        "    b6[5] = b16[15];",
+        "    b6[5] = [0u8; N];",
+        "reference_vector_roundtrip_and_determinism",
     ),
     (
         "Streaming Sink::update feeds bytes into Hasher",
@@ -106,11 +121,18 @@ CONTROLS = [
         "imprint_with_rejects_mismatched_pass_lengths",
     ),
     (
-        "imprint_with rejects producer emitting different bytes of equal length via keyed H_SALT re-check (§5.4)",
+        "imprint_with rejects producer emitting different bytes of equal length via keyed H_SALT re-check",
         "src/lib.rs",
         "        if len1 != pass2.total_bytes || !ct_eq_32(&r, &pass2.recheck_salt) {\n            return Err(ImprintError::StreamChanged);\n        }",
         "        if len1 != pass2.total_bytes {\n            return Err(ImprintError::StreamChanged);\n        }",
         "imprint_with_rejects_mismatched_pass_bytes_of_equal_length",
+    ),
+    (
+        "Randomness::initialize atomically rejects symlinks via O_NOFOLLOW",
+        "src/randomness.rs",
+        "        OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(path).map_err(|e| {",
+        "        OpenOptions::new().read(true).open(path).map_err(|e| {",
+        "hostile_state_path_and_bad_files_are_rejected_without_clobbering",
     ),
     (
         "Randomness::initialize rejects non-regular files (directories/symlinks)",
@@ -173,7 +195,7 @@ CONTROLS = [
         "crates/signet-verify/src/lib.rs",
         "        if blake3_servil_core::Hash::from_bytes(pa) == blake3_servil_core::Hash::from_bytes(pb) { Ok(()) } else { Err(InvalidImprint) }",
         "        let _ = (pa, pb);\n        Ok(())",
-        "reference_and_edge_vectors_verify_oneshot_and_streamed",
+        "reference_edge_and_kat_vectors_verify_oneshot_and_streamed",
     ),
     (
         "signet-verify backend::ensure_init initializes blake3-servil-core",
@@ -187,28 +209,35 @@ CONTROLS = [
         "crates/signet-verify/src/lib.rs",
         "            if ((g >> h) & 1) == 0 {\n                dst[16..32].copy_from_slice(&src[r]);\n                dst[32..48].copy_from_slice(sib);\n            } else {\n                dst[16..32].copy_from_slice(sib);\n                dst[32..48].copy_from_slice(&src[r]);\n            }",
         "            dst[16..32].copy_from_slice(&src[r]);\n            dst[32..48].copy_from_slice(sib);",
-        "reference_and_edge_vectors_verify_oneshot_and_streamed",
+        "reference_edge_and_kat_vectors_verify_oneshot_and_streamed",
+    ),
+    (
+        "signet-verify 3-ary H_COMMIT_NODE promotes cur[15] into b6[5]",
+        "crates/signet-verify/src/lib.rs",
+        "    b6[5] = cur[15];",
+        "    b6[5] = [0u8; N];",
+        "reference_edge_and_kat_vectors_verify_oneshot_and_streamed",
     ),
     (
         "0B KDF_VK binds public root into K_v (kdf_vk_input)",
         "src/params.rs",
         "    out[16..32].copy_from_slice(root);",
         "    let _ = root;",
-        "spec_section_6_1_and_6_3_domain_and_winternitz_kats",
+        "reference_vector_roundtrip_and_determinism",
     ),
     (
         "05 H_SUBSET keys under derived K_v (not raw SignetId v) in verify_mu()",
         "src/lib.rs",
         "        let x = compute_subset_digest(&self.k_v, mu);",
         "        let x = compute_subset_digest(&self.bytes, mu);",
-        "spec_pid5b_kats_full_conformance",
+        "reference_vector_roundtrip_and_determinism",
     ),
     (
         "BottomAddr J is parsed from X = H_SUBSET(K_v; mu) (not mu) in verify_mu()",
         "src/lib.rs",
         "        let x = compute_subset_digest(&self.k_v, mu);\n        let j = BottomAddr::from_x(&x);",
         "        let x = compute_subset_digest(&self.k_v, mu);\n        let j = BottomAddr::from_x(mu);",
-        "spec_pid5b_kats_full_conformance",
+        "reference_vector_roundtrip_and_determinism",
     ),
     (
         "Randomness::ratchet_draw mixes per-call OS CSPRNG bytes into XOF input",
@@ -225,17 +254,28 @@ CONTROLS = [
         "randomness_mix_matches_python_reference",
     ),
     (
-        "CompactSignet::sign_from_mu panics when layer-4 cache[0] != id.root()",
+        "CompactSignet::sign_from_mu panics when layer-3 vEB cache[1] != id.root()",
         "src/compact.rs",
-        '        if let Some(cache) = top_cache {\n            assert!(ct_eq_n(&cache[0], self.id.root()), "internal error: layer-4 cache root mismatch");\n        }',
+        '        if let Some(cache) = top_cache {\n            assert!(ct_eq_n(&cache[1], self.id.root()), "internal error: layer-3 vEB cache root mismatch");\n        }',
         "        let _ = top_cache;",
         "compact_signet_rejects_mismatched_cache_root",
+    ),
+    (
+        "CompactSignet::sign_from_mu wipes caller sig buffer before panicking on self-verification failure",
+        "src/compact.rs",
+        '        if self.id.verify_mu_bytes(r, mu, sig).is_err() {\n            sig.fill(0);\n            panic!("internal error: generated imprint failed self-verification");\n        }',
+        '        if self.id.verify_mu_bytes(r, mu, sig).is_err() {\n            panic!("internal error: generated imprint failed self-verification");\n        }',
+        "compact_signet_clears_output_buffer_when_self_verification_fails",
     ),
 ]
 
 
-def run_nextest(workdir, target_dir, test_filter=None):
-    cmd = ["cargo", "nextest", "run", "--workspace", "--locked", "--no-fail-fast", "--color", "never"]
+def run_nextest(workdir, target_dir, test_filter=None, blake3_path=None):
+    cmd = ["cargo", "nextest", "run", "--workspace", "--no-fail-fast", "--color", "never"]
+    if blake3_path:
+        cmd += ["--config", f'patch.crates-io.blake3-servil-core.path="{blake3_path}"']
+    else:
+        cmd.append("--locked")
     if test_filter is not None:
         cmd += ["-E", f"test(/{test_filter}$/)"]
     env = os.environ.copy()
@@ -244,6 +284,10 @@ def run_nextest(workdir, target_dir, test_filter=None):
 
 
 def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--blake3-path", default=os.environ.get("SIGNET_BLAKE3_PATH"), help="optional local blake3-servil-core checkout patch path")
+    args = p.parse_args()
+
     tmp_root = tempfile.mkdtemp(prefix="signet-controls-")
     work = os.path.join(tmp_root, "work")
     target_dir = os.path.join(tmp_root, "target")
@@ -254,7 +298,7 @@ def main():
             ignore=shutil.ignore_patterns(".git", "target", "bench", "audits", "__pycache__"),
         )
         print("Baseline: checking unmutated tests pass in disposable copy...")
-        base = run_nextest(work, target_dir)
+        base = run_nextest(work, target_dir, blake3_path=args.blake3_path)
         if base.returncode != 0:
             print(base.stdout, file=sys.stderr)
             print("FAIL: baseline tests did not pass", file=sys.stderr)
@@ -269,7 +313,7 @@ def main():
                 return 1
             open(path, "w", encoding="utf-8").write(orig.replace(old, new, 1))
             try:
-                res = run_nextest(work, target_dir, filt)
+                res = run_nextest(work, target_dir, filt, blake3_path=args.blake3_path)
             finally:
                 open(path, "w", encoding="utf-8").write(orig)
             if res.returncode == 0:

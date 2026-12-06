@@ -1,10 +1,10 @@
 use crate::engine::{Dispatch, HashEngine, tree_hasher};
 use blake3_servil_core::{Mode, convenience, initialize};
 
-/// Experimental prototype suite identifier for `BLINCS-128-q10A` (`q = 10^10`, `d = 4 (7,7,7,14)`,
-/// `HC8` + `FORS k=16, a=10` level-major `SoA` + 3-ary 64 B `WOTS_OTK`/`H_COMMIT` + salt-first section-grouped wire).
+/// Normative suite identifier for `BLINCS-128` (`q = 10^10`, `d = 4 (7,7,7,14)`, `H = 35`,
+/// `HC8` + `FORS k=16, a=10` level-major `SoA` + 3-ary 64 B `WOTS_OTK`/`H_COMMIT` + salt-first wire).
 pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14";
-/// Tentative experimental protocol identifier (`PID = 0x5F`, NOT normative).
+/// Normative protocol identifier (`PID = 0x5F`, primary `BLINCS-128`).
 pub const PID: u8 = 0x5F;
 /// Byte length of a `Signet` / [`crate::CompactSignet`] persisted master seed (`32` bytes).
 pub const SEED_LEN: usize = 32;
@@ -88,7 +88,7 @@ pub(crate) const WIRE_SALT_OFF: usize = 0;
 pub(crate) const WIRE_FORS_OFF: usize = WIRE_SALT_OFF + SALT_LEN;
 pub(crate) const WIRE_WOTS_OFF: usize = WIRE_FORS_OFF + FORS_SECTION_LEN;
 pub(crate) const WIRE_HT_SIBS_OFF: usize = WIRE_WOTS_OFF + WOTS_SECTION_LEN;
-/// Byte length of a `BLINCS-128-q10A` [`crate::Imprint`] (`6,480` bytes).
+/// Byte length of a `BLINCS-128` (`PID = 0x5F`) [`crate::Imprint`] (`6,480` bytes).
 pub const IMPRINT_LEN: usize = WIRE_HT_SIBS_OFF + HT_SIBS_SECTION_LEN;
 
 const _: () = {
@@ -105,7 +105,7 @@ const _: () = {
     assert!(IMPRINT_LEN == 6_480);
 };
 
-// Key-derivation contexts (`BLINCS-128-q10A` experimental suite).
+// Key-derivation contexts (`BLINCS-128`, `PID = 0x5F`).
 pub(crate) const CTX_CTX32: &str = "BLINCS-ctx32-v1";
 pub(crate) const CTX_SECRET_SEED: &str = "Signet BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14 2026-12-06 secret seed";
 pub(crate) const CTX_PUBLIC_SEED: &str = "Signet BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14 2026-12-06 public seed";
@@ -209,7 +209,7 @@ pub(crate) fn pack_64(dst: &mut [u8; 64], header: [u8; 16], c0: &[u8; N], c1: &[
     dst[48..64].copy_from_slice(c2);
 }
 
-/// Build the 128-byte input to `03 KDF_SALT(S)`: `5B 03 || 0^30 || v(32) || opt_rand(32) || ctx32(32)`.
+/// Build the 128-byte input to `03 KDF_SALT(S)`: `5F 03 || 0^30 || v(32) || opt_rand(32) || ctx32(32)`.
 #[inline]
 pub(crate) fn kdf_salt_input(vk: &[u8; SIGNET_ID_LEN], opt_rand: &[u8; 32], ctx32: &[u8; CTX32_LEN]) -> [u8; 128] {
     let mut out = [0u8; 128];
@@ -221,7 +221,7 @@ pub(crate) fn kdf_salt_input(vk: &[u8; SIGNET_ID_LEN], opt_rand: &[u8; 32], ctx3
     out
 }
 
-/// Build the 32-byte input to `0B KDF_VK(P)`: `5B 0B || 0^14 || root(16)`.
+/// Build the 32-byte input to `0B KDF_VK(P)`: `5F 0B || 0^14 || root(16)`.
 #[inline]
 pub(crate) fn kdf_vk_input(root: &[u8; N]) -> [u8; 32] {
     let mut out = [0u8; 32];
@@ -231,7 +231,7 @@ pub(crate) fn kdf_vk_input(root: &[u8; N]) -> [u8; 32] {
     out
 }
 
-/// Build the 96-byte input to `04 KDF_MSG(K_v)`: `5B 04 || 0^30 || R(32) || ctx32(32)`.
+/// Build the 96-byte input to `04 KDF_MSG(K_v)`: `5F 04 || 0^30 || R(32) || ctx32(32)`.
 #[inline]
 pub(crate) fn kdf_msg_input(r: &[u8; SALT_LEN], ctx32: &[u8; CTX32_LEN]) -> [u8; 96] {
     let mut out = [0u8; 96];
@@ -242,7 +242,7 @@ pub(crate) fn kdf_msg_input(r: &[u8; SALT_LEN], ctx32: &[u8; CTX32_LEN]) -> [u8;
     out
 }
 
-/// Build the 64-byte single-block input to `05 H_SUBSET(K_v)`: `5B 05 || 0^30 || mu(32)`.
+/// Build the 64-byte single-block input to `05 H_SUBSET(K_v)`: `5F 05 || 0^30 || mu(32)`.
 #[inline]
 pub(crate) fn h_subset_input(mu: &[u8; 32]) -> [u8; 64] {
     let mut out = [0u8; 64];
@@ -326,13 +326,13 @@ impl Layer {
         self.index() * HT_LOW_HEIGHT
     }
 
-    /// 256-byte-aligned byte offset of this layer's 768-byte WOTS block (`2816 + 768 * l`).
+    /// 32-byte-aligned byte offset of this layer's 768-byte WOTS block (`2848 + 768 * l`).
     #[inline]
     pub(crate) const fn wots_offset(self) -> usize {
         WIRE_WOTS_OFF + self.index() * WOTS_LAYER_LEN
     }
 
-    /// Byte offset of this layer's authentication siblings (`5888 + 112 * l`).
+    /// Byte offset of this layer's authentication siblings (`5920 + 112 * l`).
     #[inline]
     pub(crate) const fn sibs_offset(self) -> usize {
         WIRE_HT_SIBS_OFF + self.index() * HT_LOW_SIBS_LEN
@@ -368,13 +368,13 @@ impl SecretKey {
         tree_hasher(&self.0, dispatch).hash_counter_range(&tmpl, 3, pair_start, out);
     }
 
-    /// Derive all `18` Winternitz secret pairs (`36` 16-byte chain starts) for one leaf via `01 PRF_PAIR`.
+    /// Derive all `24` Winternitz secret pairs (`48` 16-byte chain starts) for one leaf via `01 PRF_PAIR`.
     pub(crate) fn derive_wots_secret_pairs_one(&self, layer: Layer, global_idx: u64, dispatch: Dispatch, out: &mut [[u8; 32]; WOTS_PAIRS]) {
         let tmpl = domain_header(DomainTag::PrfPair, layer.as_u8(), PRF_ROLE_WOTS, global_idx, 0);
         tree_hasher(&self.0, dispatch).hash_counter_range(&tmpl, 3, 0, out);
     }
 
-    /// Derive `leaves.len() * 18` Winternitz secret pairs in ONE SIMD `hash_many` call via `01 PRF_PAIR`.
+    /// Derive `leaves.len() * 24` Winternitz secret pairs in ONE SIMD `hash_many` call via `01 PRF_PAIR`.
     #[cfg(feature = "std")]
     pub(crate) fn derive_wots_secret_pairs_many(&self, leaves: &[(Layer, u64)], dispatch: Dispatch, in16: &mut [[u8; 16]], out: &mut [[u8; 32]]) {
         let total = leaves.len() * WOTS_PAIRS;

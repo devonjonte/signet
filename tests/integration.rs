@@ -38,6 +38,7 @@ fn public_api_round_trip_and_python_reference_cross_check() {
     let ctx_hex = to_hex(INT_CTX.as_bytes());
 
     let py = concat!(env!("CARGO_MANIFEST_DIR"), "/reference/blincs.py");
+    let ts = concat!(env!("CARGO_MANIFEST_DIR"), "/reference/blincs.ts");
 
     for (name, len) in [("empty", 0usize), ("small", 43), ("64k", 64 * 1024), ("512k-plus", 512 * 1024 + 123)] {
         let msg: Vec<u8> = (0..len).map(|i| u8::try_from((i * 73 + 11) & 0xff).unwrap()).collect();
@@ -69,6 +70,10 @@ fn public_api_round_trip_and_python_reference_cross_check() {
         let out = Command::new("python3").args([py, "verify", &vk_hex, &ctx_hex, msg_path.to_str().unwrap(), sig_path.to_str().unwrap()]).output().unwrap();
         assert!(out.status.success(), "python reference rejected Rust signature for {name}: {}", String::from_utf8_lossy(&out.stderr));
 
+        let ts_out = Command::new("node").args([ts, "--verify", &vk_hex, &ctx_hex, sig_path.to_str().unwrap(), msg_path.to_str().unwrap()]).output().unwrap();
+        assert!(ts_out.status.success(), "TypeScript reference rejected Rust signature for {name}: {}", String::from_utf8_lossy(&ts_out.stderr));
+        assert_eq!(String::from_utf8_lossy(&ts_out.stdout).trim(), "true");
+
         let mut bad = *sig.as_bytes();
         bad[100] ^= 1;
         let bad_path = dir.join(format!("{name}.bad.sig"));
@@ -77,9 +82,13 @@ fn public_api_round_trip_and_python_reference_cross_check() {
         assert_eq!(bad_out.status.code(), Some(1), "python reference did not exit 1 for tampered {name}");
         assert_eq!(String::from_utf8_lossy(&bad_out.stdout).trim(), "INVALID", "unexpected python stdout for tampered {name}");
         assert!(bad_out.stderr.is_empty(), "python reference emitted stderr on tampered {name}: {}", String::from_utf8_lossy(&bad_out.stderr));
+
+        let ts_bad = Command::new("node").args([ts, "--verify", &vk_hex, &ctx_hex, bad_path.to_str().unwrap(), msg_path.to_str().unwrap()]).output().unwrap();
+        assert_eq!(ts_bad.status.code(), Some(1), "TypeScript reference did not exit 1 for tampered {name}");
+        assert_eq!(String::from_utf8_lossy(&ts_bad.stdout).trim(), "false");
     }
 
-    // Raw 32-byte normative ctx32 round-trip across Rust, signet-verify, and Python.
+    // Raw 32-byte normative ctx32 round-trip across Rust, signet-verify, Python, and TypeScript.
     let raw_c: [u8; 32] = core::array::from_fn(|i| u8::try_from(0x40 + i).unwrap());
     let raw_ctx = Context::from_ctx32(&raw_c);
     let raw_sig = publisher.imprint(&rng, raw_ctx, b"raw-ctx32-msg");
@@ -95,6 +104,11 @@ fn public_api_round_trip_and_python_reference_cross_check() {
         .output()
         .unwrap();
     assert!(raw_out.status.success(), "python verify-ctx32 failed: {}", String::from_utf8_lossy(&raw_out.stderr));
+    let ts_raw = Command::new("node")
+        .args([ts, "--verify-ctx32", &vk_hex, &to_hex(&raw_c), raw_sig_path.to_str().unwrap(), raw_msg_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(ts_raw.status.success(), "TypeScript verify-ctx32 failed: {}", String::from_utf8_lossy(&ts_raw.stderr));
 
     // Two signatures of the same message have distinct salts (different opt_rand draws).
     let s1 = publisher.imprint(&rng, INT_CTX, b"same message");
@@ -124,17 +138,13 @@ fn reference_vector_verifies_via_public_api() {
     let seed: [u8; SEED_LEN] = core::array::from_fn(|i| u8::try_from(i).unwrap());
     let sk = Signet::from_seed(&seed);
     let expected_publisher = sk.id();
-    let dir = temp_dir("ref-vec");
-    let state_file = dir.join("signet.salt");
-    Randomness::create(&state_file).unwrap();
-    let rng = Randomness::initialize(&state_file).unwrap();
-    let sig = sk.imprint(&rng, REF_CTX, b"hello, BLINCS");
-    assert_eq!(sig.as_bytes().len(), signet::IMPRINT_LEN);
+    assert_eq!(to_hex(expected_publisher.as_bytes()), "3e3f9d117f96e384a922fe7274b29fc7c199a8947cf1455f3a7ee380ab75c5eb");
+    let checked_in = include_bytes!("../test_vectors/reference-imprint-1.bin");
+    let sig = Imprint::try_from(checked_in.as_slice()).unwrap();
     expected_publisher.verify(REF_CTX, b"hello, BLINCS", &sig).unwrap();
     assert_eq!(expected_publisher.verify(REF_CTX, b"hello, blincs", &sig), Err(InvalidImprint));
     assert_eq!(expected_publisher.verify(Context::EMPTY, b"hello, BLINCS", &sig), Err(InvalidImprint));
     let raw = *sig.as_bytes();
     let rt = Imprint::try_from(raw.as_slice()).unwrap();
     assert_eq!(rt, sig);
-    let _ = fs::remove_dir_all(&dir);
 }

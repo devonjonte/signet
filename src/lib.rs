@@ -1,12 +1,14 @@
-//! Signet — stateless post-quantum digital signatures in Rust (`BLINCS-128-q10A`, `PID = 0x5F`).
+//! Signet — stateless post-quantum digital signatures in Rust (`BLINCS-128`, `PID = 0x5F`).
 //!
 //! **Pre-1.0 experimental software (unsupported):** wire formats and APIs may change before 1.0,
 //! and no independent human cryptographic audit has been performed. See `SECURITY.md` for details.
 //!
 //! - **Sizes:** 32-byte verifying key ([`SignetId`]), 6,480-byte signature ([`Imprint`]), 32-byte
 //!   persisted seed (`Signet::seed`).
-//! - **Signing budget:** up to **1 trillion ($10^{12}$)** signatures per key across all copies
-//!   (cap aggregate signing rate × key lifespan; no counters required).
+//! - **Signing budget:** up to **10 billion ($10^{10}$)** signatures per key across all copies
+//!   (`137.5` bits classical security at $10^{10}$; degrades gracefully to $\ge 96$ bits through
+//!   $3.65 \times 10^{11}$ and $\ge 80$ bits through $9.01 \times 10^{11}$; cap aggregate signing
+//!   rate × key lifespan; no counters required).
 //! - **Threading & memory:** `Signet` and `Randomness` are `Send + Sync` and run strictly on the
 //!   calling thread (zero background threads). Secret material is not zeroized on drop; it stays
 //!   in process memory until exit.
@@ -500,7 +502,7 @@ impl SignetId {
     }
 }
 
-/// A `BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-7-7-7-14` (`PID = 0x5F`) signet (bearer authority derived from
+/// A `BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14` (`PID = 0x5F`) signet (bearer authority derived from
 /// a 32-byte master seed, retaining the `258 KiB` 2-level van Emde Boas layer-3 internal Merkle cache).
 #[cfg(feature = "std")]
 pub struct Signet {
@@ -537,7 +539,7 @@ impl Signet {
     }
 
     /// Derive a signet from a persisted 32-byte master `seed`, deriving independent uniform
-    /// `(S, pk_seed)` and building the `256 KiB` cached layer-4 internal Merkle tree on the
+    /// `(S, pk_seed)` and building the `258 KiB` cached layer-3 internal Merkle tree on the
     /// calling thread.
     ///
     /// Performs no entropy check on `seed`. For creating new signets, use [`Signet::generate`].
@@ -623,25 +625,25 @@ impl Signet {
         Ok(imprint)
     }
 
-    /// Sign an in-memory `message` under `ctx`, returning a 7,360-byte [`Imprint`].
+    /// Sign an in-memory `message` under `ctx`, returning a 6,480-byte [`Imprint`].
     ///
     /// Draws 32 fresh bytes from the OS CSPRNG mixed with `randomness` and self-verifies the
     /// generated imprint before returning. Panics if the OS CSPRNG fails or self-verification fails.
-    /// Keep aggregate signing below 1 trillion ($10^{12}$) imprints per key (see `SECURITY.md`).
+    /// Keep aggregate signing below 10 billion ($10^{10}$) imprints per key (see `SECURITY.md`).
     #[must_use]
     pub fn imprint(&self, randomness: &Randomness, ctx: Context<'_>, message: &[u8]) -> Imprint {
         let opt_rand = randomness.draw();
         self.imprint_with_draw(&opt_rand, ctx, message)
     }
 
-    /// Sign bytes streamed into [`Sink`] by `produce` under `ctx`, returning a 7,360-byte [`Imprint`].
+    /// Sign bytes streamed into [`Sink`] by `produce` under `ctx`, returning a 6,480-byte [`Imprint`].
     ///
     /// `produce` is called **twice** and must emit identical bytes both times (for example, by
     /// opening a fresh reader or seeking to byte 0 on each call). Returns
     /// `Err(ImprintError::StreamChanged)` if the bytes or length change between passes,
     /// `Err(ImprintError::Source(e))` if `produce` returns an error, or
     /// `Err(ImprintError::LengthOverflow)` if the stream exceeds `u64::MAX` bytes. Panics if the
-    /// OS CSPRNG fails. Keep aggregate signing below 1 trillion ($10^{12}$) imprints per key.
+    /// OS CSPRNG fails. Keep aggregate signing below 10 billion ($10^{10}$) imprints per key.
     pub fn imprint_with<E>(
         &self,
         randomness: &Randomness,

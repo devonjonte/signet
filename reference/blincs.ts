@@ -1,6 +1,6 @@
 // EDUCATIONAL / SPECIFICATION-CONFORMANCE REFERENCE ONLY — FOR READING, NOT PRODUCTION EXECUTION.
 //
-// BLINCS-128-0x5B (BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14, PID = 0x5B) verifier.
+// BLINCS-128 (BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14, PID = 0x5F) verifier.
 // Runs without dependencies under Node 24 native TypeScript type-stripping.
 
 import { readFileSync } from "node:fs";
@@ -79,13 +79,17 @@ const enc = new TextEncoder();
 export const derive = (ctx: string, m: Uint8Array): Uint8Array =>
   b3(toWords(b3(IV, DK_CTX, enc.encode(ctx)), 0, 32, 8), DK_MAT, m);
 
-// ---------------- BLINCS-128-0x5B (BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14, PID = 0x5B) ----------------
-const PID = 0x5b, N = 16, SALT_LEN = 32, SIG_LEN = 6080, MAX_CTX = 255;
-const HT_HEIGHTS = [7, 7, 7, 7, 14] as const;
-const HT_SHIFTS = [0n, 7n, 14n, 21n, 28n] as const;
-const HYPER_MASK = (1n << 42n) - 1n;
-const WOTS_W = 16, WOTS_STEPS = 15, WOTS_LEN = 36, WOTS_SIGMA = 169;
-const FORS_K = 12, FORS_A = 12, FORS_T = 4096, FORS_LAYER = 0xff;
+// ---------------- BLINCS-128 (BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14, PID = 0x5F) ----------------
+const PID = 0x5f, N = 16, SALT_LEN = 32, SIG_LEN = 6480, MAX_CTX = 255;
+const HT_HEIGHTS = [7, 7, 7, 14] as const;
+const HT_SHIFTS = [0n, 7n, 14n, 21n] as const;
+const HYPER_MASK = (1n << 35n) - 1n;
+const WOTS_W = 8, WOTS_STEPS = 7, WOTS_LEN = 48, WOTS_SIGMA = 108;
+const FORS_K = 16, FORS_A = 10, FORS_T = 1024, FORS_LAYER = 0xff;
+const FORS_STRIP_LEN = FORS_K * N;
+const WIRE_FORS_OFF = SALT_LEN;
+const WIRE_WOTS_OFF = WIRE_FORS_OFF + (1 + FORS_A) * FORS_STRIP_LEN;
+const WIRE_HT_SIBS_OFF = WIRE_WOTS_OFF + HT_HEIGHTS.length * WOTS_LEN * N;
 
 const CTX_CTX32 = "BLINCS-ctx32-v1";
 const SP = "Signet 2026-11-28 randomness: ";
@@ -118,7 +122,7 @@ export function ctxToCtx32(ctx: Uint8Array): Uint8Array {
   return derive(CTX_CTX32, ctx);
 }
 
-const HC16_T: bigint[][] = (() => {
+const HC8_T: bigint[][] = (() => {
   const t: bigint[][] = Array.from({ length: WOTS_LEN + 1 }, () => new Array<bigint>(WOTS_SIGMA + 1).fill(0n));
   t[0][0] = 1n;
   for (let c = 1; c <= WOTS_LEN; c++) {
@@ -139,7 +143,7 @@ function encodeWots(y: Uint8Array): number[] {
   let sRem = WOTS_SIGMA;
   const v: number[] = [];
   for (let c = 0; c < WOTS_LEN; c++) {
-    const row = HC16_T[WOTS_LEN - 1 - c];
+    const row = HC8_T[WOTS_LEN - 1 - c];
     const maxD = Math.min(WOTS_STEPS, sRem);
     let chosen = -1;
     for (let d = 0; d <= maxD; d++) {
@@ -147,36 +151,41 @@ function encodeWots(y: Uint8Array): number[] {
       if (r < cnt) { chosen = d; break; }
       r -= cnt;
     }
-    if (chosen < 0) throw new Error("HC16 rank out of slice bound");
+    if (chosen < 0) throw new Error("HC8 rank out of slice bound");
     v.push(chosen);
     sRem -= chosen;
   }
-  if (r !== 0n || sRem !== 0) throw new Error("HC16 invariant failed");
+  if (r !== 0n || sRem !== 0) throw new Error("HC8 invariant failed");
   return v;
 }
 
 function extractForsIndices(x: Uint8Array): number[] {
   let val = 0n;
-  for (let i = 25; i >= 8; i--) val = (val << 8n) | BigInt(x[i]);
+  for (let i = 27; i >= 8; i--) val = (val << 8n) | BigInt(x[i]);
   const out: number[] = [];
-  for (let r = 0; r < FORS_K; r++) out.push(Number((val >> BigInt(12 * r)) & 0xfffn));
+  for (let r = 0; r < FORS_K; r++) out.push(Number((val >> BigInt(10 * r)) & 0x3ffn));
   return out;
 }
 
-function foldWotsOtk(pKey: Uint8Array, layer: number, globalIdx: bigint, ends: Uint8Array[]): Uint8Array {
-  let cur = ends;
+function fold3ary(pKey: Uint8Array, tag: number, layer: number, globalIdx: bigint, nodes: Uint8Array[]): Uint8Array {
+  let cur = nodes;
   let h = 0;
-  while (cur.length > 1) {
-    const parents = cur.length >> 1;
+  while (cur.length > 2) {
+    const triples = Math.floor(cur.length / 3);
     const nxt: Uint8Array[] = [];
-    for (let u = 0; u < parents; u++) {
-      nxt.push(shortHash(pKey, domainHeader(TAG_WOTS_OTK_NODE, layer, h, globalIdx, u), cat(cur[2 * u], cur[2 * u + 1])));
+    for (let u = 0; u < triples; u++) {
+      nxt.push(shortHash(
+        pKey,
+        domainHeader(tag, layer, h, globalIdx, u),
+        cat(cur[3 * u], cur[3 * u + 1], cur[3 * u + 2]),
+      ));
     }
-    if ((cur.length & 1) === 1) nxt.push(cur[cur.length - 1]);
+    for (let rem = 3 * triples; rem < cur.length; rem++) nxt.push(cur[rem]);
     cur = nxt;
     h++;
   }
-  return cur[0];
+  if (cur.length !== 2) throw new Error("3-ary fold final width must be 2");
+  return shortHash(pKey, domainHeader(tag, layer, h, globalIdx, 0), cat(cur[0], cur[1]));
 }
 
 export function verifyCtx32(vk: Uint8Array, ctx32: Uint8Array, message: Uint8Array, sig: Uint8Array): boolean {
@@ -197,59 +206,49 @@ export function verifyCtx32(vk: Uint8Array, ctx32: Uint8Array, message: Uint8Arr
 
   const indices = extractForsIndices(x);
 
-  // FORS verification
-  let off = SALT_LEN;
+  // FORS verification (level-major SoA: strip 0 = 16 leaves, strips 1..10 = height 0..9 siblings)
   const commit: Uint8Array[] = [];
   for (let treeR = 0; treeR < FORS_K; treeR++) {
     const g = treeR * FORS_T + indices[treeR];
-    const secret = sig.slice(off, off + N); off += N;
-    let cur = shortHash(pKey, domainHeader(TAG_FORS_LEAF, 0, 0, j, g), secret);
+    const leafOff = WIRE_FORS_OFF + treeR * N;
+    let cur = shortHash(pKey, domainHeader(TAG_FORS_LEAF, 0, 0, j, g), sig.slice(leafOff, leafOff + N));
     for (let h = 0; h < FORS_A; h++) {
-      const sib = sig.slice(off, off + N); off += N;
+      const sibOff = WIRE_FORS_OFF + (h + 1) * FORS_STRIP_LEN + treeR * N;
+      const sib = sig.slice(sibOff, sibOff + N);
       const pair = ((g >>> h) & 1) === 0 ? cat(cur, sib) : cat(sib, cur);
       cur = shortHash(pKey, domainHeader(TAG_NODE, FORS_LAYER, h, j, g >>> (h + 1)), pair);
     }
     commit.push(cur);
   }
-  let cLevel = commit;
-  let ch = 0;
-  while (cLevel.length > 1) {
-    const parents = cLevel.length >> 1;
-    const nxt: Uint8Array[] = [];
-    for (let u = 0; u < parents; u++) {
-      nxt.push(shortHash(pKey, domainHeader(TAG_H_COMMIT_NODE, 0, ch, j, u), cat(cLevel[2 * u], cLevel[2 * u + 1])));
-    }
-    if ((cLevel.length & 1) === 1) nxt.push(cLevel[cLevel.length - 1]);
-    cLevel = nxt;
-    ch++;
-  }
-  let node = cLevel[0];
+  let node = fold3ary(pKey, TAG_H_COMMIT_NODE, 0, j, commit);
 
-  // Hypertree verification (5 layers: 7, 7, 7, 7, 14)
+  // Hypertree verification (4 layers: 7, 7, 7, 14; section-grouped WOTS + HT_SIBS)
+  let sibOff = WIRE_HT_SIBS_OFF;
   for (let layer = 0; layer < HT_HEIGHTS.length; layer++) {
     const hL = HT_HEIGHTS[layer];
     const globalIdx = j >> HT_SHIFTS[layer];
     const tree = globalIdx >> BigInt(hL);
     const local = Number(globalIdx & ((1n << BigInt(hL)) - 1n));
     const digits = encodeWots(node);
+    const wotsBase = WIRE_WOTS_OFF + layer * WOTS_LEN * N;
     const ends: Uint8Array[] = [];
     for (let c = 0; c < WOTS_LEN; c++) {
-      let cur: Uint8Array = sig.slice(off, off + N); off += N;
+      let cur: Uint8Array = sig.slice(wotsBase + c * N, wotsBase + (c + 1) * N);
       for (let pos = WOTS_STEPS - digits[c]; pos < WOTS_STEPS; pos++) {
         cur = shortHash(pKey, domainHeader(TAG_CHAIN_STEP, layer, c, globalIdx, pos), cur);
       }
       ends.push(cur);
     }
-    let cur = foldWotsOtk(pKey, layer, globalIdx, ends);
+    let cur = fold3ary(pKey, TAG_WOTS_OTK_NODE, layer, globalIdx, ends);
     for (let h = 0; h < hL; h++) {
-      const sib = sig.slice(off, off + N); off += N;
+      const sib = sig.slice(sibOff, sibOff + N); sibOff += N;
       const pair = ((local >>> h) & 1) === 0 ? cat(cur, sib) : cat(sib, cur);
       cur = shortHash(pKey, domainHeader(TAG_NODE, layer, h, tree, local >>> (h + 1)), pair);
     }
     node = cur;
   }
 
-  let diff = off ^ SIG_LEN;
+  let diff = sibOff ^ SIG_LEN;
   for (let i = 0; i < N; i++) diff |= node[i] ^ root[i];
   return diff === 0;
 }

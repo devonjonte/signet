@@ -122,11 +122,33 @@ pub(crate) fn read_exact_seed(file: &mut impl Read) -> io::Result<[u8; SEED_FILE
     Ok(buf[..SEED_FILE_LEN].try_into().unwrap())
 }
 
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "riscv64")))]
+const O_NOFOLLOW: i32 = 0o0040_0000;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const O_NOFOLLOW: i32 = 0o0010_0000;
+#[cfg(target_os = "macos")]
+const O_NOFOLLOW: i32 = 0x0100;
+
+#[cfg(target_os = "linux")]
+const ELOOP: i32 = 40;
+#[cfg(target_os = "macos")]
+const ELOOP: i32 = 62;
+
 fn open_private_regular_file(path: &Path) -> io::Result<File> {
-    if fs::symlink_metadata(path)?.file_type().is_symlink() {
-        return Err(io::Error::new(ErrorKind::InvalidInput, "Signet randomness state path must not be a symlink"));
-    }
-    let file = File::open(path)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(path).map_err(|e| {
+            if e.raw_os_error() == Some(ELOOP) { io::Error::new(ErrorKind::InvalidInput, "Signet randomness state path must not be a symlink") } else { e }
+        })?
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let file = {
+        if fs::symlink_metadata(path)?.file_type().is_symlink() {
+            return Err(io::Error::new(ErrorKind::InvalidInput, "Signet randomness state path must not be a symlink"));
+        }
+        File::open(path)?
+    };
     let meta = file.metadata()?;
     if !meta.file_type().is_file() {
         return Err(io::Error::new(ErrorKind::InvalidInput, "Signet randomness state path must be a regular file"));

@@ -1,25 +1,26 @@
 #!/usr/bin/env python3
-"""Exact-commit landing gate for Signet BLINCS-128-0x5B (BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14, PID = 0x5B).
+"""Exact-commit landing gate for Signet BLINCS-128 (BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14, PID = 0x5F).
 
 Runs every check required before pushing a commit:
   - clean working tree (unless --skip-clean-check)
   - Python BLAKE3 official 35-vector check
-  - BLINCS-128-0x5B Section 6 KAT vectors (Python)
-  - exact parameter, HC16 slice, wire-layout & compression-count self-check (tools/optimize.py)
-  - shipped-code safety counts (0 unsafe, 0 debug_assert!, 0 truncation allows, 0 Drop)
+  - BLINCS-128 (PID = 0x5F) Section 6 KAT vectors (Python)
+  - exact parameter, HC8 slice, 3-ary fold, wire-layout & compression-count self-check (tools/optimize.py)
+  - shipped-code safety counts + self-test (0 unsafe outside randomness.rs, 0 debug_assert!, 0 truncation allows, 0 Drop)
   - static & dynamic domain separation + SPEC.md table check (tools/domain_sep.py)
   - checked-in reference, edge & spec KAT test vectors (SHA-256 + BLAKE3 + Python + Node 24 TypeScript)
-  - cargo fetch --locked + Cargo.lock BLAKE3 & SHA-256 hashsets
+  - cargo fetch --locked + Cargo.lock BLAKE3 & SHA-256 hashsets (when unpatched)
   - cargo fmt -- --check
-  - cargo clippy --all-targets --locked -- -D warnings
-  - RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
-  - cargo nextest run --locked + cargo test --doc --locked
-  - cargo package --locked (verifies unpacked .crate archive compiles cleanly)
+  - cargo clippy --workspace --all-targets -- -D warnings + no_std + glitch-hardening
+  - RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps + no_std
+  - cargo nextest run --workspace + glitch-hardening + cargo test --doc
+  - cargo package (verifies unpacked .crate archives compile cleanly when unpatched)
   - bare-metal Arm Cortex-M33 & Cortex-M55 MVE builds (`signet-verify` + `no_std` `signet` CompactSignet)
-  - 27 planted-fault controls in a disposable copy (tools/controls.py)
+  - 34 planted-fault controls in a disposable copy (tools/controls.py)
   - 7 Causal Testing self-tests (tools/test_causal_check.py)
 """
 
+import argparse
 import hashlib
 import json
 import os
@@ -34,16 +35,16 @@ import blake3  # noqa: E402
 import blincs  # noqa: E402
 
 REF_IMP = os.path.join(ROOT, "test_vectors", "reference-imprint-1.bin")
-REF_CTX = b"BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14 reference vector v1"
-REF_SHA256 = "812a23278a3ae0aff840c6d5af064e1acf5ec2858b0e8f0ce970e5bdaa90ae1d"
-REF_BLAKE3 = "4cf5447d5851240d61d13451f6747b10b0ae3959bca3472df0a9317d0c1ffb7a"
+REF_CTX = b"BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14 reference vector v1"
+REF_SHA256 = "d8b239d3b176df7d1c3cde760558500fa805abff4791a97fb19212d0b853204a"
+REF_BLAKE3 = "4d913882bafd11820f32a7fc04e237fcdb082ce792c3b7a58de3d17b6b8bd096"
 EDGE_VEC = os.path.join(ROOT, "test_vectors", "edge-vectors.json")
-EDGE_SHA256 = "b59b5fc3d055a962746bdf6240ffb3e738607c8a54fb7300ea92e7faeff8d06e"
-EDGE_BLAKE3 = "44393bd5fbd8fd4018b4d46d31869ccfcc0816dcb91f7233e53422af514c28c0"
-SPEC_KAT = os.path.join(ROOT, "test_vectors", "blincs_0x5b_kat.json")
-SPEC_KAT_SHA256 = "c8838e397d38473cd1da3cc3f471d1dc8518bf03b297614c256ab07c54f4f33e"
-SPEC_KAT_BLAKE3 = "0a3bc8f99c378152b000a258dcfbad5c6749c10f43de457355221861977ebb57"
-REF_SIGNET_ID = "943fa5e12028cef2617d5fdc4aaad4f36c8ccfca80d76dfeffc33a10c7f88989"
+EDGE_SHA256 = "7f09ffbcbe061acb3b1810cf5ae0b63a76afaaff367134ec637676cae9668370"
+EDGE_BLAKE3 = "2dd3bb3a72d5dfbcb41d4b51dff2d1477167891a7914af73c93051b1ad1088ab"
+SPEC_KAT = os.path.join(ROOT, "test_vectors", "blincs_0x5f_kat.json")
+SPEC_KAT_SHA256 = "05b0c86c21732a693450b8cf2bba05731bc4e7e7ea9a2a46afe37d0cf4d03c93"
+SPEC_KAT_BLAKE3 = "766a2d02c54384a1b024c5d1d933361e4e02bf63d7cff5463e1b4d98259cc1a7"
+REF_SIGNET_ID = "3e3f9d117f96e384a922fe7274b29fc7c199a8947cf1455f3a7ee380ab75c5eb"
 
 EDGE_MSGS = {
     "empty": b"",
@@ -72,7 +73,7 @@ def run(label, cmd, extra_env=None):
 def check_vectors_and_references():
     print("==> Checking reference-imprint-1.bin digests (SHA-256 + BLAKE3)")
     raw = open(REF_IMP, "rb").read()
-    if len(raw) != 6080:
+    if len(raw) != 6480:
         fail(f"unexpected length {len(raw)}")
     got_sha256 = hashlib.sha256(raw).hexdigest()
     got_blake3 = blake3.hash(raw).hex()
@@ -94,7 +95,7 @@ def check_vectors_and_references():
     if blake3.hash(edge_raw).hex() != EDGE_BLAKE3:
         fail("edge-vectors.json BLAKE3 mismatch")
     edge_doc = json.loads(edge_raw.decode("utf-8"))
-    if edge_doc["suite"] != "BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14" or edge_doc["pid"] != 0x5B or edge_doc["signet_id_hex"] != REF_SIGNET_ID:
+    if edge_doc["suite"] != "BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14" or edge_doc["pid"] != 0x5F or edge_doc["signet_id_hex"] != REF_SIGNET_ID:
         fail("edge-vectors.json header mismatch")
     for entry in edge_doc["vectors"]:
         imp = bytes.fromhex(entry["imprint_hex"])
@@ -107,12 +108,12 @@ def check_vectors_and_references():
         if not ok:
             fail(f"Python reference rejected edge vector {entry['name']}")
 
-    print("==> Checking blincs_0x5b_kat.json digests (SHA-256 + BLAKE3) and Python verification")
+    print("==> Checking blincs_0x5f_kat.json digests (SHA-256 + BLAKE3) and Python verification")
     kat_raw = open(SPEC_KAT, "rb").read()
     if hashlib.sha256(kat_raw).hexdigest() != SPEC_KAT_SHA256:
-        fail("blincs_0x5b_kat.json SHA-256 mismatch")
+        fail("blincs_0x5f_kat.json SHA-256 mismatch")
     if blake3.hash(kat_raw).hex() != SPEC_KAT_BLAKE3:
-        fail("blincs_0x5b_kat.json BLAKE3 mismatch")
+        fail("blincs_0x5f_kat.json BLAKE3 mismatch")
     kat_doc = json.loads(kat_raw.decode("utf-8"))
     kat_sid = blincs.SignetId(bytes.fromhex(kat_doc["keypair"]["v"]))
     for vname, vec in kat_doc["end_to_end"].items():
@@ -120,7 +121,7 @@ def check_vectors_and_references():
         ctx32 = bytes.fromhex(vec["ctx32"])
         msg = bytes.fromhex(vec["message_hex"])
         if blake3.hash(sig).hex() != vec["sig_blake3"] or hashlib.sha256(sig).hexdigest() != vec["sig_sha256"]:
-            fail(f"blincs_0x5b_kat.json digest mismatch on {vname}")
+            fail(f"blincs_0x5f_kat.json digest mismatch on {vname}")
         if not kat_sid.verify_ctx32(ctx32, msg, sig):
             fail(f"Python reference rejected spec KAT {vname}")
         # All 17 required §6.2 negative checks per vector = 51 total in Python:
@@ -138,7 +139,7 @@ def check_vectors_and_references():
                 fail(f"Python reference accepted wrong-length ctx32 on {vname}")
             except ValueError:
                 pass
-        for off in (0, 32, 48, 2528, 5280, 6065, 6079):
+        for off in (0, 32, 272, 2848, 5920, 6256, 6479):
             bad = bytearray(sig)
             bad[off] ^= 1
             if kat_sid.verify_ctx32(ctx32, msg, bytes(bad)):
@@ -170,7 +171,7 @@ def check_vectors_and_references():
                 f"ba = bytearray(bytes.fromhex('{REF_SIGNET_ID}'))\n"
                 "sid = blincs.SignetId(ba)\n"
                 "ba[0] ^= 0xff\n"
-                "if sid.bytes[0] != 0x94: raise SystemExit(1)\n"
+                "if sid.bytes[0] != 0x3e: raise SystemExit(1)\n"
             ),
         ],
     )
@@ -178,7 +179,7 @@ def check_vectors_and_references():
     node = shutil.which("node")
     if not node:
         fail("node not found in PATH (required to verify reference/blincs.ts)")
-    print("==> Checking Node TypeScript reference (reference/blincs.ts) against all 6 vectors + RNG mix")
+    print("==> Checking Node TypeScript reference (reference/blincs.ts) against all 9 vectors + 51 negatives + RNG mix")
     ts_path = os.path.join(ROOT, "reference", "blincs.ts")
     ts_check_script = f"""
 import {{ readFileSync }} from "node:fs";
@@ -218,7 +219,6 @@ for (const [kname, kv] of Object.entries(specKat.end_to_end)) {{
   const kCtx = hex(kv.ctx32);
   const kMsg = hex(kv.message_hex);
   if (!verifyCtx32(katVk, kCtx, kMsg, kSig)) throw new Error("rejected spec KAT " + kname);
-  // All 17 required §6.2 negative checks per vector = 51 total in TypeScript:
   if (verifyCtx32(katVk, kCtx, kMsg, kSig.slice(0, -1))) throw new Error("accepted truncated sig " + kname);
   const kExtSig = new Uint8Array(kSig.length + 1); kExtSig.set(kSig);
   if (verifyCtx32(katVk, kCtx, kMsg, kExtSig)) throw new Error("accepted extended sig " + kname);
@@ -230,7 +230,7 @@ for (const [kname, kv] of Object.entries(specKat.end_to_end)) {{
     try {{ verifyCtx32(katVk, badC, kMsg, kSig); }} catch {{ threw = true; }}
     if (!threw) throw new Error("accepted wrong-len ctx32 " + kname);
   }}
-  for (const off of [0, 32, 48, 2528, 5280, 6065, 6079]) {{
+  for (const off of [0, 32, 272, 2848, 5920, 6256, 6479]) {{
     const kBad = Uint8Array.from(kSig); kBad[off] ^= 1;
     if (verifyCtx32(katVk, kCtx, kMsg, kBad)) throw new Error(`accepted tampered byte ${{off}} on ${{kname}}`);
   }}
@@ -271,14 +271,14 @@ def main():
     if not __debug__:
         fail("tools/land.py must not be run with python -O")
 
-    args = set(sys.argv[1:])
-    unknown = args - {"--skip-clean-check", "--skip-rust"}
-    if unknown:
-        print(f"unknown option(s): {sorted(unknown)}\n{__doc__}", file=sys.stderr)
-        return 2
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--skip-clean-check", action="store_true")
+    p.add_argument("--skip-rust", action="store_true")
+    p.add_argument("--blake3-path", default=os.environ.get("SIGNET_BLAKE3_PATH"), help="optional local blake3-servil-core checkout patch path until Prepared64 (#635) publishes on crates.io")
+    args = p.parse_args()
 
     skipped = []
-    if "--skip-clean-check" not in args:
+    if not args.skip_clean_check:
         st = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True, check=True)
         if st.stdout.strip():
             fail("working tree is not clean:\n" + st.stdout)
@@ -288,46 +288,59 @@ def main():
         skipped.append("clean-working-tree")
 
     run("BLAKE3 official test vectors (Python)", [sys.executable, "reference/blake3.py"])
-    run("BLINCS-128-0x5B Section 6 KAT vectors (Python)", [sys.executable, "reference/blincs.py", "kat"])
+    run("BLINCS-128 (PID=0x5F) Section 6 KAT vectors (Python)", [sys.executable, "reference/blincs.py", "kat"])
     run("Exact parameters & compression counts check", [sys.executable, "tools/optimize.py", "--check"])
     run("Shipped-code safety counts", [sys.executable, "tools/counts.py"])
+    run("Shipped-code safety counts self-test", [sys.executable, "tools/counts.py", "--self-test"])
     run("Static + dynamic domain separation", [sys.executable, "tools/domain_sep.py"])
     check_vectors_and_references()
 
-    if "--skip-rust" not in args:
-        run("cargo fetch", ["cargo", "fetch", "--locked"])
-        run("Cargo.lock hashsets (BLAKE3 + SHA-256)", [sys.executable, "tools/cargo_lock_hashsets.py"])
+    if not args.skip_rust:
+        patch_args = ["--config", f'patch.crates-io.blake3-servil-core.path="{args.blake3_path}"'] if args.blake3_path else ["--locked"]
+        if not args.blake3_path:
+            run("cargo fetch", ["cargo", "fetch", "--locked"])
+            run("Cargo.lock hashsets (BLAKE3 + SHA-256)", [sys.executable, "tools/cargo_lock_hashsets.py"])
+        else:
+            skipped.append(f"locked-crates-io-fetch (patched blake3-servil-core -> {args.blake3_path})")
         run("rustfmt", ["cargo", "fmt", "--all", "--", "--check"])
-        run("clippy", ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"])
-        run("clippy (no_std)", ["cargo", "clippy", "--no-default-features", "--lib", "--locked", "--", "-D", "warnings"])
-        run("rustdoc", ["cargo", "doc", "--workspace", "--no-deps", "--locked"], extra_env={"RUSTDOCFLAGS": "-D warnings"})
-        run("rustdoc (no_std)", ["cargo", "doc", "--no-default-features", "--no-deps", "--locked"], extra_env={"RUSTDOCFLAGS": "-D warnings"})
-        run("nextest", ["cargo", "nextest", "run", "--workspace", "--locked"])
-        run("doctests", ["cargo", "test", "--workspace", "--doc", "--locked"])
-        pkg_allow = ["--allow-dirty"] if "--skip-clean-check" in args else []
-        run("cargo package signet", ["cargo", "package", "-p", "signet", "--locked", *pkg_allow])
-        run("cargo package signet-verify", ["cargo", "package", "-p", "signet-verify", "--locked", *pkg_allow])
+        run("clippy", ["cargo", "clippy", "--workspace", "--all-targets", *patch_args, "--", "-D", "warnings"])
+        run("clippy (glitch-hardening)", ["cargo", "clippy", "--workspace", "--all-targets", "--features", "glitch-hardening", *patch_args, "--", "-D", "warnings"])
+        run("clippy (no_std)", ["cargo", "clippy", "--no-default-features", "--lib", *patch_args, "--", "-D", "warnings"])
+        run("rustdoc", ["cargo", "doc", "--workspace", "--no-deps", *patch_args], extra_env={"RUSTDOCFLAGS": "-D warnings"})
+        run("rustdoc (no_std)", ["cargo", "doc", "--no-default-features", "--no-deps", *patch_args], extra_env={"RUSTDOCFLAGS": "-D warnings"})
+        run("nextest", ["cargo", "nextest", "run", "--workspace", *patch_args])
+        run("nextest (glitch-hardening)", ["cargo", "nextest", "run", "--workspace", "--features", "glitch-hardening", *patch_args])
+        run("doctests", ["cargo", "test", "--workspace", "--doc", *patch_args])
+        if not args.blake3_path:
+            pkg_allow = ["--allow-dirty"] if args.skip_clean_check else []
+            run("cargo package signet", ["cargo", "package", "-p", "signet", "--locked", *pkg_allow])
+            run("cargo package signet-verify", ["cargo", "package", "-p", "signet-verify", "--locked", *pkg_allow])
+        else:
+            skipped.append("cargo-package (awaiting crates.io publish with BLAKE3#635)")
         run(
             "bare-metal Cortex-M33 build (signet-verify)",
-            ["cargo", "build", "-p", "signet-verify", "--target", "thumbv8m.main-none-eabihf", "--release", "--locked"],
+            ["cargo", "build", "-p", "signet-verify", "--target", "thumbv8m.main-none-eabihf", "--release", *patch_args],
             extra_env={"RUSTFLAGS": "-D warnings -C target-cpu=cortex-m33"},
         )
         run(
             "bare-metal Cortex-M55 MVE build (signet-verify)",
-            ["cargo", "build", "-p", "signet-verify", "--target", "thumbv8m.main-none-eabihf", "--release", "--locked"],
+            ["cargo", "build", "-p", "signet-verify", "--target", "thumbv8m.main-none-eabihf", "--release", *patch_args],
             extra_env={"RUSTFLAGS": "-D warnings -C target-cpu=cortex-m55"},
         )
         run(
             "bare-metal Cortex-M33 no_std build (signet CompactSignet)",
-            ["cargo", "build", "--no-default-features", "--target", "thumbv8m.main-none-eabihf", "--release", "--locked"],
+            ["cargo", "build", "--no-default-features", "--target", "thumbv8m.main-none-eabihf", "--release", *patch_args],
             extra_env={"RUSTFLAGS": "-D warnings -C target-cpu=cortex-m33"},
         )
         run(
             "bare-metal Cortex-M55 MVE no_std build (signet CompactSignet)",
-            ["cargo", "build", "--no-default-features", "--target", "thumbv8m.main-none-eabihf", "--release", "--locked"],
+            ["cargo", "build", "--no-default-features", "--target", "thumbv8m.main-none-eabihf", "--release", *patch_args],
             extra_env={"RUSTFLAGS": "-D warnings -C target-cpu=cortex-m55"},
         )
-        run("planted-fault controls", [sys.executable, "tools/controls.py"])
+        ctrl_cmd = [sys.executable, "tools/controls.py"]
+        if args.blake3_path:
+            ctrl_cmd += ["--blake3-path", args.blake3_path]
+        run("planted-fault controls", ctrl_cmd)
         run("causal_check self-tests", [sys.executable, "tools/test_causal_check.py"])
     else:
         skipped.append("rust-gates")

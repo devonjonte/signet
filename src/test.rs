@@ -5,9 +5,9 @@ use crate::content::{hash_message_slice, hash_message_with};
 use crate::engine::Dispatch;
 use crate::params::{
     BottomAddr, CTX_CTX32, CTX_GENERATE_SIGNET, CTX32_LEN, DomainTag, FORS_A, FORS_K, FORS_STRIP_LEN, FORS_T, HT_LAYERS, HT_LOW_HEIGHT, HT_TOP_HEIGHT,
-    HT_TOP_INTERNAL_NODES, HYPER_BITS, IMPRINT_LEN, Layer, MAX_CONTEXT_LEN, N, PID, PRF_ROLE_FORS, PRF_ROLE_WOTS, PublicKey, SALT_LEN, SEED_LEN,
-    SIGNET_ID_LEN, SUITE_NAME, WIRE_FORS_OFF, WIRE_HT_SIBS_OFF, WIRE_SALT_OFF, WIRE_WOTS_OFF, WOTS_LEN, WOTS_SIGMA, WOTS_STEPS, derive_key, domain_header,
-    domain_prefix12, ensure_init, h_subset_input, kdf_msg_input, kdf_salt_input, kdf_vk_input, keyed, pack_32, pack_48,
+    HT_TOP_INTERNAL_NODES, HYPER_BITS, IMPRINT_LEN, Layer, MAX_CONTEXT_LEN, N, PID, PRF_ROLE_FORS, PRF_ROLE_WOTS, PublicKey, SALT_LEN, SEED_LEN, SIGNET_ID_LEN,
+    SUITE_NAME, WIRE_FORS_OFF, WIRE_HT_SIBS_OFF, WIRE_SALT_OFF, WIRE_WOTS_OFF, WOTS_LEN, WOTS_SIGMA, WOTS_STEPS, derive_key, domain_header, domain_prefix12,
+    ensure_init, h_subset_input, kdf_msg_input, kdf_salt_input, kdf_vk_input, keyed, pack_32, pack_48,
 };
 use crate::randomness::{SEED_FILE_LEN, expand_pool, mix_pool, read_exact_seed, read_monotonic_clock, read_os_randomness};
 use crate::{Context, ContextTooLong, Imprint, ImprintError, InvalidImprint, Randomness, Signet, SignetId, VerifyError, compute_k1, generate_seed};
@@ -164,9 +164,12 @@ fn reference_vector_roundtrip_and_determinism() {
 
     let sk = Signet::from_seed(&seed);
     assert_eq!(sk.seed(), &seed);
+    assert_eq!(to_hex(sk.id().as_bytes()), "3e3f9d117f96e384a922fe7274b29fc7c199a8947cf1455f3a7ee380ab75c5eb");
     let sig1 = sk.imprint_with_draw(&draw, REF_CTX, msg);
     let sig2 = sk.imprint_with_draw(&draw, REF_CTX, msg);
     assert_eq!(sig1, sig2);
+    let checked_in = include_bytes!("../test_vectors/reference-imprint-1.bin");
+    assert_eq!(sig1.as_bytes(), checked_in, "Rust signature diverged from test_vectors/reference-imprint-1.bin");
 
     let vk = SignetId::from_bytes(sk.id().as_bytes());
     vk.verify(REF_CTX, msg, &sig1).unwrap();
@@ -177,6 +180,24 @@ fn reference_vector_roundtrip_and_determinism() {
     let no_std_ctx = signet_verify::Context::new(REF_CTX.as_bytes());
     let imp_ref = signet_verify::ImprintRef::from_bytes(sig1.as_bytes());
     no_std_id.verify(no_std_ctx, msg, imp_ref).unwrap();
+
+    // Exact parity against checked-in `test_vectors/blincs_0x5f_kat.json` (`vec_a`, `vec_b`, `vec_c`).
+    let s_kat: [u8; 32] = core::array::from_fn(|i| u8::try_from(i).unwrap());
+    let pk_kat: [u8; 16] = core::array::from_fn(|i| u8::try_from(0x20 + i).unwrap());
+    let raw_sk = Signet::from_raw_keys_for_test(s_kat, pk_kat);
+    assert_eq!(to_hex(raw_sk.id().as_bytes()), "202122232425262728292a2b2c2d2e2f45b8358ad884584a03529eff427ab9c3");
+    let kat_json = include_str!("../test_vectors/blincs_0x5f_kat.json");
+    let opt_a: [u8; 32] = core::array::from_fn(|i| u8::try_from(0x3c + i).unwrap());
+    let ctx32_a: [u8; 32] = core::array::from_fn(|i| u8::try_from(0x5c + i).unwrap());
+    let sig_a = raw_sk.imprint_with_draw(&opt_a, Context::from_ctx32(&ctx32_a), b"BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14 test vector");
+    let sig_b = raw_sk.imprint_with_draw(&[0u8; 32], Context::from_ctx32(&[0u8; 32]), b"");
+    let msg_c: Vec<u8> = (0..1025usize).map(|i| u8::try_from(i % 251).unwrap()).collect();
+    let ctx32_c = Context::new(b"example-context").to_ctx32();
+    let sig_c = raw_sk.imprint_with_draw(&[0u8; 32], Context::from_ctx32(&ctx32_c), &msg_c);
+    for (name, sig) in [("vec_a", &sig_a), ("vec_b", &sig_b), ("vec_c", &sig_c)] {
+        let needle = format!("\"sig_hex\": \"{}\"", to_hex(sig.as_bytes()));
+        assert!(kat_json.contains(&needle), "blincs_0x5f_kat.json mismatch for {name}");
+    }
 }
 
 #[test]
@@ -1175,4 +1196,22 @@ fn compact_signet_rejects_mismatched_cache_root() {
     cache[1][0] ^= 0x01;
     let mut sig = [0u8; IMPRINT_LEN];
     compact.imprint_into(&[0x17u8; 32], Context::new(b"bad-cache"), b"msg", Some(&cache), &mut sig);
+}
+
+#[test]
+fn compact_signet_clears_output_buffer_when_self_verification_fails() {
+    use crate::CompactSignet;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let seed = [0x42u8; SEED_LEN];
+    let good = CompactSignet::from_seed(&seed);
+    let mut bad_id_bytes = *good.id().as_bytes();
+    bad_id_bytes[31] ^= 0x01;
+    let bad = CompactSignet::from_seed_and_id(&seed, SignetId::from_bytes(&bad_id_bytes));
+    let mut sig = [0xAAu8; IMPRINT_LEN];
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        bad.imprint_into(&[0x19u8; 32], Context::new(b"wipe-check"), b"msg", None, &mut sig);
+    }));
+    assert!(res.is_err(), "corrupted root must fail self-verification and panic");
+    assert!(sig.iter().all(|&b| b == 0), "faulted signature bytes leaked in caller buffer after panic");
 }

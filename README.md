@@ -1,12 +1,12 @@
 # Signet
 
-**Signet** produces stateless post-quantum digital signatures in Rust: **32-byte verifying keys**, **6,080-byte signatures**, and **no signature counters** to synchronize across hosts.
+**Signet** produces stateless post-quantum digital signatures in Rust: **32-byte verifying keys**, **6,480-byte signatures**, and **no signature counters** to synchronize across hosts.
 
 > **Pre-1.0 experimental software (unsupported):** wire formats and APIs may change before 1.0, and no independent human cryptographic audit has been performed. See [`SECURITY.md`](SECURITY.md) for current boundaries and operational requirements.
 
 ## Quick Start
 
-Signet names the signing key a **`Signet`** (a bearer credential derived from a 32-byte seed), its 32-byte verifying key a **`SignetId`**, and each 6,080-byte signature an **`Imprint`**. Always pass a protocol-specific **`Context`** label so signatures from one feature or protocol cannot verify in another.
+Signet names the signing key a **`Signet`** (a bearer credential derived from a 32-byte seed), its 32-byte verifying key a **`SignetId`**, and each 6,480-byte signature an **`Imprint`**. Always pass a protocol-specific **`Context`** label so signatures from one feature or protocol cannot verify in another.
 
 Signet uses **two separate private files** on a signing host:
 1. **Your signing key seed** (32 bytes, from `publisher.seed()`) — keep this secret and back it up wherever you store signing keys.
@@ -39,13 +39,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // On restart, reload the same signing key from its 32-byte seed:
     let publisher = Signet::from_seed(&saved_seed);
 
-    // Sign an in-memory message (produces a 6,080-byte Imprint):
+    // Sign an in-memory message (produces a 6,480-byte Imprint):
     let message = b"hello, world";
     let wire = publisher.imprint(&rng, RELEASE_CTX, message).as_bytes().to_vec();
 
     // Verify against an expected SignetId obtained from a pinned or authenticated channel:
     let expected = SignetId::from_bytes(&pinned_id);
-    let imprint = Imprint::try_from(wire.as_slice())?; // Err(TryFromSliceError) if len != 6,080
+    let imprint = Imprint::try_from(wire.as_slice())?; // Err(TryFromSliceError) if len != 6,480
     expected.verify(RELEASE_CTX, message, &imprint)?;
     Ok(())
 }
@@ -56,15 +56,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | Property | Value |
 |---|---|
 | Verifying key (`SignetId`) | **32 bytes** |
-| Signature (`Imprint`) | **6,080 bytes** (`5.9375 KiB`) |
+| Signature (`Imprint`) | **6,480 bytes** (`6.328 KiB`, salt-first section-grouped) |
 | Signing key seed (`Signet::seed`) | **32 bytes** |
 | Domain label (`Context`) | `0..=255`-byte label (`Context::new`), or raw 32-byte value (`Context::from_ctx32`) |
-| Signing budget | Up to **1 trillion ($10^{12}$)** signatures per key (no counting required; see below) |
-| Representative single-core speed (64 B msg) | **Ryzen 7 9700X:** KeyGen `27 ms`, Sign `1.24 ms`, Verify `14.4 µs`<br>**Apple M6:** KeyGen `67 ms`, Sign `3.19 ms`, Verify `19.9 µs` |
-| Host memory footprint | `Signet`: ~258 KiB key cache (+ ~98 KiB single-allocation L1D-resident thread-local scratch during signing)<br>`SignetId::verify`: stack-only after one-time ~56 KiB lookup table init |
-| Embedded `#![no_std]` footprint | `CompactSignet`: `<16 KiB` SRAM (optional 262,128 B Flash cache)<br>`signet-verify`: stack-only, zero heap, zero lookup table |
+| Signing budget | Up to **10 billion ($10^{10}$)** signatures per key (`137.5` b classical; degrades gracefully to $\ge 96$ b through $3.65 \times 10^{11}$ and $\ge 80$ b through $9.01 \times 10^{11}$; no counting required) |
+| Representative single-core speed (64 B msg) | **Ryzen 7 9700X:** KeyGen `18.0 ms`, Sign `561 µs`, Verify `7.9 µs` (`1.44×` faster than `ML-DSA-44`)<br>**Apple M6:** KeyGen `47.6 ms`, Sign `1.48 ms`, Verify `12.8–13.2 µs` |
+| Host memory footprint | `Signet`: 258 KiB 2-level vEB key cache (+ ~480 KiB single-allocation thread-local scratch during signing)<br>`SignetId::verify`: stack-only after one-time ~44.3 KiB lookup table init |
+| Embedded `#![no_std]` footprint | `CompactSignet`: `<16 KiB` SRAM (`23.8 KiB` Cortex-M33 `.text`, optional 264,192 B Flash vEB cache)<br>`signet-verify`: stack-only (`~2.8 KiB` peak stack, `9.4 KiB` Cortex-M33 `.text`, zero heap, zero static ROM table) |
 | Supported platforms | **Host (`std`):** Linux (`x86_64`, `aarch64`, `riscv64`), macOS (`aarch64`)<br>**`#![no_std]`:** bare-metal `x86_64`, `aarch64`, `riscv64`, Arm Cortex-M33/M55 (`thumbv8m.main-none-eabi{,hf}`)<br>Unsupported targets fail at compile time. |
-| Algorithm / Suite ID | **BLINCS-128-0x5B** (`BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14`, `PID = 0x5B`, [`BLINCS_SPEC.pdf`](https://github.com/servil-software-factory/blincs-paper/releases/download/v2026.12/BLINCS_SPEC.pdf)) |
+| Algorithm / Suite ID | **BLINCS-128** (`BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14`, `PID = 0x5F`, [servil-software-factory/signet #12](https://github.com/servil-software-factory/signet/issues/12)) |
 
 ## What Returns `Result` vs. What Panics
 
@@ -77,8 +77,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `Signet::imprint_with` | `Ok(Imprint)` | `Err(ImprintError::Source \| StreamChanged \| LengthOverflow)`; **panics** on OS CSPRNG failure |
 | `SignetId::verify` | `Ok(())` | `Err(InvalidImprint)` (implements `core::error::Error`) |
 | `SignetId::verify_with` | `Ok(())` | `Err(VerifyError::Invalid \| Source)` (implements `core::error::Error`) |
-| `Imprint::try_from` / `ImprintRef::try_from` | `Ok(Imprint / ImprintRef)` | `Err(TryFromSliceError)` if slice length is not 6,080 bytes |
-| `CompactSignet::imprint_into` / `from_seed_and_id` | writes `sig` / returns key | **Panics** on mismatched cache root (`cache[0] != id.root()`) or `pk_seed` mismatch |
+| `Imprint::try_from` / `ImprintRef::try_from` | `Ok(Imprint / ImprintRef)` | `Err(TryFromSliceError)` if slice length is not 6,480 bytes |
+| `CompactSignet::imprint_into` / `from_seed_and_id` | writes `sig` / returns key | **Panics** on mismatched cache root (`cache[1] != id.root()`) or `pk_seed` mismatch |
 | `Context::new` | `Context` | **Panics** if label exceeds 255 bytes (compile-time error inside `const`; use `Context::try_new` for fallible runtime labels) |
 
 ## Streaming Large Messages
@@ -86,7 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 Use `Signet::imprint_with` and `SignetId::verify_with` to sign or verify files and streams without buffering them in RAM:
 
 - **Signing (`imprint_with`)** calls your `Fn(&mut Sink)` closure **twice** (first to randomize the signature over the message, second to hash the message) and returns `Err(ImprintError::StreamChanged)` if the stream produces different bytes or a different length on pass 2. Always open a fresh reader or seek to byte 0 inside the closure (a `File` that is not re-opened or rewound reads 0 bytes on pass 2 and returns `StreamChanged`).
-- **Verification (`verify_with`)** calls your `FnOnce(&mut Sink)` closure **once** (no pre-pass is needed because the signature already contains its per-signature randomness).
+- **Verification (`verify_with`)** calls your `FnOnce(&mut Sink)` closure **once** (no pre-pass is needed because the signature already contains its per-signature randomness at `[0..32)`).
 
 ## Concurrency & Process Lifecycle
 
@@ -114,14 +114,14 @@ For `#![no_std]` signing on Cortex-M33/M55 or bare metal, disable default featur
 
 ## Operational Signing Budget & Hardening
 
-- **1-trillion ($10^{12}$) per-key signing budget without counting:** Keep total signing calls produced across all copies and replicas of one signing key below $10^{12}$ (including retries; `Randomness::create`, `initialize`, and `Signet::generate` do not count). You do not need distributed counters: cap your **aggregate signing rate × key lifespan** (for example, at $\le 1{,}000$ signatures/second across all hosts, a single key stays below $10^{12}$ for over **31 years**). If the budget is accidentally exceeded, security degrades gradually rather than collapsing catastrophically.
+- **10-billion ($10^{10}$) per-key signing budget without counting:** Keep total signing calls produced across all copies and replicas of one signing key below $10^{10}$ (including retries; `Randomness::create`, `initialize`, and `Signet::generate` do not count). You do not need distributed counters: cap your **aggregate signing rate × key lifespan** (for example, at $\le 100$ signatures/second across all hosts, a single key stays below $10^{10}$ for over **3 years**, and even at $3.04 \times 10^{10}$ retains 128-bit classical security). If the budget is accidentally exceeded, security degrades gradually rather than collapsing catastrophically.
 - **Physical glitch hardening (opt-in):** Default signing runs a full verification pass on every generated signature before returning it. For physically exposed signing hardware where voltage, clock, or laser glitch attacks are in scope, enable Cargo feature `glitch-hardening` to run two independent signing passes and compare them in constant time before self-verification.
-- **Hash dependency:** Signet uses [`blake3-servil-core`](https://github.com/servil-software-factory/BLAKE3) (`=0.15.0`), Servil Software Factory's single-threaded BLAKE3 implementation (separate from upstream `blake3`).
+- **Hash dependency:** Signet uses [`blake3-servil-core`](https://github.com/servil-software-factory/BLAKE3) (with `Prepared` for `[[u8; 64]]`, tracked in `BLAKE3 #635`), Servil Software Factory's single-threaded BLAKE3 implementation (separate from upstream `blake3`).
 
 ## Further Reading
 
 - [`SECURITY.md`](SECURITY.md) — security model, operational boundaries, and vulnerability reporting
-- [`BENCHMARKS.md`](BENCHMARKS.md) — multi-host latency and compression measurements
-- [`SPEC.md`](SPEC.md) — byte-level protocol specification (`BLINCS-128-0x5B`)
+- [`BENCHMARKS.md`](BENCHMARKS.md) — multi-host latency, Cortex-M footprint, and exact compression counts
+- [`SPEC.md`](SPEC.md) — byte-level protocol specification (`BLINCS-128`, `PID = 0x5F`)
 - [`DESIGN.md`](DESIGN.md) — cryptographic and engineering design rationale
 - [`QUALITY.md`](QUALITY.md) — assurance controls, test vectors, and reproduction commands

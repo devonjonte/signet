@@ -1,5 +1,5 @@
-//! Encoding and bit-extraction primitives for `BLINCS-128-q10A`
-//! (`BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-7-7-7-14`, tentative `PID = 0x5F`):
+//! Encoding and bit-extraction primitives for `BLINCS-128`
+//! (`BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14`, `PID = 0x5F`):
 //! - Deterministic Hypercube constant-sum Winternitz unranking (`HC8`: `w = 8, len = 48, Sigma = 108`)
 //!   using a forward-access-order reachable-band 3-tier `u128` / `u64` / `u32` prefix-sum DP table
 //!   (`~44.3 KiB`, zero binary ROM bloat, `< 1 KiB` query stack, zero division) with branchless

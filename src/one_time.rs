@@ -66,7 +66,7 @@ const _: () = {
     assert!(TOP_CACHE_TOTAL_SLOTS == 16_512);
 };
 
-/// 2-level van Emde Boas layer-4 internal Merkle cache (`258 KiB` flat heap slice, `0 B` stack).
+/// 2-level van Emde Boas layer-3 internal Merkle cache (`258 KiB` flat heap slice, `0 B` stack).
 ///
 /// Every signature touches at most `2` Apple `16 KiB` pages (`2` x86 `4 KiB` pages): the
 /// permanently L1-hot `2 KiB` top block (`h = 8..=13`) plus one contiguous `4 KiB` subtree block
@@ -98,8 +98,8 @@ impl TopCache {
     }
 }
 
-/// Single contiguous L1D-resident (`98.25 KiB`, `0 B` stack) thread-local signing scratch arena
-/// shared across FORS quarter-subtree signing, 32-leaf WOTS tiling, lower-HT folding, and active chains.
+/// Single contiguous thread-local signing scratch arena (`0 B` stack) shared across 4-tree
+/// FORS batch signing, 128-leaf WOTS tiling, lower-HT folding, and active chains.
 #[cfg(feature = "std")]
 pub(crate) struct WotsTileScratch {
     arena: Box<[[u8; N]]>,
@@ -338,20 +338,8 @@ fn fold_wots_otk_bulk(engine: &HashEngine, leaves: &[(Layer, u64)], sc: &mut Wot
             let l_u8 = layer.as_u8();
             let src = idx * 5;
             let promoted = &buf_a[idx * 16 + 15];
-            pack_64(
-                &mut msgs64[idx * 2],
-                domain_header(DomainTag::WotsOtkNode, l_u8, 2, global_idx, 0),
-                &buf_b[src],
-                &buf_b[src + 1],
-                &buf_b[src + 2],
-            );
-            pack_64(
-                &mut msgs64[idx * 2 + 1],
-                domain_header(DomainTag::WotsOtkNode, l_u8, 2, global_idx, 1),
-                &buf_b[src + 3],
-                &buf_b[src + 4],
-                promoted,
-            );
+            pack_64(&mut msgs64[idx * 2], domain_header(DomainTag::WotsOtkNode, l_u8, 2, global_idx, 0), &buf_b[src], &buf_b[src + 1], &buf_b[src + 2]);
+            pack_64(&mut msgs64[idx * 2 + 1], domain_header(DomainTag::WotsOtkNode, l_u8, 2, global_idx, 1), &buf_b[src + 3], &buf_b[src + 4], promoted);
         }
         engine.hash_many_64(msgs64, &mut buf_a[..count2]);
     }
@@ -360,12 +348,7 @@ fn fold_wots_otk_bulk(engine: &HashEngine, leaves: &[(Layer, u64)], sc: &mut Wot
     {
         let msgs48 = as_chunks_48_mut(&mut work_blk[..n_leaves * 3]);
         for (idx, &(layer, global_idx)) in leaves.iter().enumerate() {
-            pack_48(
-                &mut msgs48[idx],
-                domain_header(DomainTag::WotsOtkNode, layer.as_u8(), 3, global_idx, 0),
-                &buf_a[idx * 2],
-                &buf_a[idx * 2 + 1],
-            );
+            pack_48(&mut msgs48[idx], domain_header(DomainTag::WotsOtkNode, layer.as_u8(), 3, global_idx, 0), &buf_a[idx * 2], &buf_a[idx * 2 + 1]);
         }
         engine.hash_many_48(msgs48, out);
     }
@@ -374,64 +357,44 @@ fn fold_wots_otk_bulk(engine: &HashEngine, leaves: &[(Layer, u64)], sc: &mut Wot
 /// Zero-allocation stack-batched single-leaf 3-ary `64 B` `WOTS_OTK_NODE` fold
 /// (`48 -> 16 -> 6 -> 2 -> 1`, 24 compressions exact, strictly keyed `64 B -> 32 B`, zero XOF).
 pub(crate) fn fold_wots_otk_single(engine: &HashEngine, layer: Layer, global_idx: u64, endpoints: &[[u8; N]; WOTS_LEN]) -> [u8; N] {
-    #[cfg(feature = "m6-fors-soa")]
-    {
-        let prefix = domain_prefix12(DomainTag::WotsOtkNode, layer.as_u8(), 0, global_idx);
-        engine.hash_wots_otk48_3ary(endpoints, &prefix)
+    use crate::params::pack_64;
+    let l_u8 = layer.as_u8();
+    let mut msgs64 = [[0u8; 64]; 16];
+    let mut b16 = [[0u8; N]; 16];
+    // h = 0: 48 -> 16 (16 x 64 B triples = 1 exact 16-lane AVX-512 wave!)
+    for (u, dst) in msgs64.iter_mut().enumerate() {
+        pack_64(
+            dst,
+            domain_header(DomainTag::WotsOtkNode, l_u8, 0, global_idx, u32::try_from(u).unwrap()),
+            &endpoints[3 * u],
+            &endpoints[3 * u + 1],
+            &endpoints[3 * u + 2],
+        );
     }
-    #[cfg(not(feature = "m6-fors-soa"))]
-    {
-        use crate::params::pack_64;
-        let l_u8 = layer.as_u8();
-        let mut msgs64 = [[0u8; 64]; 16];
-        let mut b16 = [[0u8; N]; 16];
-        // h = 0: 48 -> 16 (16 x 64 B triples = 1 exact 16-lane AVX-512 wave!)
-        for (u, dst) in msgs64.iter_mut().enumerate() {
-            pack_64(
-                dst,
-                domain_header(DomainTag::WotsOtkNode, l_u8, 0, global_idx, u32::try_from(u).unwrap()),
-                &endpoints[3 * u],
-                &endpoints[3 * u + 1],
-                &endpoints[3 * u + 2],
-            );
-        }
-        engine.hash_many_64(&msgs64, &mut b16);
+    engine.hash_many_64(&msgs64, &mut b16);
 
-        // h = 1: 16 -> 6 (5 triples + promote b16[15])
-        let mut b6 = [[0u8; N]; 6];
-        for (u, dst) in msgs64[..5].iter_mut().enumerate() {
-            pack_64(
-                dst,
-                domain_header(DomainTag::WotsOtkNode, l_u8, 1, global_idx, u32::try_from(u).unwrap()),
-                &b16[3 * u],
-                &b16[3 * u + 1],
-                &b16[3 * u + 2],
-            );
-        }
-        engine.hash_many_64(&msgs64[..5], &mut b6[..5]);
-        b6[5] = b16[15];
-
-        // h = 2: 6 -> 2 (2 triples)
-        let mut b2 = [[0u8; N]; 2];
-        for (u, dst) in msgs64[..2].iter_mut().enumerate() {
-            pack_64(
-                dst,
-                domain_header(DomainTag::WotsOtkNode, l_u8, 2, global_idx, u32::try_from(u).unwrap()),
-                &b6[3 * u],
-                &b6[3 * u + 1],
-                &b6[3 * u + 2],
-            );
-        }
-        engine.hash_many_64(&msgs64[..2], &mut b2);
-
-        // h = 3: 2 -> 1 pair (48 B)
-        let prefix = domain_prefix12(DomainTag::WotsOtkNode, l_u8, 3, global_idx);
-        engine.hash_merkle_path(&prefix, 3, 0, &b2[0], &b2[1..2])
+    // h = 1: 16 -> 6 (5 triples + promote b16[15])
+    let mut b6 = [[0u8; N]; 6];
+    for (u, dst) in msgs64[..5].iter_mut().enumerate() {
+        pack_64(dst, domain_header(DomainTag::WotsOtkNode, l_u8, 1, global_idx, u32::try_from(u).unwrap()), &b16[3 * u], &b16[3 * u + 1], &b16[3 * u + 2]);
     }
+    engine.hash_many_64(&msgs64[..5], &mut b6[..5]);
+    b6[5] = b16[15];
+
+    // h = 2: 6 -> 2 (2 triples)
+    let mut b2 = [[0u8; N]; 2];
+    for (u, dst) in msgs64[..2].iter_mut().enumerate() {
+        pack_64(dst, domain_header(DomainTag::WotsOtkNode, l_u8, 2, global_idx, u32::try_from(u).unwrap()), &b6[3 * u], &b6[3 * u + 1], &b6[3 * u + 2]);
+    }
+    engine.hash_many_64(&msgs64[..2], &mut b2);
+
+    // h = 3: 2 -> 1 pair (48 B)
+    let prefix = domain_prefix12(DomainTag::WotsOtkNode, l_u8, 3, global_idx);
+    engine.hash_merkle_path(&prefix, 3, 0, &b2[0], &b2[1..2])
 }
 
-/// Build the `258 KiB` 2-level van Emde Boas layer-4 internal Merkle cache (`h = 1..=14`) using
-/// `32`-leaf L1D-resident SIMD tiling and zero-copy `hash_pairs_16_trunc16` Merkle folding
+/// Build the `258 KiB` 2-level van Emde Boas top-layer (`l = 3`, height 14) internal Merkle cache
+/// (`h = 1..=14`) using `128`-leaf SIMD tiling and zero-copy `hash_pairs_16_trunc16` Merkle folding
 /// (`BLINCS_SPEC.pdf` §4.1: `9,732,095` compressions exact, zero `Drop`).
 #[cfg(feature = "std")]
 pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> TopCache {
@@ -510,8 +473,8 @@ pub(crate) fn build_top_cache(secret: &SecretKey, public: &PublicKey) -> TopCach
     TopCache(slots)
 }
 
-/// Produce a complete 6,480-byte `BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-7-7-7-14` (`PID = 0x5F`) signature
-/// in section-grouped `256 B`-aligned wire order `[FORS 2,816 B | WOTS x 4 3,072 B | HT_SIBS 560 B | R 32 B]`.
+/// Produce a complete 6,480-byte `BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14` (`PID = 0x5F`) signature
+/// in salt-first, section-grouped wire order `[R 32 B | FORS SoA 2,816 B | WOTS x 4 3,072 B | HT_SIBS 560 B]`.
 #[cfg(feature = "std")]
 pub(crate) fn sign_superwave(
     secret: &SecretKey,
@@ -528,7 +491,7 @@ pub(crate) fn sign_superwave(
     sig[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN].copy_from_slice(r);
 
     with_tile_scratch(|sc| {
-        // 1. Build the 16 FORS trees at J -> write `[0..2816)` and obtain `val_0`.
+        // 1. Build the 16 FORS trees at J -> write `[32..2848)` and obtain `val_0`.
         let fors_slice: &mut [u8; FORS_SECTION_LEN] = (&mut sig[WIRE_FORS_OFF..WIRE_FORS_OFF + FORS_SECTION_LEN]).try_into().unwrap();
         let val0 = fors_sign(secret, public, j, x, sc, fors_slice);
 

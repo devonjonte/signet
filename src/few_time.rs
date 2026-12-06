@@ -38,35 +38,27 @@ const _: () = {
 /// Fold the 16 FORS tree roots `(root_0, ..., root_15)` via 3-ary `64 B` single-block
 /// `0A H_COMMIT_NODE` (`16 -> 6 -> 2 -> 1`, `8` compressions exact, keyed `64 B -> 32 B`, zero XOF).
 pub(crate) fn h_commit(engine: &HashEngine, j: BottomAddr, roots: &[[u8; N]; FORS_K]) -> [u8; N] {
-    #[cfg(feature = "m6-fors-soa")]
-    {
-        let prefix = domain_prefix12(DomainTag::HCommitNode, 0, 0, j.as_u64());
-        engine.hash_hcommit16_3ary(roots, &prefix)
+    use crate::params::{domain_header, pack_64};
+    let j_u64 = j.as_u64();
+    let mut msgs64 = [[0u8; 64]; 5];
+    let mut b6 = [[0u8; N]; 6];
+    // h = 0: 5 triples (0..15) -> b6[0..5], promote roots[15] -> b6[5]
+    for (u, dst) in msgs64.iter_mut().enumerate() {
+        let hdr = domain_header(DomainTag::HCommitNode, 0, 0, j_u64, u32::try_from(u).unwrap());
+        pack_64(dst, hdr, &roots[3 * u], &roots[3 * u + 1], &roots[3 * u + 2]);
     }
-    #[cfg(not(feature = "m6-fors-soa"))]
-    {
-        use crate::params::{domain_header, pack_64};
-        let j_u64 = j.as_u64();
-        let mut msgs64 = [[0u8; 64]; 5];
-        let mut b6 = [[0u8; N]; 6];
-        // h = 0: 5 triples (0..15) -> b6[0..5], promote roots[15] -> b6[5]
-        for (u, dst) in msgs64.iter_mut().enumerate() {
-            let hdr = domain_header(DomainTag::HCommitNode, 0, 0, j_u64, u32::try_from(u).unwrap());
-            pack_64(dst, hdr, &roots[3 * u], &roots[3 * u + 1], &roots[3 * u + 2]);
-        }
-        engine.hash_many_64(&msgs64, &mut b6[..5]);
-        b6[5] = roots[15];
-        // h = 1: 2 triples -> b2[0..2]
-        for (u, dst) in msgs64[..2].iter_mut().enumerate() {
-            let hdr = domain_header(DomainTag::HCommitNode, 0, 1, j_u64, u32::try_from(u).unwrap());
-            pack_64(dst, hdr, &b6[3 * u], &b6[3 * u + 1], &b6[3 * u + 2]);
-        }
-        let mut b2 = [[0u8; N]; 2];
-        engine.hash_many_64(&msgs64[..2], &mut b2);
-        // h = 2: 1 pair (48 B) -> root
-        let prefix = domain_prefix12(DomainTag::HCommitNode, 0, 2, j_u64);
-        engine.hash_merkle_path(&prefix, 2, 0, &b2[0], &b2[1..2])
+    engine.hash_many_64(&msgs64, &mut b6[..5]);
+    b6[5] = roots[15];
+    // h = 1: 2 triples -> b2[0..2]
+    for (u, dst) in msgs64[..2].iter_mut().enumerate() {
+        let hdr = domain_header(DomainTag::HCommitNode, 0, 1, j_u64, u32::try_from(u).unwrap());
+        pack_64(dst, hdr, &b6[3 * u], &b6[3 * u + 1], &b6[3 * u + 2]);
     }
+    let mut b2 = [[0u8; N]; 2];
+    engine.hash_many_64(&msgs64[..2], &mut b2);
+    // h = 2: 1 pair (48 B) -> root
+    let prefix = domain_prefix12(DomainTag::HCommitNode, 0, 2, j_u64);
+    engine.hash_merkle_path(&prefix, 2, 0, &b2[0], &b2[1..2])
 }
 
 /// Build all `k = 16` FORS trees (`1,024` leaves each, 100% L1D-resident in `WotsTileScratch`
@@ -188,58 +180,47 @@ pub(crate) fn fors_sign(
 }
 
 /// Zero-allocation stack-batched FORS verifier reading level-major (`SoA`) `[11 x 256 B]` wire
-/// layout strictly sequentially (using fused 1-`smstart` SME2 on Apple Silicon when `m6-fors-soa`
-/// is enabled, or 16-lane AVX-512 / NEON / MVE / scalar elsewhere), then folding the 16 roots into `val_0`.
+/// layout strictly sequentially via 16-lane `Packed<32>` / `Packed<48>` waves, then folding the
+/// 16 roots into `val_0` via 3-ary `H_COMMIT_NODE`.
 pub(crate) fn fors_verify(engine: &HashEngine, j: BottomAddr, x: &[u8; 32], fors_sig: &[u8; FORS_SECTION_LEN]) -> [u8; N] {
     let indices = extract_fors_indices(x);
     let j_u64 = j.as_u64();
     let leaf_pfx = domain_prefix12(DomainTag::ForsLeaf, 0, 0, j_u64);
-    #[cfg_attr(feature = "m6-fors-soa", allow(unused_mut))]
     let mut node_pfx = domain_prefix12(DomainTag::Node, FORS_LAYER_BYTE, 0, j_u64);
 
-    #[cfg(feature = "m6-fors-soa")]
-    {
-        let mut roots = [[0u8; N]; FORS_K];
-        engine.hash_fors_soa_16x10(fors_sig, &leaf_pfx, &node_pfx, &indices, &mut roots);
-        h_commit(engine, j, &roots)
+    // 1. Sequential read of strip 0 (`[0..256)`): batch all 16 FORS_LEAF hashes via `Packed<32>`.
+    let mut b32 = [[0u8; 32]; FORS_K];
+    for (r, &x_r) in indices.iter().enumerate() {
+        let g = u32::try_from((r << FORS_A) | usize::from(x_r)).unwrap();
+        let dst = &mut b32[r];
+        dst[..12].copy_from_slice(&leaf_pfx);
+        dst[12..16].copy_from_slice(&g.to_le_bytes());
+        dst[16..32].copy_from_slice(&fors_sig[r * N..(r + 1) * N]);
     }
+    let mut cur = [[0u8; N]; FORS_K];
+    engine.hash_many_32(&b32, &mut cur);
 
-    #[cfg(not(feature = "m6-fors-soa"))]
-    {
-        // 1. Sequential read of strip 0 (`[0..256)`): batch all 16 FORS_LEAF hashes via `Packed<32>`.
-        let mut b32 = [[0u8; 32]; FORS_K];
+    // 2. Sequential forward scan of strips `1..=10` (`256 B` each): 10 batched `Packed<48>` climbs.
+    let mut b48 = [[0u8; 48]; FORS_K];
+    for h in 0..FORS_A {
+        node_pfx[3] = u8::try_from(h).unwrap();
+        let strip_off = (h + 1) * FORS_STRIP_LEN;
         for (r, &x_r) in indices.iter().enumerate() {
-            let g = u32::try_from((r << FORS_A) | usize::from(x_r)).unwrap();
-            let dst = &mut b32[r];
-            dst[..12].copy_from_slice(&leaf_pfx);
-            dst[12..16].copy_from_slice(&g.to_le_bytes());
-            dst[16..32].copy_from_slice(&fors_sig[r * N..(r + 1) * N]);
-        }
-        let mut cur = [[0u8; N]; FORS_K];
-        engine.hash_many_32(&b32, &mut cur);
-
-        // 2. Sequential forward scan of strips `1..=10` (`256 B` each): 10 batched `Packed<48>` climbs.
-        let mut b48 = [[0u8; 48]; FORS_K];
-        for h in 0..FORS_A {
-            node_pfx[3] = u8::try_from(h).unwrap();
-            let strip_off = (h + 1) * FORS_STRIP_LEN;
-            for (r, &x_r) in indices.iter().enumerate() {
-                let x_local = usize::from(x_r);
-                let u = u32::try_from(((r << FORS_A) | x_local) >> (h + 1)).unwrap();
-                let sib = &fors_sig[strip_off + r * N..strip_off + (r + 1) * N];
-                let dst = &mut b48[r];
-                dst[..12].copy_from_slice(&node_pfx);
-                dst[12..16].copy_from_slice(&u.to_le_bytes());
-                if ((x_local >> h) & 1) == 0 {
-                    dst[16..32].copy_from_slice(&cur[r]);
-                    dst[32..48].copy_from_slice(sib);
-                } else {
-                    dst[16..32].copy_from_slice(sib);
-                    dst[32..48].copy_from_slice(&cur[r]);
-                }
+            let x_local = usize::from(x_r);
+            let u = u32::try_from(((r << FORS_A) | x_local) >> (h + 1)).unwrap();
+            let sib = &fors_sig[strip_off + r * N..strip_off + (r + 1) * N];
+            let dst = &mut b48[r];
+            dst[..12].copy_from_slice(&node_pfx);
+            dst[12..16].copy_from_slice(&u.to_le_bytes());
+            if ((x_local >> h) & 1) == 0 {
+                dst[16..32].copy_from_slice(&cur[r]);
+                dst[32..48].copy_from_slice(sib);
+            } else {
+                dst[16..32].copy_from_slice(sib);
+                dst[32..48].copy_from_slice(&cur[r]);
             }
-            engine.hash_many_48(&b48, &mut cur);
         }
-        h_commit(engine, j, &cur)
+        engine.hash_many_48(&b48, &mut cur);
     }
+    h_commit(engine, j, &cur)
 }

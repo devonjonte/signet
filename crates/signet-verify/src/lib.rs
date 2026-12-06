@@ -1,5 +1,5 @@
 //! Standalone `#![no_std]`, zero-allocation, zero-ROM-table verifier for
-//! **`BLINCS-128-q10A`** (`BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-7-7-7-14`, `PID = 0x5F`) signatures (`6,480` bytes).
+//! **`BLINCS-128`** (`BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14`, `PID = 0x5F`) signatures (`6,480` bytes).
 //!
 //! **Pre-1.0 experimental software (unsupported):** wire formats, context strings, and APIs may
 //! change before 1.0, and no independent human cryptographic audit has been performed.
@@ -11,8 +11,8 @@
 //! `#![no_std]` [`blake3_servil_core`] (`default-features = false`) on its actively proved and
 //! tested targets (`x86_64` Linux/bare-metal, `aarch64` Linux/macOS/bare-metal, `riscv64`
 //! Linux/bare-metal, and Arm Cortex-M `thumbv8m.main-none-eabi{,hf}`; unsupported targets fail at
-//! compile time) with zero static ROM tables (deriving the 2,720-byte
-//! `T[35, 0..=169]` Hypercube row in-place on the stack and peeling rows per `BLINCS_SPEC.pdf`
+//! compile time) with zero static ROM tables (deriving the 1,744-byte
+//! `T[47, 0..=108]` Hypercube row in-place on the stack and peeling rows per `BLINCS_SPEC.pdf`
 //! §3.2), zero `std`, zero `alloc`, and zero `unsafe` in this crate (`#![forbid(unsafe_code)]`).
 //!
 //! Both one-shot slice verification ([`SignetId::verify`]) and single-pass incremental streaming
@@ -26,15 +26,15 @@ use core::array::TryFromSliceError;
 use core::error::Error;
 use core::fmt;
 
-/// Experimental prototype suite identifier (`BLINCS-128-q10A`).
+/// Normative suite identifier (`BLINCS-128`).
 pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14";
-/// Tentative experimental protocol identifier (`PID = 0x5F`, NOT normative).
+/// Normative protocol identifier (`PID = 0x5F`, primary `BLINCS-128`).
 pub const PID: u8 = 0x5F;
 /// Byte length of a [`SignetId`] wire encoding (`32` bytes: `pk_seed || root`).
 pub const SIGNET_ID_LEN: usize = 32;
 /// Byte length of the normative fixed-width application context (`ctx32`: `32` bytes).
 pub const CTX32_LEN: usize = 32;
-/// Byte length of a `BLINCS-128-q10A` signature (`6,480` bytes).
+/// Byte length of a `BLINCS-128` (`PID = 0x5F`) signature (`6,480` bytes).
 pub const IMPRINT_LEN: usize = 6_480;
 /// Maximum byte length of a variable-length [`Context`] label (`255` bytes).
 pub const MAX_CONTEXT_LEN: usize = 255;
@@ -595,7 +595,7 @@ impl fmt::Debug for ImprintRef<'_> {
     }
 }
 
-/// A publisher's self-certifying 32-byte `BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14` identifier and verifying key (`pk_seed || root`).
+/// A publisher's self-certifying 32-byte `BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14` identifier and verifying key (`pk_seed || root`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SignetId([u8; SIGNET_ID_LEN]);
 
@@ -640,7 +640,7 @@ impl SignetId {
         keyed(k_v, &buf)
     }
 
-    /// Verify a 7,360-byte imprint against `ctx` and an in-memory `message` slice (zero allocation).
+    /// Verify a 6,480-byte imprint against `ctx` and an in-memory `message` slice (zero allocation).
     #[must_use = "imprint verification result must be checked"]
     pub fn verify(&self, ctx: Context<'_>, message: &[u8], imprint: ImprintRef<'_>) -> Result<(), InvalidImprint> {
         backend::ensure_init();

@@ -1,5 +1,5 @@
-//! Internal `BLINCS-128-C123` (`PID = 0x5E`) hashing engine isolating all `blake3-servil-core` single-block,
-//! direct-load `N = 16` packed (`32 B` / `48 B`), Merkle pair-fold (`hash_pairs_16_trunc16`),
+//! Internal `BLINCS-128` (`PID = 0x5F`) hashing engine isolating all `blake3-servil-core` single-block,
+//! direct-load `N = 16` packed (`32 B` / `48 B` / `64 B`), Merkle pair-fold (`hash_pairs_16_trunc16`),
 //! sequential Merkle path climb (`hash_merkle_path_16`), and fixed/variable-length `32 B -> 16 B`
 //! SIMD chain primitives behind one narrow boundary.
 
@@ -96,37 +96,6 @@ impl HashEngine {
     pub(crate) fn hash_many_64(&self, msgs: &[[u8; 64]], out16: &mut [[u8; N]]) {
         assert_eq!(msgs.len(), out16.len());
         self.hasher.hash_many_trunc16(msgs, out16);
-    }
-
-    /// Fold `48` 16-byte Winternitz chain endpoints via 3-ary 64-byte single-block nodes
-    /// (`48 -> 16 -> 6 -> 2 -> 1`, 24 compressions) via fused AVX-512 / NEON p11 (`m6-fors-soa`).
-    #[cfg(feature = "m6-fors-soa")]
-    #[inline]
-    pub(crate) fn hash_wots_otk48_3ary(&self, endpoints: &[[u8; N]; 48], prefix12: &[u8; 12]) -> [u8; N] {
-        self.hasher.hash_wots_otk48_3ary_trunc16(endpoints, prefix12)
-    }
-
-    /// Fold `16` 16-byte FORS roots via 3-ary 64-byte single-block nodes (`16 -> 6 -> 2 -> 1`,
-    /// 8 compressions) via fused AVX-512 / NEON p11 (`m6-fors-soa`).
-    #[cfg(feature = "m6-fors-soa")]
-    #[inline]
-    pub(crate) fn hash_hcommit16_3ary(&self, roots: &[[u8; N]; 16], prefix12: &[u8; 12]) -> [u8; N] {
-        self.hasher.hash_hcommit16_3ary_trunc16(roots, prefix12)
-    }
-
-    /// Verify 16 level-major (`SoA`) FORS trees of height `a = 10` (`2,816 B`) via the fused
-    /// single-`smstart` SME2 kernel (when compiled with `m6-fors-soa` against `BLAKE3-m6-polish`).
-    #[cfg(feature = "m6-fors-soa")]
-    #[inline]
-    pub(crate) fn hash_fors_soa_16x10(
-        &self,
-        fors_soa: &[u8; 2_816],
-        leaf_pfx: &[u8; 12],
-        node_pfx: &[u8; 12],
-        indices: &[u16; 16],
-        out_roots: &mut [[u8; N]; 16],
-    ) {
-        self.hasher.hash_fors_soa_16x10_trunc16(fors_soa, leaf_pfx, node_pfx, indices, out_roots);
     }
 
     /// Fold `out16.len()` adjacent 16-byte child pairs (`prefix12 || le32(start_u + i) || left || right`)
