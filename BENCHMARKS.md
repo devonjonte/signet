@@ -16,18 +16,23 @@ Because Hypercube constant-sum Winternitz (`HC8`, `w = 8, len = 48, max_step = 7
 | `Signet::imprint` (cached + pre-release self-verify) | `190,182 + 3·c_M` | `190,185` | `190,230` / `190,383` | **`-55.7%`** |
 | `SignetId::verify` (zero-variance; `-1` cached `K_v`) | `751 + c_M` | `752` (`751` cached) | `767` / `818` | **`-39.1%`** |
 
-## Real-Silicon Measurements (`2026-12-06`, Single Core)
+## Real-Silicon 7-Host Measurements (`2026-12-06`, Single Core)
 
-Measured via [`devonjonte/bench-sigs`](https://devonjonte.github.io/bench-sigs/) (`3` rotated rounds × `8` batches × `120 ms` + `8` cold idle batches with `--layout-pad 0,64,128` + `--when-quiet`; 7-host fleet sweep table updated with every website publication):
+Measured via [`devonjonte/bench-sigs`](https://devonjonte.github.io/bench-sigs/) (`4` rotated rounds × `8` batches × `120 ms` + `12` cold idle batches with `--layout-pad 0,64,128,192` + `--when-quiet`; commit `47c94411` on minimal `blake3-servil-core` `287de469`, zero BLINCS-specific verify assembly; archived at `devonjonte/bench-hashes:data@67f7b9f5`):
 
-| Host | KeyGen | Sign 64 B | Verify 64 B | Sign 1 MiB | Verify 1 MiB |
-|---|---:|---:|---:|---:|---:|
-| **Ryzen 7 9700X** *(Zen 5 AVX-512)* | `18.04 ms` | **`561.5 µs`** | **`7.89 µs`** | **`748.7 µs`** | **`67.97 µs`** |
-| **Apple M6** *(bare metal, SME2 + on-core NEON)* | `47.65 ms` | **`1.476 ms`** | **`12.82 µs`** | **`1.891 ms`** | **`150.42 µs`** |
+| Host | KeyGen | Sign 64 B | Sign cold | Verify 64 B | Verify cold | Sign 1 MiB | Verify 1 MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Apple M6** *(bare metal, SME2 + on-core NEON)* | `47.63 ms` | **`1.48 ms`** | `2.35 ms` | **`12.86 µs`** | `93.50 µs` | **`1.89 ms`** | **`150.48 µs`** |
+| **Apple M4** *(bare metal, SME + on-core NEON)* | `53.16 ms` | **`1.69 ms`** | `2.60 ms` | **`14.74 µs`** | `102.73 µs` | **`2.16 ms`** | **`171.31 µs`** |
+| **Ryzen 7 9700X** *(Zen 5 AVX-512)* | `18.04 ms` | **`562.1 µs`** | `807.1 µs` | **`7.99 µs`** | `13.17 µs` | **`746.7 µs`** | **`68.86 µs`** |
+| **EPYC 9255** *(Zen 5 AVX-512)* | `22.53 ms` | **`703.4 µs`** | `705.2 µs` | **`10.26 µs`** | `11.80 µs` | **`934.9 µs`** | **`85.69 µs`** |
+| **Xeon Gold 6330** *(Ice Lake AVX-512)* | `77.29 ms` | **`2.39 ms`** | `2.43 ms` | **`23.47 µs`** | `56.55 µs` | **`3.18 ms`** | **`281.74 µs`** |
+| **2× EPYC 7443** *(Zen 3 AVX2)* | `77.83 ms` | **`2.39 ms`** | `2.93 ms` | **`17.62 µs`** | `41.75 µs` | **`3.01 ms`** | **`228.47 µs`** |
+| **AmpereOne (VM)** *(ARM64 Linux VM)* | `209.79 ms` | **`6.47 ms`** | `6.48 ms` | **`36.25 µs`** | `45.51 µs` | **`8.57 ms`** | **`718.29 µs`** |
 
 ## Bare-Metal Arm Cortex-M33 & Cortex-M55 Footprint (`#![no_std]`, `-C opt-level=s`, `thumbv8m.main-none-eabihf`)
 
 | Crate | Cortex-M33 `.text` | Cortex-M55 `.text` | `.data` / `.bss` | Notes |
 |---|---:|---:|---:|---|
-| **`CompactSignet`** (`signet --no-default-features`) | **`23,818 B`** | **`23,898 B`** | `0 B / 0 B` | `-3,426 B` smaller than `0x5B` (`27,244 B`), `<16 KiB` SRAM |
-| **`signet-verify`** (streaming `4×3` quads → `4` triples) | **`9,387 B`** | **`9,405 B`** | `0 B / 0 B` | `~2.8 KiB` peak stack (`< 3.36 KiB` `0x5B`), `0 B` static ROM table |
+| **`CompactSignet`** (`signet --no-default-features`) | **`23,987 B`** | **`24,067 B`** | `0 B / 0 B` | `-3.3 KiB` smaller than `0x5B`, `<16 KiB` SRAM, `0.85 s` Sign M33 / `0.31 s` M55 |
+| **`signet-verify`** (streaming `4×3` quads → `4` triples) | **`9,387 B`** | **`9,405 B`** | `0 B / 0 B` | `~2.8 KiB` peak stack, `0 B` static ROM table, `3.56 ms` Verify M33 / `1.33 ms` M55 |
