@@ -98,6 +98,22 @@ impl HashEngine {
         self.hasher.hash_many_trunc16(msgs, out16);
     }
 
+    /// Fold `48` 16-byte Winternitz chain endpoints via 3-ary 64-byte single-block nodes
+    /// (`48 -> 16 -> 6 -> 2 -> 1`, 24 compressions) via fused AVX-512 / NEON p11 (`m6-fors-soa`).
+    #[cfg(feature = "m6-fors-soa")]
+    #[inline]
+    pub(crate) fn hash_wots_otk48_3ary(&self, endpoints: &[[u8; N]; 48], prefix12: &[u8; 12]) -> [u8; N] {
+        self.hasher.hash_wots_otk48_3ary_trunc16(endpoints, prefix12)
+    }
+
+    /// Fold `16` 16-byte FORS roots via 3-ary 64-byte single-block nodes (`16 -> 6 -> 2 -> 1`,
+    /// 8 compressions) via fused AVX-512 / NEON p11 (`m6-fors-soa`).
+    #[cfg(feature = "m6-fors-soa")]
+    #[inline]
+    pub(crate) fn hash_hcommit16_3ary(&self, roots: &[[u8; N]; 16], prefix12: &[u8; 12]) -> [u8; N] {
+        self.hasher.hash_hcommit16_3ary_trunc16(roots, prefix12)
+    }
+
     /// Verify 16 level-major (`SoA`) FORS trees of height `a = 10` (`2,816 B`) via the fused
     /// single-`smstart` SME2 kernel (when compiled with `m6-fors-soa` against `BLAKE3-m6-polish`).
     #[cfg(feature = "m6-fors-soa")]

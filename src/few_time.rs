@@ -38,27 +38,35 @@ const _: () = {
 /// Fold the 16 FORS tree roots `(root_0, ..., root_15)` via 3-ary `64 B` single-block
 /// `0A H_COMMIT_NODE` (`16 -> 6 -> 2 -> 1`, `8` compressions exact, keyed `64 B -> 32 B`, zero XOF).
 pub(crate) fn h_commit(engine: &HashEngine, j: BottomAddr, roots: &[[u8; N]; FORS_K]) -> [u8; N] {
-    use crate::params::{domain_header, pack_64};
-    let j_u64 = j.as_u64();
-    let mut msgs64 = [[0u8; 64]; 5];
-    let mut b6 = [[0u8; N]; 6];
-    // h = 0: 5 triples (0..15) -> b6[0..5], promote roots[15] -> b6[5]
-    for (u, dst) in msgs64.iter_mut().enumerate() {
-        let hdr = domain_header(DomainTag::HCommitNode, 0, 0, j_u64, u32::try_from(u).unwrap());
-        pack_64(dst, hdr, &roots[3 * u], &roots[3 * u + 1], &roots[3 * u + 2]);
+    #[cfg(feature = "m6-fors-soa")]
+    {
+        let prefix = domain_prefix12(DomainTag::HCommitNode, 0, 0, j.as_u64());
+        engine.hash_hcommit16_3ary(roots, &prefix)
     }
-    engine.hash_many_64(&msgs64, &mut b6[..5]);
-    b6[5] = roots[15];
-    // h = 1: 2 triples -> b2[0..2]
-    for (u, dst) in msgs64[..2].iter_mut().enumerate() {
-        let hdr = domain_header(DomainTag::HCommitNode, 0, 1, j_u64, u32::try_from(u).unwrap());
-        pack_64(dst, hdr, &b6[3 * u], &b6[3 * u + 1], &b6[3 * u + 2]);
+    #[cfg(not(feature = "m6-fors-soa"))]
+    {
+        use crate::params::{domain_header, pack_64};
+        let j_u64 = j.as_u64();
+        let mut msgs64 = [[0u8; 64]; 5];
+        let mut b6 = [[0u8; N]; 6];
+        // h = 0: 5 triples (0..15) -> b6[0..5], promote roots[15] -> b6[5]
+        for (u, dst) in msgs64.iter_mut().enumerate() {
+            let hdr = domain_header(DomainTag::HCommitNode, 0, 0, j_u64, u32::try_from(u).unwrap());
+            pack_64(dst, hdr, &roots[3 * u], &roots[3 * u + 1], &roots[3 * u + 2]);
+        }
+        engine.hash_many_64(&msgs64, &mut b6[..5]);
+        b6[5] = roots[15];
+        // h = 1: 2 triples -> b2[0..2]
+        for (u, dst) in msgs64[..2].iter_mut().enumerate() {
+            let hdr = domain_header(DomainTag::HCommitNode, 0, 1, j_u64, u32::try_from(u).unwrap());
+            pack_64(dst, hdr, &b6[3 * u], &b6[3 * u + 1], &b6[3 * u + 2]);
+        }
+        let mut b2 = [[0u8; N]; 2];
+        engine.hash_many_64(&msgs64[..2], &mut b2);
+        // h = 2: 1 pair (48 B) -> root
+        let prefix = domain_prefix12(DomainTag::HCommitNode, 0, 2, j_u64);
+        engine.hash_merkle_path(&prefix, 2, 0, &b2[0], &b2[1..2])
     }
-    let mut b2 = [[0u8; N]; 2];
-    engine.hash_many_64(&msgs64[..2], &mut b2);
-    // h = 2: 1 pair (48 B) -> root
-    let prefix = domain_prefix12(DomainTag::HCommitNode, 0, 2, j_u64);
-    engine.hash_merkle_path(&prefix, 2, 0, &b2[0], &b2[1..2])
 }
 
 /// Build all `k = 16` FORS trees (`1,024` leaves each, 100% L1D-resident in `WotsTileScratch`

@@ -374,52 +374,60 @@ fn fold_wots_otk_bulk(engine: &HashEngine, leaves: &[(Layer, u64)], sc: &mut Wot
 /// Zero-allocation stack-batched single-leaf 3-ary `64 B` `WOTS_OTK_NODE` fold
 /// (`48 -> 16 -> 6 -> 2 -> 1`, 24 compressions exact, strictly keyed `64 B -> 32 B`, zero XOF).
 pub(crate) fn fold_wots_otk_single(engine: &HashEngine, layer: Layer, global_idx: u64, endpoints: &[[u8; N]; WOTS_LEN]) -> [u8; N] {
-    use crate::params::pack_64;
-    let l_u8 = layer.as_u8();
-    let mut msgs64 = [[0u8; 64]; 16];
-    let mut b16 = [[0u8; N]; 16];
-    // h = 0: 48 -> 16 (16 x 64 B triples = 1 exact 16-lane AVX-512 wave!)
-    for (u, dst) in msgs64.iter_mut().enumerate() {
-        pack_64(
-            dst,
-            domain_header(DomainTag::WotsOtkNode, l_u8, 0, global_idx, u32::try_from(u).unwrap()),
-            &endpoints[3 * u],
-            &endpoints[3 * u + 1],
-            &endpoints[3 * u + 2],
-        );
+    #[cfg(feature = "m6-fors-soa")]
+    {
+        let prefix = domain_prefix12(DomainTag::WotsOtkNode, layer.as_u8(), 0, global_idx);
+        engine.hash_wots_otk48_3ary(endpoints, &prefix)
     }
-    engine.hash_many_64(&msgs64, &mut b16);
+    #[cfg(not(feature = "m6-fors-soa"))]
+    {
+        use crate::params::pack_64;
+        let l_u8 = layer.as_u8();
+        let mut msgs64 = [[0u8; 64]; 16];
+        let mut b16 = [[0u8; N]; 16];
+        // h = 0: 48 -> 16 (16 x 64 B triples = 1 exact 16-lane AVX-512 wave!)
+        for (u, dst) in msgs64.iter_mut().enumerate() {
+            pack_64(
+                dst,
+                domain_header(DomainTag::WotsOtkNode, l_u8, 0, global_idx, u32::try_from(u).unwrap()),
+                &endpoints[3 * u],
+                &endpoints[3 * u + 1],
+                &endpoints[3 * u + 2],
+            );
+        }
+        engine.hash_many_64(&msgs64, &mut b16);
 
-    // h = 1: 16 -> 6 (5 triples + promote b16[15])
-    let mut b6 = [[0u8; N]; 6];
-    for (u, dst) in msgs64[..5].iter_mut().enumerate() {
-        pack_64(
-            dst,
-            domain_header(DomainTag::WotsOtkNode, l_u8, 1, global_idx, u32::try_from(u).unwrap()),
-            &b16[3 * u],
-            &b16[3 * u + 1],
-            &b16[3 * u + 2],
-        );
+        // h = 1: 16 -> 6 (5 triples + promote b16[15])
+        let mut b6 = [[0u8; N]; 6];
+        for (u, dst) in msgs64[..5].iter_mut().enumerate() {
+            pack_64(
+                dst,
+                domain_header(DomainTag::WotsOtkNode, l_u8, 1, global_idx, u32::try_from(u).unwrap()),
+                &b16[3 * u],
+                &b16[3 * u + 1],
+                &b16[3 * u + 2],
+            );
+        }
+        engine.hash_many_64(&msgs64[..5], &mut b6[..5]);
+        b6[5] = b16[15];
+
+        // h = 2: 6 -> 2 (2 triples)
+        let mut b2 = [[0u8; N]; 2];
+        for (u, dst) in msgs64[..2].iter_mut().enumerate() {
+            pack_64(
+                dst,
+                domain_header(DomainTag::WotsOtkNode, l_u8, 2, global_idx, u32::try_from(u).unwrap()),
+                &b6[3 * u],
+                &b6[3 * u + 1],
+                &b6[3 * u + 2],
+            );
+        }
+        engine.hash_many_64(&msgs64[..2], &mut b2);
+
+        // h = 3: 2 -> 1 pair (48 B)
+        let prefix = domain_prefix12(DomainTag::WotsOtkNode, l_u8, 3, global_idx);
+        engine.hash_merkle_path(&prefix, 3, 0, &b2[0], &b2[1..2])
     }
-    engine.hash_many_64(&msgs64[..5], &mut b6[..5]);
-    b6[5] = b16[15];
-
-    // h = 2: 6 -> 2 (2 triples)
-    let mut b2 = [[0u8; N]; 2];
-    for (u, dst) in msgs64[..2].iter_mut().enumerate() {
-        pack_64(
-            dst,
-            domain_header(DomainTag::WotsOtkNode, l_u8, 2, global_idx, u32::try_from(u).unwrap()),
-            &b6[3 * u],
-            &b6[3 * u + 1],
-            &b6[3 * u + 2],
-        );
-    }
-    engine.hash_many_64(&msgs64[..2], &mut b2);
-
-    // h = 3: 2 -> 1 pair (48 B)
-    let prefix = domain_prefix12(DomainTag::WotsOtkNode, l_u8, 3, global_idx);
-    engine.hash_merkle_path(&prefix, 3, 0, &b2[0], &b2[1..2])
 }
 
 /// Build the `258 KiB` 2-level van Emde Boas layer-4 internal Merkle cache (`h = 1..=14`) using
