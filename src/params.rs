@@ -1,10 +1,10 @@
 use crate::engine::{Dispatch, HashEngine, tree_hasher};
 use blake3_servil_core::{Mode, convenience, initialize};
 
-/// Permanent suite identifier for `BLINCS-128-0x5B` (`BLINCS_SPEC.pdf`, `PID = 0x5B`, `10^12` budget).
-pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14";
-/// Single-byte protocol identifier (`PID = 0x5B`) prefixed to every structured BLINCS domain.
-pub const PID: u8 = 0x5B;
+/// Experimental prototype suite identifier for `C->1 + C->2 + C->3` (`HC8` + `FORS k=16, a=10` + level-major `SoA` FORS).
+pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14";
+/// Tentative experimental protocol identifier (`PID = 0x5E`, NOT normative).
+pub const PID: u8 = 0x5E;
 /// Byte length of a `Signet` / [`crate::CompactSignet`] persisted master seed (`32` bytes).
 pub const SEED_LEN: usize = 32;
 /// Byte length of a [`crate::SignetId`] wire encoding (`32` bytes: `pk_seed || root`).
@@ -28,17 +28,18 @@ pub(crate) const HT_TOP_INTERNAL_NODES: usize = HT_TOP_LEAVES - 1;
 pub(crate) const HYPER_BITS: usize = HT_LOW_LAYERS * HT_LOW_HEIGHT + HT_TOP_HEIGHT;
 pub(crate) const HYPER_MASK: u64 = (1u64 << HYPER_BITS) - 1;
 
-// Hypercube constant-sum Winternitz (`HC16`): w = 16, len = 36 (18 PRF_PAIR calls), max steps = 15,
-// exact constant sum Sigma = 169 (`BLINCS_SPEC.pdf` §3.2).
-pub(crate) const WOTS_W: usize = 16;
-pub(crate) const WOTS_STEPS: u8 = 15;
-pub(crate) const WOTS_LEN: usize = 36;
+// Hypercube constant-sum Winternitz (`HC8`, C->2): w = 8, len = 48 (24 PRF_PAIR calls), max steps = 7,
+// exact constant sum Sigma = 108 (`T[48, 108] = 2^128.18 >= 2^128`).
+pub(crate) const WOTS_W: usize = 8;
+pub(crate) const WOTS_STEPS: u8 = 7;
+pub(crate) const WOTS_LEN: usize = 48;
 pub(crate) const WOTS_PAIRS: usize = WOTS_LEN / 2;
-pub(crate) const WOTS_SIGMA: usize = 169;
+pub(crate) const WOTS_SIGMA: usize = 108;
 
-// FORS forest: k = 12 binary trees of height a = 12 (t = 4,096 leaves/tree, 49,152 leaves total).
-pub(crate) const FORS_K: usize = 12;
-pub(crate) const FORS_A: usize = 12;
+// FORS forest (C->3): k = 16 binary trees of height a = 10 (t = 1,024 leaves/tree, 16,384 leaves total;
+// 139.34 bits averaged ITSR security at H = 42, q_s = 10^12).
+pub(crate) const FORS_K: usize = 16;
+pub(crate) const FORS_A: usize = 10;
 pub(crate) const FORS_T: usize = 1 << FORS_A;
 pub(crate) const FORS_TOTAL_LEAVES: usize = FORS_K * FORS_T;
 pub(crate) const FORS_TOTAL_PAIRS: usize = FORS_TOTAL_LEAVES / 2;
@@ -46,35 +47,35 @@ pub(crate) const FORS_LAYER_BYTE: u8 = 0xFF;
 pub(crate) const PRF_ROLE_FORS: u8 = 0x00;
 pub(crate) const PRF_ROLE_WOTS: u8 = 0x01;
 
-// Exact wire layout offsets (`BLINCS_SPEC.pdf` §4.2, zero padding bits, 64-byte multiple).
-pub(crate) const FORS_RECORD_LEN: usize = N + FORS_A * N;
-pub(crate) const FORS_SECTION_LEN: usize = FORS_K * FORS_RECORD_LEN;
+// Exact wire layout offsets (C->1 level-major SoA FORS + C->2 HC8 + C->3 FORS k=16, a=10):
+// FORS section = 11 contiguous 256 B strips: [16x16 B leaves][16x16 B sib_0]...[16x16 B sib_9] = 2,816 B.
+pub(crate) const FORS_STRIP_LEN: usize = FORS_K * N;
+pub(crate) const FORS_SECTION_LEN: usize = (1 + FORS_A) * FORS_STRIP_LEN;
 pub(crate) const HT_LOW_LAYER_LEN: usize = (WOTS_LEN + HT_LOW_HEIGHT) * N;
 pub(crate) const HT_TOP_LAYER_LEN: usize = (WOTS_LEN + HT_TOP_HEIGHT) * N;
 pub(crate) const WIRE_FORS_OFF: usize = SALT_LEN;
 pub(crate) const WIRE_HT_OFF: usize = WIRE_FORS_OFF + FORS_SECTION_LEN;
 pub(crate) const WIRE_HT_TOP_OFF: usize = WIRE_HT_OFF + HT_LOW_LAYERS * HT_LOW_LAYER_LEN;
-/// Byte length of a `BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14` (`PID = 0x5B`) [`crate::Imprint`] (`6,080` bytes).
+/// Byte length of an experimental `C->1 + C->2 + C->3` [`crate::Imprint`] (`7,360` bytes).
 pub const IMPRINT_LEN: usize = WIRE_HT_TOP_OFF + HT_TOP_LAYER_LEN;
 
 const _: () = {
     assert!(HYPER_BITS == 42);
     assert!(HT_LOW_LEAVES == 128 && HT_TOP_LEAVES == 16_384 && HT_TOP_INTERNAL_NODES == 16_383);
-    assert!(WOTS_W == (WOTS_STEPS as usize) + 1 && WOTS_LEN == 36 && WOTS_PAIRS == 18 && WOTS_SIGMA == 169);
-    assert!(FORS_T == 4_096 && FORS_TOTAL_LEAVES == 49_152 && FORS_TOTAL_PAIRS == 24_576);
-    assert!(FORS_RECORD_LEN == 208 && FORS_SECTION_LEN == 2_496);
-    assert!(HT_LOW_LAYER_LEN == 688 && HT_TOP_LAYER_LEN == 800);
-    assert!(WIRE_FORS_OFF == 32 && WIRE_HT_OFF == 2_528 && WIRE_HT_TOP_OFF == 5_280);
-    assert!(IMPRINT_LEN == 6_080 && IMPRINT_LEN.is_multiple_of(64));
+    assert!(WOTS_W == (WOTS_STEPS as usize) + 1 && WOTS_LEN == 48 && WOTS_PAIRS == 24 && WOTS_SIGMA == 108);
+    assert!(FORS_T == 1_024 && FORS_TOTAL_LEAVES == 16_384 && FORS_TOTAL_PAIRS == 8_192);
+    assert!(FORS_STRIP_LEN == 256 && FORS_SECTION_LEN == 2_816);
+    assert!(HT_LOW_LAYER_LEN == 880 && HT_TOP_LAYER_LEN == 992);
+    assert!(WIRE_FORS_OFF == 32 && WIRE_HT_OFF == 2_848 && WIRE_HT_TOP_OFF == 6_368);
+    assert!(IMPRINT_LEN == 7_360 && IMPRINT_LEN.is_multiple_of(64));
 };
 
-// Key-derivation contexts (`SPEC.md`, "Key-derivation contexts").
-// `CTX_CTX32` matches the normative variable-length context mapping in `BLINCS_SPEC.pdf` §1.
+// Key-derivation contexts (experimental C->1 + C->2 + C->3).
 pub(crate) const CTX_CTX32: &str = "BLINCS-ctx32-v1";
-pub(crate) const CTX_SECRET_SEED: &str = "Signet BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14 2026-12-05 secret seed";
-pub(crate) const CTX_PUBLIC_SEED: &str = "Signet BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14 2026-12-05 public seed";
+pub(crate) const CTX_SECRET_SEED: &str = "Signet BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14 2026-12-06 secret seed";
+pub(crate) const CTX_PUBLIC_SEED: &str = "Signet BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14 2026-12-06 public seed";
 #[cfg(feature = "std")]
-pub(crate) const CTX_GENERATE_SIGNET: &str = "Signet BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14 2026-12-05 generate signet";
+pub(crate) const CTX_GENERATE_SIGNET: &str = "Signet BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14 2026-12-06 generate signet";
 #[cfg(feature = "std")]
 pub(crate) const CTX_MIX: &str = "Signet 2026-11-28 randomness: mix";
 #[cfg(feature = "std")]

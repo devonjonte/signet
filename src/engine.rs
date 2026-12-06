@@ -90,6 +90,21 @@ impl HashEngine {
         self.hasher.hash_many_trunc16(msgs, out16);
     }
 
+    /// Verify 16 level-major (`SoA`) FORS trees of height `a = 10` (`2,816 B`) via the fused
+    /// single-`smstart` SME2 kernel (when compiled with `m6-fors-soa` against `BLAKE3-m6-polish`).
+    #[cfg(feature = "m6-fors-soa")]
+    #[inline]
+    pub(crate) fn hash_fors_soa_16x10(
+        &self,
+        fors_soa: &[u8; 2_816],
+        leaf_pfx: &[u8; 12],
+        node_pfx: &[u8; 12],
+        indices: &[u16; 16],
+        out_roots: &mut [[u8; N]; 16],
+    ) {
+        self.hasher.hash_fors_soa_16x10_trunc16(fors_soa, leaf_pfx, node_pfx, indices, out_roots);
+    }
+
     /// Fold `out16.len()` adjacent 16-byte child pairs (`prefix12 || le32(start_u + i) || left || right`)
     /// directly into 16-byte parent digests via `TreeHasher::hash_pairs_16_trunc16`.
     #[inline]

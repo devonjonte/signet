@@ -20,7 +20,7 @@ use crate::content::{hash_message_slice, hash_message_with, hash_message_with_re
 use crate::engine::{Dispatch, HashEngine};
 use crate::few_time::h_commit;
 use crate::params::{
-    BottomAddr, CTX_PUBLIC_SEED, DomainTag, FORS_A, FORS_K, FORS_LAYER_BYTE, FORS_RECORD_LEN, FORS_SECTION_LEN, FORS_T, HT_TOP_HEIGHT, HT_TOP_LEAVES,
+    BottomAddr, CTX_PUBLIC_SEED, DomainTag, FORS_A, FORS_K, FORS_LAYER_BYTE, FORS_SECTION_LEN, FORS_STRIP_LEN, FORS_T, HT_TOP_HEIGHT, HT_TOP_LEAVES,
     IMPRINT_LEN, Layer, N, PublicKey, SALT_LEN, SEED_LEN, SIGNET_ID_LEN, SecretKey, WIRE_FORS_OFF, WIRE_HT_TOP_OFF, WOTS_LEN, WOTS_PAIRS, WOTS_STEPS,
     domain_header, domain_prefix12, ensure_init, first_n, pack_48,
 };
@@ -218,77 +218,86 @@ fn compute_wots_leaf_h0(
     pub_eng.hash_pairs_16(&pfx0, 0, &endpoints, out_h0);
 }
 
-/// Fold 4 leaves' `h = 0` arrays (`4 × 18` nodes = `1,152 B`) through `h = 1..=5` in exact
-/// multiples of 4 (`36, 16, 8, 4, 4`) via `48 B`-packed `hash_many_48` (zero scalar tails on
-/// 4-lane Cortex-M55 Helium MVE, `~2.4 KiB` stack).
+/// Fold 4 leaves' `h = 0` arrays (`4 × 24` nodes) through `h = 1..=5` in exact
+/// multiples of 4 (`48, 24, 12, 4, 4`) via `48 B`-packed `hash_many_48` (zero scalar tails on
+/// 4-lane Cortex-M55 Helium MVE).
 #[inline(never)]
 fn fold_wots_quad_h1_to_pk(pub_eng: &HashEngine, layer: Layer, base_global: u64, h0: &[[[u8; N]; WOTS_PAIRS]; 4]) -> [[u8; N]; 4] {
     let l_u8 = layer.as_u8();
     let mut msgs = [[0u8; 48]; 16];
-    let mut b = [[[0u8; N]; 9]; 4];
+    let mut b12 = [[[0u8; N]; 12]; 4];
 
-    // h = 1: 4 × (18 -> 9) = 36 pairs (16 + 16 + 4, zero scalar tails!)
-    let mut flat_h1 = [[0u8; N]; 36];
+    // h = 1: 4 × (24 -> 12) = 48 pairs (3 × 16 exact, zero scalar tails!)
+    let mut flat_h1 = [[0u8; N]; 48];
     let mut idx = 0usize;
     let mut batch_start = 0usize;
     let mut batch_len = 0usize;
     for (k, leaf_h0) in h0.iter().enumerate() {
         let g = base_global + u64::try_from(k).unwrap();
-        for u in 0..9usize {
+        for u in 0..12usize {
             pack_48(&mut msgs[batch_len], domain_header(DomainTag::WotsOtkNode, l_u8, 1, g, u32::try_from(u).unwrap()), &leaf_h0[2 * u], &leaf_h0[2 * u + 1]);
             batch_len += 1;
             idx += 1;
-            if batch_len == 16 || idx == 36 {
+            if batch_len == 16 || idx == 48 {
                 pub_eng.hash_many_48(&msgs[..batch_len], &mut flat_h1[batch_start..batch_start + batch_len]);
                 batch_start += batch_len;
                 batch_len = 0;
             }
         }
     }
-    for (k, dst) in b.iter_mut().enumerate() {
-        dst.copy_from_slice(&flat_h1[k * 9..(k + 1) * 9]);
+    for (k, dst) in b12.iter_mut().enumerate() {
+        dst.copy_from_slice(&flat_h1[k * 12..(k + 1) * 12]);
     }
 
-    // h = 2: 4 × (9 -> 4 hashed + promote [8]) = 16 pairs (exact 16 = 4 × 4 MVE!)
-    let mut a5 = [[[0u8; N]; 5]; 4];
-    for (k, leaf_b) in b.iter().enumerate() {
+    // h = 2: 4 × (12 -> 6) = 24 pairs (16 + 8 exact!)
+    let mut a6 = [[[0u8; N]; 6]; 4];
+    let mut flat_h2 = [[0u8; N]; 24];
+    let mut idx2 = 0usize;
+    let mut bstart2 = 0usize;
+    let mut blen2 = 0usize;
+    for (k, leaf_b) in b12.iter().enumerate() {
         let g = base_global + u64::try_from(k).unwrap();
-        for u in 0..4usize {
-            pack_48(&mut msgs[k * 4 + u], domain_header(DomainTag::WotsOtkNode, l_u8, 2, g, u32::try_from(u).unwrap()), &leaf_b[2 * u], &leaf_b[2 * u + 1]);
+        for u in 0..6usize {
+            pack_48(&mut msgs[blen2], domain_header(DomainTag::WotsOtkNode, l_u8, 2, g, u32::try_from(u).unwrap()), &leaf_b[2 * u], &leaf_b[2 * u + 1]);
+            blen2 += 1;
+            idx2 += 1;
+            if blen2 == 16 || idx2 == 24 {
+                pub_eng.hash_many_48(&msgs[..blen2], &mut flat_h2[bstart2..bstart2 + blen2]);
+                bstart2 += blen2;
+                blen2 = 0;
+            }
         }
     }
-    let mut out16 = [[0u8; N]; 16];
-    pub_eng.hash_many_48(&msgs, &mut out16);
-    for k in 0..4 {
-        a5[k][..4].copy_from_slice(&out16[k * 4..(k + 1) * 4]);
-        a5[k][4] = b[k][8];
+    for (k, dst) in a6.iter_mut().enumerate() {
+        dst.copy_from_slice(&flat_h2[k * 6..(k + 1) * 6]);
     }
 
-    // h = 3: 4 × (5 -> 2 hashed + promote [4]) = 8 pairs (exact 8 = 2 × 4 MVE!)
+    // h = 3: 4 × (6 -> 3) = 12 pairs (exact 12 = 3 × 4 MVE!)
     let mut b3 = [[[0u8; N]; 3]; 4];
-    for (k, leaf_a) in a5.iter().enumerate() {
+    for (k, leaf_a) in a6.iter().enumerate() {
         let g = base_global + u64::try_from(k).unwrap();
-        for u in 0..2usize {
-            pack_48(&mut msgs[k * 2 + u], domain_header(DomainTag::WotsOtkNode, l_u8, 3, g, u32::try_from(u).unwrap()), &leaf_a[2 * u], &leaf_a[2 * u + 1]);
+        for u in 0..3usize {
+            pack_48(&mut msgs[k * 3 + u], domain_header(DomainTag::WotsOtkNode, l_u8, 3, g, u32::try_from(u).unwrap()), &leaf_a[2 * u], &leaf_a[2 * u + 1]);
         }
     }
-    pub_eng.hash_many_48(&msgs[..8], &mut out16[..8]);
-    for k in 0..4 {
-        b3[k][..2].copy_from_slice(&out16[k * 2..(k + 1) * 2]);
-        b3[k][2] = a5[k][4];
+    let mut out12 = [[0u8; N]; 12];
+    pub_eng.hash_many_48(&msgs[..12], &mut out12);
+    for (k, dst) in b3.iter_mut().enumerate() {
+        dst.copy_from_slice(&out12[k * 3..(k + 1) * 3]);
     }
 
-    // h = 4: 4 × (3 -> 1 hashed + promote [2]) = 4 pairs (exact 4 = 1 × 4 MVE!)
+    // h = 4: 4 × (3 -> 1 hashed + promote [2]) = 4 pairs
     for (k, leaf_b) in b3.iter().enumerate() {
         let g = base_global + u64::try_from(k).unwrap();
         pack_48(&mut msgs[k], domain_header(DomainTag::WotsOtkNode, l_u8, 4, g, 0), &leaf_b[0], &leaf_b[1]);
     }
-    pub_eng.hash_many_48(&msgs[..4], &mut out16[..4]);
+    let mut out4 = [[0u8; N]; 4];
+    pub_eng.hash_many_48(&msgs[..4], &mut out4);
 
-    // h = 5: 4 × (2 -> 1 WOTS public key) = 4 pairs (exact 4 = 1 × 4 MVE!)
+    // h = 5: 4 × (2 -> 1 WOTS public key) = 4 pairs
     for (k, leaf_b) in b3.iter().enumerate() {
         let g = base_global + u64::try_from(k).unwrap();
-        pack_48(&mut msgs[k], domain_header(DomainTag::WotsOtkNode, l_u8, 5, g, 0), &out16[k], &leaf_b[2]);
+        pack_48(&mut msgs[k], domain_header(DomainTag::WotsOtkNode, l_u8, 5, g, 0), &out4[k], &leaf_b[2]);
     }
     let mut pks = [[0u8; N]; 4];
     pub_eng.hash_many_48(&msgs[..4], &mut pks);
@@ -320,15 +329,13 @@ fn compute_wots_leaf_pk_single(secret: &SecretKey, pub_eng: &HashEngine, layer: 
     let mut h0 = [[0u8; N]; WOTS_PAIRS];
     compute_wots_leaf_h0(secret, pub_eng, layer, i_global, None, &mut h0);
     let mut pfx = domain_prefix12(DomainTag::WotsOtkNode, layer.as_u8(), 1, i_global);
-    let mut b = [[0u8; N]; 9];
+    let mut b = [[0u8; N]; 12];
     pub_eng.hash_pairs_16(&pfx, 0, &h0, &mut b);
     pfx[3] = 2;
-    let mut a = [[0u8; N]; 5];
-    pub_eng.hash_pairs_16(&pfx, 0, &b[..8], &mut a[..4]);
-    a[4] = b[8];
+    let mut a = [[0u8; N]; 6];
+    pub_eng.hash_pairs_16(&pfx, 0, &b, &mut a);
     pfx[3] = 3;
-    pub_eng.hash_pairs_16(&pfx, 0, &a[..4], &mut b[..2]);
-    b[2] = a[4];
+    pub_eng.hash_pairs_16(&pfx, 0, &a, &mut b[..3]);
     pub_eng.hash_merkle_path(&pfx, 4, 0, &b[0], &b[1..3])
 }
 
@@ -511,11 +518,11 @@ fn fors_sign_streaming(secret: &SecretKey, pub_eng: &HashEngine, j: BottomAddr, 
 
     for (r, &x_r) in indices.iter().enumerate() {
         let base_g = r * FORS_T;
-        let rec_off = r * FORS_RECORD_LEN;
         let x_local = usize::from(x_r);
+        let soa_slot = |h_strip: usize| h_strip * FORS_STRIP_LEN + r * N;
 
-        // Process each 4,096-leaf tree as 16 chunks of 256 leaves (`16 × 16`-leaf blocks):
-        // heights 0..=5 fold cleanly via 4-lane MVE quads, heights 8..12 via 4-slot treehash.
+        // Process each 1,024-leaf tree as 4 chunks of 256 leaves (`16 × 16`-leaf blocks):
+        // heights 0..=5 fold cleanly via 4-lane MVE quads, heights 8..10 via 2-slot treehash.
         for chunk256 in 0..(FORS_T / 256) {
             let chunk_blk_base = chunk256 * 16;
             for (sub, h4_slot) in h4_buf.iter_mut().enumerate() {
@@ -527,7 +534,8 @@ fn fors_sign_streaming(secret: &SecretKey, pub_eng: &HashEngine, j: BottomAddr, 
                 if (x_local >> 4) == blk {
                     let rel = x_local & 15;
                     let half = (rel & 1) * N;
-                    fors_out[rec_off..rec_off + N].copy_from_slice(&pairs[rel >> 1][half..half + N]);
+                    let off = soa_slot(0);
+                    fors_out[off..off + N].copy_from_slice(&pairs[rel >> 1][half..half + N]);
                 }
 
                 for (p, pair) in pairs.iter().enumerate() {
@@ -544,53 +552,61 @@ fn fors_sign_streaming(secret: &SecretKey, pub_eng: &HashEngine, j: BottomAddr, 
                 pub_eng.hash_many_32(&leaf_in, &mut l0);
 
                 if (x_local >> 4) == blk {
-                    fors_out[rec_off + N..rec_off + 2 * N].copy_from_slice(&l0[(x_local & 15) ^ 1]);
+                    let off = soa_slot(1);
+                    fors_out[off..off + N].copy_from_slice(&l0[(x_local & 15) ^ 1]);
                 }
                 let pfx0 = domain_prefix12(DomainTag::Node, FORS_LAYER_BYTE, 0, j_u64);
                 pub_eng.hash_pairs_16(&pfx0, u32::try_from(g_start >> 1).unwrap(), &l0, &mut l1);
 
                 if (x_local >> 4) == blk {
-                    fors_out[rec_off + 2 * N..rec_off + 3 * N].copy_from_slice(&l1[((x_local >> 1) & 7) ^ 1]);
+                    let off = soa_slot(2);
+                    fors_out[off..off + N].copy_from_slice(&l1[((x_local >> 1) & 7) ^ 1]);
                 }
                 let pfx1 = domain_prefix12(DomainTag::Node, FORS_LAYER_BYTE, 1, j_u64);
                 pub_eng.hash_pairs_16(&pfx1, u32::try_from(g_start >> 2).unwrap(), &l1, &mut l2);
 
                 if (x_local >> 4) == blk {
-                    fors_out[rec_off + 3 * N..rec_off + 4 * N].copy_from_slice(&l2[((x_local >> 2) & 3) ^ 1]);
+                    let off = soa_slot(3);
+                    fors_out[off..off + N].copy_from_slice(&l2[((x_local >> 2) & 3) ^ 1]);
                 }
                 let pfx2 = domain_prefix12(DomainTag::Node, FORS_LAYER_BYTE, 2, j_u64);
                 pub_eng.hash_pairs_16(&pfx2, u32::try_from(g_start >> 3).unwrap(), &l2, &mut l3);
 
                 if (x_local >> 4) == blk {
-                    fors_out[rec_off + 4 * N..rec_off + 5 * N].copy_from_slice(&l3[((x_local >> 3) & 1) ^ 1]);
+                    let off = soa_slot(4);
+                    fors_out[off..off + N].copy_from_slice(&l3[((x_local >> 3) & 1) ^ 1]);
                 }
                 let pfx3 = domain_prefix12(DomainTag::Node, FORS_LAYER_BYTE, 3, j_u64);
                 pub_eng.hash_pairs_16(&pfx3, u32::try_from(g_start >> 4).unwrap(), &l3, &mut l4);
                 *h4_slot = l4[0];
             }
 
-            // Fold 16 height-4 nodes -> 8 (h=4, 2×4 MVE) -> 4 (h=5, 1×4 MVE) -> 2 (h=6) -> 1 (h=7)!
+            // Fold 16 height-4 nodes -> 8 (h=4) -> 4 (h=5) -> 2 (h=6) -> 1 (h=7)!
             let g_chunk = base_g + chunk256 * 256;
             if (x_local >> 8) == chunk256 {
-                fors_out[rec_off + 5 * N..rec_off + 6 * N].copy_from_slice(&h4_buf[((x_local >> 4) & 15) ^ 1]);
+                let off = soa_slot(5);
+                fors_out[off..off + N].copy_from_slice(&h4_buf[((x_local >> 4) & 15) ^ 1]);
             }
             let pfx4 = domain_prefix12(DomainTag::Node, FORS_LAYER_BYTE, 4, j_u64);
             pub_eng.hash_pairs_16(&pfx4, u32::try_from(g_chunk >> 5).unwrap(), &h4_buf, &mut h5_buf);
 
             if (x_local >> 8) == chunk256 {
-                fors_out[rec_off + 6 * N..rec_off + 7 * N].copy_from_slice(&h5_buf[((x_local >> 5) & 7) ^ 1]);
+                let off = soa_slot(6);
+                fors_out[off..off + N].copy_from_slice(&h5_buf[((x_local >> 5) & 7) ^ 1]);
             }
             let pfx5 = domain_prefix12(DomainTag::Node, FORS_LAYER_BYTE, 5, j_u64);
             pub_eng.hash_pairs_16(&pfx5, u32::try_from(g_chunk >> 6).unwrap(), &h5_buf, &mut h6_buf);
 
             if (x_local >> 8) == chunk256 {
-                fors_out[rec_off + 7 * N..rec_off + 8 * N].copy_from_slice(&h6_buf[((x_local >> 6) & 3) ^ 1]);
+                let off = soa_slot(7);
+                fors_out[off..off + N].copy_from_slice(&h6_buf[((x_local >> 6) & 3) ^ 1]);
             }
             let pfx6 = domain_prefix12(DomainTag::Node, FORS_LAYER_BYTE, 6, j_u64);
             pub_eng.hash_pairs_16(&pfx6, u32::try_from(g_chunk >> 7).unwrap(), &h6_buf, &mut h7_buf);
 
             if (x_local >> 8) == chunk256 {
-                fors_out[rec_off + 8 * N..rec_off + 9 * N].copy_from_slice(&h7_buf[((x_local >> 7) & 1) ^ 1]);
+                let off = soa_slot(8);
+                fors_out[off..off + N].copy_from_slice(&h7_buf[((x_local >> 7) & 1) ^ 1]);
             }
             let pfx7 = domain_prefix12(DomainTag::Node, FORS_LAYER_BYTE, 7, j_u64);
             pub_eng.hash_pairs_16(&pfx7, u32::try_from(g_chunk >> 8).unwrap(), &h7_buf, &mut h8_buf);
@@ -600,7 +616,8 @@ fn fors_sign_streaming(secret: &SecretKey, pub_eng: &HashEngine, j: BottomAddr, 
             let global_base = base_g >> 8;
             for (h, slot) in stack.iter_mut().enumerate().take(FORS_A).skip(8) {
                 if idx == ((x_local >> h) ^ 1) {
-                    fors_out[rec_off + (1 + h) * N..rec_off + (2 + h) * N].copy_from_slice(&cur);
+                    let off = soa_slot(1 + h);
+                    fors_out[off..off + N].copy_from_slice(&cur);
                 }
                 if (idx & 1) == 0 {
                     *slot = cur;

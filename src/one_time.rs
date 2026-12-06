@@ -43,11 +43,12 @@ const TOP_CACHE_SUB_HEIGHT: usize = 7;
 #[cfg(feature = "std")]
 const TOP_CACHE_TOTAL_SLOTS: usize = TOP_CACHE_TOP_SLOTS + TOP_CACHE_SUBTREES * TOP_CACHE_SUB_SLOTS;
 
-// Single contiguous L1D-resident (`98.25 KiB`, 0 B stack) arena layout in 16-byte blocks:
-//   [leaf_pks: 513 | pairs: 1188 | states: 1188 | work32_48: 2376 | hdr_or_a: 594 | buf_b: 297 | hashed: 132]
-// `work32_48` aliases `chain_in` (`1,188 * 32 B`) and `msgs48` (`594 * 48 B`); `hdr_or_a` aliases
-// `prf_hdrs` (`594 * 16 B`) and `buf_a` (`594 * 16 B`). FORS quarter-subtree signing reuses the
-// same arena (`84 KiB <= 98.25 KiB`) with zero extra allocations.
+// Single contiguous L1D-resident (`125.6 KiB`, 0 B stack) arena layout in 16-byte blocks:
+//   [leaf_pks: 513 | pairs: 1584 | states: 1584 | work32_48: 3168 | hdr_or_a: 792 | buf_b: 396]
+// `work32_48` aliases `chain_in` (`1,584 * 32 B`) and `msgs48` (`792 * 48 B`); `hdr_or_a` aliases
+// `prf_hdrs` (`792 * 16 B`) and `buf_a` (`792 * 16 B`). With `L = 48`, `WOTS_OTK` has zero odd
+// promotions at `h = 0..=3`, eliminating the `hashed` staging buffer completely!
+// FORS signing reuses the same arena (`88 KiB <= 125.6 KiB`) with zero extra allocations.
 #[cfg(feature = "std")]
 const ARENA_LEAF_PKS: usize = SIGN_BULK_LEAVES;
 #[cfg(feature = "std")]
@@ -61,25 +62,22 @@ const ARENA_HDR_A_BLOCKS: usize = WOTS_SCRATCH_PAIRS;
 #[cfg(feature = "std")]
 const ARENA_BUF_B_BLOCKS: usize = WOTS_SCRATCH_MAX_LEAVES * (WOTS_PAIRS / 2);
 #[cfg(feature = "std")]
-const ARENA_HASHED_BLOCKS: usize = WOTS_SCRATCH_MAX_LEAVES * 4;
-#[cfg(feature = "std")]
-const ARENA_TOTAL_BLOCKS: usize =
-    ARENA_LEAF_PKS + ARENA_PAIRS_BLOCKS + ARENA_STATES_BLOCKS + ARENA_WORK32_48_BLOCKS + ARENA_HDR_A_BLOCKS + ARENA_BUF_B_BLOCKS + ARENA_HASHED_BLOCKS;
+const ARENA_TOTAL_BLOCKS: usize = ARENA_LEAF_PKS + ARENA_PAIRS_BLOCKS + ARENA_STATES_BLOCKS + ARENA_WORK32_48_BLOCKS + ARENA_HDR_A_BLOCKS + ARENA_BUF_B_BLOCKS;
 
 #[cfg(feature = "std")]
 const _: () = {
-    use crate::few_time::{FORS_FRONTIER_WIDTH, FORS_SUB_LEAVES, FORS_SUB_PAIRS};
-    use crate::params::FORS_K;
+    use crate::few_time::{FORS_FRONTIER_WIDTH, FORS_TREE_PAIRS};
+    use crate::params::{FORS_K, FORS_T};
     assert!(HT_TOP_LEAVES.is_multiple_of(WOTS_TILE_LEAVES));
     assert!(HT_LOW_LEAVES.is_multiple_of(WOTS_TILE_LEAVES) && WOTS_TILES_PER_LOW_LAYER == 4);
-    assert!(SIGN_BULK_LEAVES == 513 && SIGN_ACTIVE_CHAINS == 180);
-    assert!(WOTS_LEN == 2 * WOTS_PAIRS && WOTS_PAIRS == 18);
-    assert!(WOTS_SCRATCH_MAX_LEAVES == 33 && WOTS_SCRATCH_PAIRS == 594 && WOTS_SCRATCH_CHAINS == 1_188);
+    assert!(SIGN_BULK_LEAVES == 513 && SIGN_ACTIVE_CHAINS == 240);
+    assert!(WOTS_LEN == 2 * WOTS_PAIRS && WOTS_PAIRS == 24);
+    assert!(WOTS_SCRATCH_MAX_LEAVES == 33 && WOTS_SCRATCH_PAIRS == 792 && WOTS_SCRATCH_CHAINS == 1_584);
     assert!(ARENA_WORK32_48_BLOCKS >= WOTS_SCRATCH_PAIRS * 3);
     assert!(ARENA_BUF_B_BLOCKS >= HT_LOW_LAYERS * (HT_LOW_LEAVES / 2));
-    assert!(ARENA_TOTAL_BLOCKS == 6_288);
-    let fors_blocks = FORS_SUB_PAIRS * 2 + FORS_SUB_LEAVES * 2 + FORS_SUB_LEAVES + FORS_SUB_PAIRS + FORS_K * FORS_FRONTIER_WIDTH;
-    assert!(fors_blocks == 5_376 && fors_blocks <= ARENA_TOTAL_BLOCKS);
+    assert!(ARENA_TOTAL_BLOCKS == 8_037);
+    let fors_blocks = FORS_TREE_PAIRS * 2 + FORS_T * 2 + FORS_T + FORS_TREE_PAIRS + FORS_K * FORS_FRONTIER_WIDTH;
+    assert!(fors_blocks == 5_632 && fors_blocks <= ARENA_TOTAL_BLOCKS);
     assert!(TOP_CACHE_SUBTREES * TOP_CACHE_SUB_SLOTS == HT_TOP_LEAVES);
     assert!(TOP_CACHE_TOTAL_SLOTS == 16_512);
 };
@@ -162,7 +160,6 @@ struct WotsFoldViews<'a> {
     msgs48: &'a mut [[u8; 48]],
     buf_a: &'a mut [[u8; N]],
     buf_b: &'a mut [[u8; N]],
-    hashed: &'a mut [[u8; N]],
 }
 
 #[cfg(feature = "std")]
@@ -178,15 +175,15 @@ impl WotsTileScratch {
         Self { arena: vec![[0u8; N]; ARENA_TOTAL_BLOCKS].into_boxed_slice() }
     }
 
-    /// Borrow disjoint L1-resident slices `(pairs[512], b32[1024], cur[1024], next[512], frontier[768])`
-    /// (`84 KiB` total) for `fors_sign`.
+    /// Borrow disjoint L1-resident slices `(pairs[512], b32[1024], cur[1024], next[512], frontier[1024])`
+    /// (`88 KiB` total) for `fors_sign`.
     pub(crate) fn fors_views(&mut self) -> ForsViews<'_> {
-        use crate::few_time::{FORS_FRONTIER_WIDTH, FORS_SUB_LEAVES, FORS_SUB_PAIRS};
-        use crate::params::FORS_K;
-        let (pairs_blk, rest) = self.arena.split_at_mut(FORS_SUB_PAIRS * 2);
-        let (b32_blk, rest) = rest.split_at_mut(FORS_SUB_LEAVES * 2);
-        let (cur, rest) = rest.split_at_mut(FORS_SUB_LEAVES);
-        let (next, rest) = rest.split_at_mut(FORS_SUB_PAIRS);
+        use crate::few_time::{FORS_FRONTIER_WIDTH, FORS_TREE_PAIRS};
+        use crate::params::{FORS_K, FORS_T};
+        let (pairs_blk, rest) = self.arena.split_at_mut(FORS_TREE_PAIRS * 2);
+        let (b32_blk, rest) = rest.split_at_mut(FORS_T * 2);
+        let (cur, rest) = rest.split_at_mut(FORS_T);
+        let (next, rest) = rest.split_at_mut(FORS_TREE_PAIRS);
         let frontier = &mut rest[..FORS_K * FORS_FRONTIER_WIDTH];
         ForsViews { pairs: as_chunks_32_mut(pairs_blk), b32: as_chunks_32_mut(b32_blk), cur, next, frontier }
     }
@@ -216,9 +213,8 @@ impl WotsTileScratch {
         let (states, rest) = rest.split_at_mut(ARENA_STATES_BLOCKS);
         let (work_blk, rest) = rest.split_at_mut(ARENA_WORK32_48_BLOCKS);
         let (buf_a, rest) = rest.split_at_mut(ARENA_HDR_A_BLOCKS);
-        let (buf_b, rest) = rest.split_at_mut(ARENA_BUF_B_BLOCKS);
-        let hashed = &mut rest[..ARENA_HASHED_BLOCKS];
-        WotsFoldViews { states, msgs48: as_chunks_48_mut(&mut work_blk[..WOTS_SCRATCH_PAIRS * 3]), buf_a, buf_b, hashed }
+        let buf_b = &mut rest[..ARENA_BUF_B_BLOCKS];
+        WotsFoldViews { states, msgs48: as_chunks_48_mut(&mut work_blk[..WOTS_SCRATCH_PAIRS * 3]), buf_a, buf_b }
     }
 
     fn lower_fold_views(&mut self) -> LowerFoldViews<'_> {
@@ -290,22 +286,22 @@ fn compute_wots_tile(secret: &SecretKey, bulk: &HashEngine, leaves: &[(Layer, u6
     fold_wots_otk_bulk(bulk, leaves, sc, out_pks);
 }
 
-/// Fold `leaves.len()` groups of `36` Winternitz endpoints (in `sc.states[..n*36]`) into
+/// Fold `leaves.len()` groups of `48` Winternitz endpoints (in `sc.states[..n*48]`) into
 /// `leaves.len()` 16-byte public keys via 6 SIMD-batched `08 WOTS_OTK_NODE` levels
-/// (`36 -> 18 -> 9 -> 5 -> 3 -> 2 -> 1`, odd promotion at `h = 2, 3, 4`, `BLINCS_SPEC.pdf` §3.2).
+/// (`48 -> 24 -> 12 -> 6 -> 3 -> 2 -> 1`, single odd promotion at `h = 4`, zero `hashed` buffer!).
 #[cfg(feature = "std")]
 fn fold_wots_otk_bulk(engine: &HashEngine, leaves: &[(Layer, u64)], sc: &mut WotsTileScratch, out: &mut [[u8; N]]) {
     let n_leaves = leaves.len();
     assert_eq!(out.len(), n_leaves);
-    let WotsFoldViews { states, msgs48, buf_a, buf_b, hashed } = sc.wots_fold_views();
+    let WotsFoldViews { states, msgs48, buf_a, buf_b } = sc.wots_fold_views();
 
-    // h = 0: 36 -> 18 (direct write to buf_a, 0 promotion)
-    let count0 = n_leaves * 18;
+    // h = 0: 48 -> 24 (states -> buf_a, 0 promotion)
+    let count0 = n_leaves * 24;
     for (idx, &(layer, global_idx)) in leaves.iter().enumerate() {
         let l_u8 = layer.as_u8();
         let src = idx * WOTS_LEN;
-        let dst = idx * 18;
-        for u in 0..18usize {
+        let dst = idx * 24;
+        for u in 0..24usize {
             pack_48(
                 &mut msgs48[dst + u],
                 domain_header(DomainTag::WotsOtkNode, l_u8, 0, global_idx, u32::try_from(u).unwrap()),
@@ -316,13 +312,13 @@ fn fold_wots_otk_bulk(engine: &HashEngine, leaves: &[(Layer, u64)], sc: &mut Wot
     }
     engine.hash_many_48(&msgs48[..count0], &mut buf_a[..count0]);
 
-    // h = 1: 18 -> 9 (direct write to buf_b, 0 promotion)
-    let count1 = n_leaves * 9;
+    // h = 1: 24 -> 12 (buf_a -> buf_b, 0 promotion)
+    let count1 = n_leaves * 12;
     for (idx, &(layer, global_idx)) in leaves.iter().enumerate() {
         let l_u8 = layer.as_u8();
-        let src = idx * 18;
-        let dst = idx * 9;
-        for u in 0..9usize {
+        let src = idx * 24;
+        let dst = idx * 12;
+        for u in 0..12usize {
             pack_48(
                 &mut msgs48[dst + u],
                 domain_header(DomainTag::WotsOtkNode, l_u8, 1, global_idx, u32::try_from(u).unwrap()),
@@ -333,13 +329,13 @@ fn fold_wots_otk_bulk(engine: &HashEngine, leaves: &[(Layer, u64)], sc: &mut Wot
     }
     engine.hash_many_48(&msgs48[..count1], &mut buf_b[..count1]);
 
-    // h = 2: 9 -> 4 hashed + promote [8] = 5 (into buf_a)
-    let count2 = n_leaves * 4;
+    // h = 2: 12 -> 6 (buf_b -> buf_a, 0 promotion)
+    let count2 = n_leaves * 6;
     for (idx, &(layer, global_idx)) in leaves.iter().enumerate() {
         let l_u8 = layer.as_u8();
-        let src = idx * 9;
-        let dst = idx * 4;
-        for u in 0..4usize {
+        let src = idx * 12;
+        let dst = idx * 6;
+        for u in 0..6usize {
             pack_48(
                 &mut msgs48[dst + u],
                 domain_header(DomainTag::WotsOtkNode, l_u8, 2, global_idx, u32::try_from(u).unwrap()),
@@ -348,20 +344,15 @@ fn fold_wots_otk_bulk(engine: &HashEngine, leaves: &[(Layer, u64)], sc: &mut Wot
             );
         }
     }
-    engine.hash_many_48(&msgs48[..count2], &mut hashed[..count2]);
-    for idx in 0..n_leaves {
-        let dst = idx * 5;
-        buf_a[dst..dst + 4].copy_from_slice(&hashed[idx * 4..idx * 4 + 4]);
-        buf_a[dst + 4] = buf_b[idx * 9 + 8];
-    }
+    engine.hash_many_48(&msgs48[..count2], &mut buf_a[..count2]);
 
-    // h = 3: 5 -> 2 hashed + promote [4] = 3 (into buf_b)
-    let count3 = n_leaves * 2;
+    // h = 3: 6 -> 3 (buf_a -> buf_b, 0 promotion)
+    let count3 = n_leaves * 3;
     for (idx, &(layer, global_idx)) in leaves.iter().enumerate() {
         let l_u8 = layer.as_u8();
-        let src = idx * 5;
-        let dst = idx * 2;
-        for u in 0..2usize {
+        let src = idx * 6;
+        let dst = idx * 3;
+        for u in 0..3usize {
             pack_48(
                 &mut msgs48[dst + u],
                 domain_header(DomainTag::WotsOtkNode, l_u8, 3, global_idx, u32::try_from(u).unwrap()),
@@ -370,47 +361,40 @@ fn fold_wots_otk_bulk(engine: &HashEngine, leaves: &[(Layer, u64)], sc: &mut Wot
             );
         }
     }
-    engine.hash_many_48(&msgs48[..count3], &mut hashed[..count3]);
-    for idx in 0..n_leaves {
-        let dst = idx * 3;
-        buf_b[dst..dst + 2].copy_from_slice(&hashed[idx * 2..idx * 2 + 2]);
-        buf_b[dst + 2] = buf_a[idx * 5 + 4];
-    }
+    engine.hash_many_48(&msgs48[..count3], &mut buf_b[..count3]);
 
-    // h = 4: 3 -> pair (0, 1) -> hashed[idx]; promote buf_b[idx*3 + 2] directly into h = 5.
+    // h = 4: 3 -> pair (0, 1) -> buf_a[idx]; promote buf_b[idx*3 + 2] directly into h = 5.
     for (idx, &(layer, global_idx)) in leaves.iter().enumerate() {
         let src = idx * 3;
         pack_48(&mut msgs48[idx], domain_header(DomainTag::WotsOtkNode, layer.as_u8(), 4, global_idx, 0), &buf_b[src], &buf_b[src + 1]);
     }
-    engine.hash_many_48(&msgs48[..n_leaves], &mut hashed[..n_leaves]);
+    engine.hash_many_48(&msgs48[..n_leaves], &mut buf_a[..n_leaves]);
 
-    // h = 5: 2 -> pair (hashed[idx], promoted buf_b[idx*3 + 2]) -> WOTS public key.
+    // h = 5: 2 -> pair (buf_a[idx], promoted buf_b[idx*3 + 2]) -> WOTS public key.
     for (idx, &(layer, global_idx)) in leaves.iter().enumerate() {
-        pack_48(&mut msgs48[idx], domain_header(DomainTag::WotsOtkNode, layer.as_u8(), 5, global_idx, 0), &hashed[idx], &buf_b[idx * 3 + 2]);
+        pack_48(&mut msgs48[idx], domain_header(DomainTag::WotsOtkNode, layer.as_u8(), 5, global_idx, 0), &buf_a[idx], &buf_b[idx * 3 + 2]);
     }
     engine.hash_many_48(&msgs48[..n_leaves], out);
 }
 
-/// Zero-allocation stack-batched single-leaf `WOTS_OTK_NODE` fold (`36 -> 18 -> 9 -> 5 -> 3 -> 2 -> 1`,
-/// odd promotion at `h = 2, 3, 4`) via zero-copy `hash_pairs_16_trunc16` with ping-pong buffers.
+/// Zero-allocation stack-batched single-leaf `WOTS_OTK_NODE` fold (`48 -> 24 -> 12 -> 6 -> 3 -> 2 -> 1`,
+/// single odd promotion at `h = 4`) via zero-copy `hash_pairs_16_trunc16` with ping-pong buffers.
 fn fold_wots_otk_single(engine: &HashEngine, layer: Layer, global_idx: u64, endpoints: &[[u8; N]; WOTS_LEN]) -> [u8; N] {
     let mut prefix = domain_prefix12(DomainTag::WotsOtkNode, layer.as_u8(), 0, global_idx);
     let mut buf_a = [[0u8; N]; WOTS_PAIRS];
     let mut buf_b = [[0u8; N]; WOTS_PAIRS / 2];
 
-    // h = 0: 36 -> 18 (direct from `endpoints`, zero copy)
+    // h = 0: 48 -> 24 (direct from `endpoints`, zero copy)
     engine.hash_pairs_16(&prefix, 0, endpoints, &mut buf_a);
-    // h = 1: 18 -> 9 (buf_a -> buf_b)
+    // h = 1: 24 -> 12 (buf_a -> buf_b)
     prefix[3] = 1;
     engine.hash_pairs_16(&prefix, 0, &buf_a, &mut buf_b);
-    // h = 2: 9 -> 4 hashed + promote buf_b[8] = 5 (buf_b[..8] -> buf_a[..4], buf_a[4] = buf_b[8])
+    // h = 2: 12 -> 6 (buf_b -> buf_a[..6])
     prefix[3] = 2;
-    engine.hash_pairs_16(&prefix, 0, &buf_b[..8], &mut buf_a[..4]);
-    buf_a[4] = buf_b[8];
-    // h = 3: 5 -> 2 hashed + promote buf_a[4] = 3 (buf_a[..4] -> buf_b[..2], buf_b[2] = buf_a[4])
+    engine.hash_pairs_16(&prefix, 0, &buf_b, &mut buf_a[..6]);
+    // h = 3: 6 -> 3 (buf_a[..6] -> buf_b[..3])
     prefix[3] = 3;
-    engine.hash_pairs_16(&prefix, 0, &buf_a[..4], &mut buf_b[..2]);
-    buf_b[2] = buf_a[4];
+    engine.hash_pairs_16(&prefix, 0, &buf_a[..6], &mut buf_b[..3]);
     // h = 4..=5: 3 -> 2 (pair buf_b[0..2], promote buf_b[2]) -> 1 (WOTS public key) via pruned 2-level Merkle climb.
     engine.hash_merkle_path(&prefix, 4, 0, &buf_b[0], &buf_b[1..3])
 }

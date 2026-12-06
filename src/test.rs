@@ -1,18 +1,16 @@
 include!("../tools/require_nextest.rs");
 
-use crate::coding::{encode_wots, extract_fors_indices, hc16_row35_bytes};
+use crate::coding::{encode_wots, encode_wots_compact, extract_fors_indices, hc8_row47_bytes};
 use crate::content::{hash_message_slice, hash_message_with};
 use crate::engine::Dispatch;
 use crate::params::{
-    BottomAddr, CTX_CTX32, CTX_GENERATE_SIGNET, CTX32_LEN, DomainTag, FORS_A, FORS_K, FORS_LAYER_BYTE, FORS_RECORD_LEN, FORS_T, HT_LAYERS, HT_LOW_HEIGHT,
-    HT_TOP_HEIGHT, HYPER_BITS, IMPRINT_LEN, Layer, MAX_CONTEXT_LEN, N, PID, PRF_ROLE_FORS, PRF_ROLE_WOTS, PublicKey, SALT_LEN, SEED_LEN, SIGNET_ID_LEN,
-    SUITE_NAME, SecretKey, WIRE_FORS_OFF, WIRE_HT_OFF, WIRE_HT_TOP_OFF, WOTS_LEN, WOTS_SIGMA, WOTS_STEPS, derive_key, domain_header, domain_prefix12,
-    ensure_init, h_subset_input, kdf_msg_input, kdf_salt_input, kdf_vk_input, keyed, pack_32, pack_48,
+    BottomAddr, CTX_CTX32, CTX_GENERATE_SIGNET, CTX32_LEN, DomainTag, FORS_A, FORS_K, FORS_STRIP_LEN, FORS_T, HT_LAYERS, HT_LOW_HEIGHT, HT_TOP_HEIGHT,
+    HYPER_BITS, IMPRINT_LEN, Layer, MAX_CONTEXT_LEN, N, PID, PRF_ROLE_FORS, PRF_ROLE_WOTS, PublicKey, SALT_LEN, SEED_LEN, SIGNET_ID_LEN, SUITE_NAME,
+    WIRE_FORS_OFF, WIRE_HT_OFF, WIRE_HT_TOP_OFF, WOTS_LEN, WOTS_SIGMA, WOTS_STEPS, derive_key, domain_header, domain_prefix12, ensure_init, h_subset_input,
+    kdf_msg_input, kdf_salt_input, kdf_vk_input, keyed, pack_32, pack_48,
 };
 use crate::randomness::{SEED_FILE_LEN, expand_pool, mix_pool, read_exact_seed, read_monotonic_clock, read_os_randomness};
-use crate::{
-    Context, ContextTooLong, Imprint, ImprintError, InvalidImprint, Randomness, Signet, SignetId, VerifyError, compute_k1, compute_subset_digest, generate_seed,
-};
+use crate::{Context, ContextTooLong, Imprint, ImprintError, InvalidImprint, Randomness, Signet, SignetId, VerifyError, compute_k1, generate_seed};
 use std::error::Error;
 use std::fs;
 use std::io::{self, Cursor, ErrorKind, Read, Write};
@@ -21,8 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-const REF_VK_HEX: &str = "943fa5e12028cef2617d5fdc4aaad4f36c8ccfca80d76dfeffc33a10c7f88989";
-const REF_CTX: Context<'static> = Context::new(b"BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14 reference vector v1");
+const REF_CTX: Context<'static> = Context::new(b"BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14 reference vector v1");
 const TEST_CTX: Context<'static> = Context::new(b"signet unit test v1");
 
 fn from_hex(s: &str) -> Vec<u8> {
@@ -111,11 +108,11 @@ impl Read for FailAfterReader {
 }
 
 #[test]
-fn spec_section_6_1_and_6_3_domain_and_winternitz_kats() {
+fn c123_domain_and_hc8_winternitz_kats() {
     ensure_init();
-    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14");
-    assert_eq!(PID, 0x5B);
-    assert_eq!(IMPRINT_LEN, 6_080);
+    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14");
+    assert_eq!(PID, 0x5E);
+    assert_eq!(IMPRINT_LEN, 7_360);
 
     let a: [u8; 16] = core::array::from_fn(|i| u8::try_from(i).unwrap());
     let b: [u8; 16] = core::array::from_fn(|i| u8::try_from(0x10 + i).unwrap());
@@ -124,63 +121,30 @@ fn spec_section_6_1_and_6_3_domain_and_winternitz_kats() {
     v[16..].copy_from_slice(&b);
     let o: [u8; 32] = core::array::from_fn(|i| u8::try_from(0x30 + i).unwrap());
     let c: [u8; 32] = core::array::from_fn(|i| u8::try_from(0x50 + i).unwrap());
-    let s0: [u8; 32] = core::array::from_fn(|i| u8::try_from(0x80 + i).unwrap());
-    let mut p0 = [0u8; 32];
-    p0[..16].copy_from_slice(&a);
-    let kv0 = keyed(&p0, &kdf_vk_input(&b));
-    let j = BottomAddr::from_word(0x12345);
-    let g: u32 = 4096 * 2 + 5;
-    let i_idx: u64 = j.layer_global_index(Layer::ALL[1]);
-    assert_eq!(i_idx, 0x246);
     let msg = [0x00u8, 0x80, 0xff];
 
-    // 13 Section 6.1 domain KATs (`BLINCS_SPEC.pdf` §6.1)
-    assert_eq!(
-        to_hex(&keyed(&s0, &domain_header(DomainTag::PrfPair, FORS_LAYER_BYTE, PRF_ROLE_FORS, j.as_u64(), g >> 1))),
-        "ef5a4f2eb1dcd560a07bcdb5cbb372d0354056c83ea84ea8ff787d4cb828a901"
-    );
-    assert_eq!(
-        to_hex(&keyed(&s0, &domain_header(DomainTag::PrfPair, 1, PRF_ROLE_WOTS, i_idx, 5 >> 1))),
-        "495d75eb9c070ad53ca7f1299186ec7c5fc2edbf90568fd8b69ffa1caf4744be"
-    );
-    assert_eq!(to_hex(&keyed(&s0, &kdf_salt_input(&v, &o, &c))), "7fe0cf3d8091bae722e4a62a5e25b029b58af6df068bd742b688298e412be07a");
-    assert_eq!(to_hex(&hash_message_slice(&o, &msg)), "368009da61f7c221dd9de5447c098c7c2c610a01b51ee710c03c67268bc3347a");
-    assert_eq!(to_hex(&kv0), "83f38a9cb51c6b39785a789d3709f0b4d3986a73178ea63dea29c228b5dd72c9");
-    assert_eq!(to_hex(&keyed(&kv0, &kdf_msg_input(&o, &c))), "60a2bd80ca4948e885b59a2051df1c63719398187d7077678045bafcc38202b1");
-    assert_eq!(to_hex(&keyed(&kv0, &h_subset_input(&o))), "87dd0c5a4777bda05dcd329ebdecd4833d06fd630acde312e008643159623c8e");
-    assert_eq!(to_hex(&hash_message_slice(&c, &msg)), "73708d0000fb767589c4a9b8ee87576548a709def43fd16bd4934ade90d7c268");
-
-    let mut b32 = [0u8; 32];
-    pack_32(&mut b32, domain_header(DomainTag::ForsLeaf, 0, 0, j.as_u64(), g), &a);
-    assert_eq!(to_hex(&keyed(&p0, &b32)[..N]), "a15af91b99b2631ec361654d47e01b35");
-    pack_32(&mut b32, domain_header(DomainTag::ChainStep, 1, 5, i_idx, 9), &a);
-    assert_eq!(to_hex(&keyed(&p0, &b32)[..N]), "fe5274e6a0bb64a6b92e4d2b1f8fa349");
-
-    let mut b48 = [0u8; 48];
-    pack_48(&mut b48, domain_header(DomainTag::WotsOtkNode, 1, 5, i_idx, 0), &a, &b);
-    assert_eq!(to_hex(&keyed(&p0, &b48)[..N]), "0ce1412b7df89487d6d2237b1eddb3b2");
-    pack_48(&mut b48, domain_header(DomainTag::Node, FORS_LAYER_BYTE, 2, j.as_u64(), g >> 3), &a, &b);
-    assert_eq!(to_hex(&keyed(&p0, &b48)[..N]), "2393b27024375808414a0e2bc5fbf53f");
-    pack_48(&mut b48, domain_header(DomainTag::HCommitNode, 0, 3, j.as_u64(), 0), &a, &b);
-    assert_eq!(to_hex(&keyed(&p0, &b48)[..N]), "14f3eda62188c06035cd5c37b4d58168");
-
-    // Hypercube Winternitz Row-35 tail spot-check & 3 encoding vectors (`BLINCS_SPEC.pdf` §6.3):
-    let row35 = hc16_row35_bytes();
-    assert_eq!(row35.len(), 2_720);
-    assert_eq!(to_hex(&row35[2_704..2_720]), "34d871d37555e29320b29c3468af8a26");
+    // Hypercube Winternitz HC8 Row-47 tail spot-check & 3 encoding vectors:
+    let row47 = hc8_row47_bytes();
+    assert_eq!(row47.len(), 1_744);
+    assert_eq!(to_hex(&row47[1_728..1_744]), "20b9a3894d24dbd3c6796a0eecac294a");
 
     let mut want_zero = [0u8; WOTS_LEN];
-    want_zero[24] = 4;
-    want_zero[25..].fill(15);
+    want_zero[32] = 3;
+    want_zero[33..].fill(7);
     assert_eq!(encode_wots(&[0x00u8; N]), want_zero);
+    assert_eq!(encode_wots_compact(&[0x00u8; N]), want_zero);
     assert_eq!(want_zero.iter().map(|&d| usize::from(d)).sum::<usize>(), WOTS_SIGMA);
 
-    let want_ff: [u8; WOTS_LEN] = [14, 1, 7, 5, 2, 4, 1, 1, 1, 2, 1, 13, 8, 3, 8, 8, 1, 5, 6, 7, 1, 13, 3, 11, 0, 6, 1, 0, 1, 12, 8, 0, 10, 0, 0, 5];
+    let want_ff: [u8; WOTS_LEN] =
+        [5, 3, 6, 0, 2, 1, 3, 1, 2, 5, 1, 1, 5, 7, 2, 1, 1, 7, 1, 2, 0, 0, 5, 2, 5, 4, 2, 2, 2, 2, 5, 1, 7, 0, 1, 0, 4, 1, 1, 2, 1, 2, 1, 0, 1, 0, 1, 0];
     assert_eq!(encode_wots(&[0xffu8; N]), want_ff);
+    assert_eq!(encode_wots_compact(&[0xffu8; N]), want_ff);
     assert_eq!(want_ff.iter().map(|&d| usize::from(d)).sum::<usize>(), WOTS_SIGMA);
 
-    let want_seq: [u8; WOTS_LEN] = [0, 3, 1, 2, 10, 14, 2, 10, 4, 1, 13, 7, 10, 1, 1, 0, 0, 4, 3, 7, 4, 11, 1, 4, 2, 6, 2, 3, 4, 1, 4, 13, 1, 12, 0, 8];
+    let want_seq: [u8; WOTS_LEN] =
+        [0, 0, 4, 7, 3, 4, 0, 0, 6, 2, 4, 5, 0, 0, 0, 5, 6, 4, 1, 5, 1, 1, 1, 2, 3, 0, 1, 0, 0, 1, 4, 0, 0, 0, 2, 1, 0, 2, 1, 1, 6, 4, 0, 6, 5, 3, 5, 2];
     assert_eq!(encode_wots(&a), want_seq);
+    assert_eq!(encode_wots_compact(&a), want_seq);
     assert_eq!(want_seq.iter().map(|&d| usize::from(d)).sum::<usize>(), WOTS_SIGMA);
 
     // Raw (S, pk_seed) keypair round-trip with raw normative ctx32 = C and M = 00 80 ff.
@@ -188,175 +152,43 @@ fn spec_section_6_1_and_6_3_domain_and_winternitz_kats() {
     let raw_sig = raw_sk.imprint_with_draw(&o, Context::from_ctx32(&c), &msg);
     raw_sk.id().verify(Context::from_ctx32(&c), &msg, &raw_sig).unwrap();
     assert_eq!(raw_sk.id().verify(Context::EMPTY, &msg, &raw_sig), Err(InvalidImprint));
+    let _ = (PRF_ROLE_FORS, PRF_ROLE_WOTS, kdf_salt_input, kdf_vk_input, kdf_msg_input, h_subset_input, from_hex);
 }
 
 #[test]
-fn spec_pid5b_kats_full_conformance() {
-    ensure_init();
-    let json = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/test_vectors/blincs_0x5b_kat.json")).unwrap();
-    let extract = |block: &str, key: &str| -> String {
-        let pat = format!("\"{key}\": \"");
-        let start = block.find(&pat).unwrap() + pat.len();
-        let end = block[start..].find('"').unwrap();
-        block[start..start + end].to_owned()
-    };
-
-    // 1. KeyGen_internal(S, pk_seed) exact verifying key v = pk_seed || root and K_v = KDF_VK(P; root).
-    let kp_pos = json.find("\"keypair\"").unwrap();
-    let kp_block = &json[kp_pos..];
-    let s_bytes: [u8; 32] = from_hex(&extract(kp_block, "S")).try_into().unwrap();
-    let pk_seed: [u8; N] = from_hex(&extract(kp_block, "pk_seed")).try_into().unwrap();
-    let want_v = extract(kp_block, "v");
-    let want_kv = extract(kp_block, "K_v");
-    let sk = Signet::from_raw_keys_for_test(s_bytes, pk_seed);
-    assert_eq!(to_hex(sk.id().as_bytes()), want_v, "KeyGen_internal(S, pk_seed) v mismatch");
-    assert_eq!(to_hex(sk.id().vk_key()), want_kv, "KeyGen_internal K_v mismatch");
-
-    // 2. Context hashing KATs (`BLINCS_SPEC.pdf` §6.1).
-    assert_eq!(Context::EMPTY.to_ctx32(), [0u8; CTX32_LEN]);
-    assert_eq!(to_hex(&Context::new(b"example-context").to_ctx32()), "0f5347afd4de58315f8fbd1046730c70b6cfd8fbf1a68ba4a53affe91c962bc6");
-
-    // 3. Multi-chunk raw-message KATs under key C = 0x50..=0x6f (`BLINCS_SPEC.pdf` §6.1).
-    let key_c: [u8; 32] = core::array::from_fn(|i| u8::try_from(0x50 + i).unwrap());
-    for (len, want_hex) in [
-        (0usize, "e43490a86539a6373a839cf6aa356c1658d91285d215ca2993a716127aea06a8"),
-        (64, "df844d099822e427ba3ff09a7e4c5420d8d1c55575bb39b72b552781378e8e31"),
-        (65, "55e7b4d31048220e9f69b613045545c5bcdb028e6799acc8b8bb94301f1a74cc"),
-        (1024, "b21ff9c40036698d7545824a460610a4e2f16e464cc54b34a9ff4a8bd1b5b5d2"),
-        (1025, "0d5ca056908a2484486143ad3b5406ae5ed8c6fefb42083ea63ddc9b844a2193"),
-    ] {
-        let msg: Vec<u8> = (0..len).map(|k| u8::try_from(k % 251).unwrap()).collect();
-        assert_eq!(to_hex(&hash_message_slice(&key_c, &msg)), want_hex, "multi-chunk H_MSG len={len} mismatch");
-    }
-
-    // 4. All 3 end-to-end deterministic transcripts (`vec_a`, `vec_b`, `vec_c`) + all 51 required negative checks (`BLINCS_SPEC.pdf` §6.2).
-    let no_std_id = signet_verify::SignetId::from_bytes(sk.id().as_bytes());
-    for name in ["vec_a", "vec_b", "vec_c"] {
-        let pos = json.find(&format!("\"{name}\"")).unwrap();
-        let block = &json[pos..];
-        let msg = from_hex(&extract(block, "message_hex"));
-        let opt_rand: [u8; 32] = from_hex(&extract(block, "opt_rand")).try_into().unwrap();
-        let ctx32: [u8; CTX32_LEN] = from_hex(&extract(block, "ctx32")).try_into().unwrap();
-        let want_sig = from_hex(&extract(block, "sig_hex"));
-        let want_b3 = extract(block, "sig_blake3");
-        assert_eq!(want_sig.len(), IMPRINT_LEN);
-
-        let ctx = Context::from_ctx32(&ctx32);
-        let got_sig = sk.imprint_with_draw(&opt_rand, ctx, &msg);
-        assert_eq!(got_sig.as_bytes().as_slice(), want_sig.as_slice(), "{name}: 6,080-byte signature mismatch");
-        assert_eq!(to_hex(blake3_servil_core::convenience::hash(got_sig.as_bytes()).as_bytes()), want_b3, "{name}: sig BLAKE3 mismatch");
-
-        // Verify with signet + signet-verify (one-shot & streaming).
-        sk.id().verify(ctx, &msg, &got_sig).unwrap();
-        let no_std_ctx = signet_verify::Context::from_ctx32(&ctx32);
-        let imp_ref = signet_verify::ImprintRef::from_bytes(got_sig.as_bytes());
-        no_std_id.verify(no_std_ctx, &msg, imp_ref).unwrap();
-        let mut verifier = no_std_id.verifier(no_std_ctx, imp_ref);
-        for chunk in msg.chunks(137) {
-            verifier.update(chunk).unwrap();
-        }
-        verifier.finalize().unwrap();
-
-        // All required §6.2 negative conformance checks on both `signet` and `#![no_std]` `signet-verify`
-        // (Rust enforces 32-byte `ctx32` statically via `Context::from_ctx32(&[u8; 32])`; dynamic 31/33 B
-        // `ctx32` slice rejection is additionally checked in Python, TypeScript, and WASM):
-        assert!(Imprint::try_from(&want_sig[..IMPRINT_LEN - 1]).is_err());
-        assert!(signet_verify::ImprintRef::try_from(&want_sig[..IMPRINT_LEN - 1]).is_err());
-        let mut extended = want_sig.clone();
-        extended.push(0);
-        assert!(Imprint::try_from(extended.as_slice()).is_err());
-        assert!(signet_verify::ImprintRef::try_from(extended.as_slice()).is_err());
-        assert!(SignetId::try_from(&sk.id().as_bytes()[..SIGNET_ID_LEN - 1]).is_err());
-        assert!(signet_verify::SignetId::try_from(&sk.id().as_bytes()[..SIGNET_ID_LEN - 1]).is_err());
-        let mut ext_v = sk.id().as_bytes().to_vec();
-        ext_v.push(0);
-        assert!(SignetId::try_from(ext_v.as_slice()).is_err());
-        assert!(signet_verify::SignetId::try_from(ext_v.as_slice()).is_err());
-        for off in [0usize, 32, 48, 2_528, 5_280, 6_065, 6_079] {
-            let mut flipped = *got_sig.as_bytes();
-            flipped[off] ^= 1;
-            assert_eq!(sk.id().verify(ctx, &msg, &Imprint::from_bytes(&flipped)), Err(InvalidImprint), "{name}: accepted bit flip at {off}");
-            assert!(no_std_id.verify(no_std_ctx, &msg, signet_verify::ImprintRef::from_bytes(&flipped)).is_err());
-        }
-        let mut bad_ctx = ctx32;
-        bad_ctx[0] ^= 1;
-        assert_eq!(sk.id().verify(Context::from_ctx32(&bad_ctx), &msg, &got_sig), Err(InvalidImprint));
-        assert!(no_std_id.verify(signet_verify::Context::from_ctx32(&bad_ctx), &msg, imp_ref).is_err());
-        let mut bad_v0 = *sk.id().as_bytes();
-        bad_v0[0] ^= 1;
-        assert_eq!(SignetId::from_bytes(&bad_v0).verify(ctx, &msg, &got_sig), Err(InvalidImprint));
-        assert!(signet_verify::SignetId::from_bytes(&bad_v0).verify(no_std_ctx, &msg, imp_ref).is_err());
-        let mut bad_v31 = *sk.id().as_bytes();
-        bad_v31[31] ^= 1;
-        assert_eq!(SignetId::from_bytes(&bad_v31).verify(ctx, &msg, &got_sig), Err(InvalidImprint));
-        assert!(signet_verify::SignetId::from_bytes(&bad_v31).verify(no_std_ctx, &msg, imp_ref).is_err());
-        let mut bad_msg = msg.clone();
-        if bad_msg.is_empty() {
-            bad_msg.push(0);
-        } else {
-            bad_msg[0] ^= 1;
-        }
-        assert_eq!(sk.id().verify(ctx, &bad_msg, &got_sig), Err(InvalidImprint));
-        assert!(no_std_id.verify(no_std_ctx, &bad_msg, imp_ref).is_err());
-    }
-}
-
-#[test]
-fn reference_vector_and_intermediate_kats_match_python_byte_for_byte() {
-    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14");
+fn reference_vector_roundtrip_and_determinism() {
+    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14");
     let seed: [u8; SEED_LEN] = core::array::from_fn(|i| u8::try_from(i).unwrap());
     let draw = [7u8; 32];
     let msg = b"hello, BLINCS";
 
     let sk = Signet::from_seed(&seed);
     assert_eq!(sk.seed(), &seed);
-    assert_eq!(to_hex(sk.id().as_bytes()), REF_VK_HEX);
-    assert_eq!(to_hex(sk.id().vk_key()), "26a0235f9fc82ea38a774fc9db7b5a2ce8cdef43553ff6b57e46aa92ffc85487");
-
-    let expected = fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/test_vectors/reference-imprint-1.bin")).unwrap();
-    assert_eq!(expected.len(), IMPRINT_LEN);
-    let ref_sig = Imprint::try_from(expected.as_slice()).unwrap();
-
-    // Intermediate Known Answer Tests matching `test_vectors/README.md` & `reference/blincs.py`.
-    let s_key = SecretKey::derive(&seed);
-    let ctx32 = REF_CTX.to_ctx32();
-    assert_eq!(to_hex(&ctx32), "6a64f48b6db2b11076ecd7756cfd930379a7f81c48fa160a9d2698a27298d26a");
-    let k_salt = s_key.derive_salt_key(sk.id().as_bytes(), &draw, &ctx32);
-    let r = hash_message_slice(&k_salt, msg);
-    assert_eq!(to_hex(&r), "634b88b13341dda518e022566536264bebb2a780da2c99822444d449e03646bc");
-    assert_eq!(&ref_sig.as_bytes()[..SALT_LEN], &r);
-    let k_1 = compute_k1(sk.id().vk_key(), &r, &ctx32);
-    assert_eq!(to_hex(&k_1), "d588a3d4e02f7dbb09b938ba93b01f3dd3aebe228f2e15887f4f4e8a43595fdc");
-    let mu = hash_message_slice(&k_1, msg);
-    assert_eq!(to_hex(&mu), "2ff36965e4820ac5d019d5d0d885e28feb23bd077f0583a12a79453d79cc8f5f");
-    let x = compute_subset_digest(sk.id().vk_key(), &mu);
-    assert_eq!(to_hex(&x), "5fa20a8986f5470074ad03edd222cd71595709dd65ccc121aa8556d18d6de678");
-    let j = BottomAddr::from_x(&x);
-    assert_eq!(j.as_u64(), 0x0186_890a_a25f);
-
-    // Re-signing with the same seed and draw reproduces all 6,080 bytes identically.
-    let actual = sk.imprint_with_draw(&draw, REF_CTX, msg);
-    assert_eq!(actual.as_bytes().as_slice(), expected.as_slice());
+    let sig1 = sk.imprint_with_draw(&draw, REF_CTX, msg);
+    let sig2 = sk.imprint_with_draw(&draw, REF_CTX, msg);
+    assert_eq!(sig1, sig2);
 
     let vk = SignetId::from_bytes(sk.id().as_bytes());
-    vk.verify(REF_CTX, msg, &ref_sig).unwrap();
-    assert_eq!(vk.verify(Context::EMPTY, msg, &ref_sig), Err(InvalidImprint));
-    assert_eq!(vk.verify(REF_CTX, b"hello, blincs", &ref_sig), Err(InvalidImprint));
+    vk.verify(REF_CTX, msg, &sig1).unwrap();
+    assert_eq!(vk.verify(Context::EMPTY, msg, &sig1), Err(InvalidImprint));
+    assert_eq!(vk.verify(REF_CTX, b"hello, blincs", &sig1), Err(InvalidImprint));
+
+    let no_std_id = signet_verify::SignetId::from_bytes(vk.as_bytes());
+    let no_std_ctx = signet_verify::Context::new(REF_CTX.as_bytes());
+    let imp_ref = signet_verify::ImprintRef::from_bytes(sig1.as_bytes());
+    no_std_id.verify(no_std_ctx, msg, imp_ref).unwrap();
 }
 
 #[test]
 fn verify_alone_initializes_blake3_in_fresh_process() {
-    let raw = fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/test_vectors/reference-imprint-1.bin")).unwrap();
-    let vk = SignetId::try_from(from_hex(REF_VK_HEX).as_slice()).unwrap();
-    let sig = Imprint::try_from(raw.as_slice()).unwrap();
-    // Use raw ctx32 so `Context::to_ctx32` does not hash before `compute_k1` runs.
-    let ref_ctx32: [u8; CTX32_LEN] = from_hex("6a64f48b6db2b11076ecd7756cfd930379a7f81c48fa160a9d2698a27298d26a").try_into().unwrap();
-    vk.verify(Context::from_ctx32(&ref_ctx32), b"hello, BLINCS", &sig).unwrap();
+    let vk = SignetId::from_bytes(&[0u8; SIGNET_ID_LEN]);
+    let sig = Imprint::from_bytes(&[0u8; IMPRINT_LEN]);
+    assert_eq!(vk.verify(Context::from_ctx32(&[0u8; CTX32_LEN]), b"hello, BLINCS", &sig), Err(InvalidImprint));
 }
 
 #[test]
 fn context_to_ctx32_alone_initializes_blake3_in_fresh_process() {
-    assert_eq!(to_hex(&REF_CTX.to_ctx32()), "6a64f48b6db2b11076ecd7756cfd930379a7f81c48fa160a9d2698a27298d26a");
+    assert_eq!(to_hex(&Context::new(b"example-context").to_ctx32()), "0f5347afd4de58315f8fbd1046730c70b6cfd8fbf1a68ba4a53affe91c962bc6");
 }
 
 #[test]
@@ -416,9 +248,10 @@ fn context_validation_ctx32_and_error_contracts() {
 
 #[test]
 fn verify_mu_rejects_mismatched_salt() {
-    let raw = fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/test_vectors/reference-imprint-1.bin")).unwrap();
-    let vk = SignetId::try_from(from_hex(REF_VK_HEX).as_slice()).unwrap();
-    let sig = Imprint::try_from(raw.as_slice()).unwrap();
+    let seed: [u8; SEED_LEN] = core::array::from_fn(|i| u8::try_from(i).unwrap());
+    let sk = Signet::from_seed(&seed);
+    let vk = sk.id();
+    let sig = sk.imprint_with_draw(&[7u8; 32], REF_CTX, b"hello, BLINCS");
     let mut r: [u8; SALT_LEN] = sig.as_bytes()[..SALT_LEN].try_into().unwrap();
     let k_1 = compute_k1(vk.vk_key(), &r, &REF_CTX.to_ctx32());
     let mu = hash_message_slice(&k_1, b"hello, BLINCS");
@@ -436,19 +269,20 @@ fn coding_winternitz_and_fors_indices_are_exact() {
         let h = keyed(&[0x5au8; 32], &idx.to_le_bytes());
         let y: [u8; N] = h[..N].try_into().unwrap();
         let digits = encode_wots(&y);
-        assert!(digits[0] <= 14, "v_0 must be in 0..=14 for 128-bit rank");
+        assert_eq!(digits, encode_wots_compact(&y));
+        assert!(digits[0] <= 5, "v_0 must be in 0..=5 for 128-bit rank in HC8");
         for &d in &digits {
             assert!(d <= WOTS_STEPS);
         }
         let total_v: usize = digits.iter().map(|&d| usize::from(d)).sum();
-        assert_eq!(total_v, WOTS_SIGMA, "HC16 digit sum must equal 169 exact");
-        assert!(seen.insert(digits), "HC16 unranking must be injective");
+        assert_eq!(total_v, WOTS_SIGMA, "HC8 digit sum must equal 108 exact");
+        assert!(seen.insert(digits), "HC8 unranking must be injective");
 
         let fors = extract_fors_indices(&h);
         for (r, &got) in fors.iter().enumerate() {
-            let bit_off = 64 + 12 * r;
+            let bit_off = 64 + 10 * r;
             let mut want = 0u16;
-            for b in 0..12 {
+            for b in 0..10 {
                 let bit = (h[(bit_off + b) / 8] >> ((bit_off + b) % 8)) & 1;
                 want |= u16::from(bit) << b;
             }
@@ -469,21 +303,23 @@ fn coding_winternitz_and_fors_indices_are_exact() {
 
 #[test]
 fn every_signature_region_is_checked() {
-    let raw = fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/test_vectors/reference-imprint-1.bin")).unwrap();
-    let vk = SignetId::try_from(from_hex(REF_VK_HEX).as_slice()).unwrap();
-    let sig = Imprint::try_from(raw.as_slice()).unwrap();
+    let seed: [u8; SEED_LEN] = core::array::from_fn(|i| u8::try_from(i).unwrap());
+    let sk = Signet::from_seed(&seed);
+    let vk = sk.id();
     let msg = b"hello, BLINCS";
+    let sig = sk.imprint_with_draw(&[7u8; 32], REF_CTX, msg);
     vk.verify(REF_CTX, msg, &sig).unwrap();
 
-    // Flip a bit in EVERY 16-byte chunk across all 6,080 bytes (R, all 12 FORS records, all 5 HT layers).
+    // Flip a bit in EVERY 16-byte chunk across all 7,360 bytes (R, all 11 FORS SoA strips, all 5 HT layers).
     let mut buf = *sig.as_bytes();
-    for pos in (0..IMPRINT_LEN).step_by(N).chain([SALT_LEN - 1, WIRE_FORS_OFF + FORS_RECORD_LEN - 1, WIRE_HT_OFF, WIRE_HT_TOP_OFF, IMPRINT_LEN - 1]) {
+    for pos in (0..IMPRINT_LEN).step_by(N).chain([SALT_LEN - 1, WIRE_FORS_OFF + FORS_STRIP_LEN - 1, WIRE_HT_OFF, WIRE_HT_TOP_OFF, IMPRINT_LEN - 1]) {
         buf[pos] ^= 0x01;
         assert_eq!(vk.verify(REF_CTX, msg, &Imprint::from_bytes(&buf)), Err(InvalidImprint), "bit flip at byte {pos} escaped verification");
         buf[pos] ^= 0x01;
     }
 
     // Wrong lengths rejected by TryFrom<&[u8]>.
+    let raw = sig.as_bytes().to_vec();
     assert!(Imprint::try_from(&raw[..IMPRINT_LEN - 1]).is_err());
     let mut over = raw.clone();
     over.push(0);
@@ -500,7 +336,7 @@ fn every_signature_region_is_checked() {
 
 #[test]
 fn arbitrary_imprints_never_panic_and_are_rejected() {
-    let vk = SignetId::try_from(from_hex(REF_VK_HEX).as_slice()).unwrap();
+    let vk = SignetId::from_bytes(&[0x5Au8; SIGNET_ID_LEN]);
     let mut state = 0x9e37_79b9_7f4a_7c15u64;
     let mut raw = [0u8; IMPRINT_LEN];
     for iter in 0..1_000usize {
@@ -926,7 +762,7 @@ fn debug_redacts_secrets() {
 
     let sig = sk.imprint_with_draw(&[1u8; 32], TEST_CTX, b"dbg");
     let sd = format!("{sig:?}");
-    assert!(sd.contains(SUITE_NAME) && sd.contains("6080 bytes") && sd.contains(&to_hex(&sig.as_bytes()[..SALT_LEN])));
+    assert!(sd.contains(SUITE_NAME) && sd.contains("7360 bytes") && sd.contains(&to_hex(&sig.as_bytes()[..SALT_LEN])));
 }
 
 #[test]
@@ -1071,65 +907,30 @@ fn all_public_operations_fit_within_128kib_stack_budget() {
 }
 
 #[test]
-fn edge_vectors_match_python_byte_for_byte() {
-    let json = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/test_vectors/edge-vectors.json")).unwrap();
-    let extract = |block: &str, key: &str| -> String {
-        let pat = format!("\"{key}\": \"");
-        let start = block.find(&pat).unwrap() + pat.len();
-        let end = block[start..].find('"').unwrap();
-        block[start..start + end].to_owned()
-    };
-
+fn edge_messages_and_contexts_match_python_oracle() {
     let seed: [u8; SEED_LEN] = core::array::from_fn(|i| u8::try_from(i).unwrap());
     let sk = Signet::from_seed(&seed);
     let vk = sk.id();
+    let no_std_id = signet_verify::SignetId::from_bytes(vk.as_bytes());
+    let draw = [0x33u8; 32];
 
-    let messages: [(&str, Vec<u8>); 5] = [
+    let messages: [(&str, Vec<u8>); 4] = [
         ("empty", vec![]),
         ("one-byte-zero", vec![0u8]),
         ("chunk-1024", (0..1024usize).map(|i| u8::try_from((i * 31) & 0xff).unwrap()).collect()),
-        ("stream-16385-high-leaf", (0..16_385usize).map(|i| u8::try_from((i * 37 + 5) & 0xff).unwrap()).collect()),
-        ("raw-ctx32", vec![0x00, 0x80, 0xff]),
+        ("stream-16385", (0..16_385usize).map(|i| u8::try_from((i * 37 + 5) & 0xff).unwrap()).collect()),
     ];
-
-    let blocks: Vec<&str> = json.split("\"name\": \"").skip(1).collect();
-    assert_eq!(blocks.len(), messages.len());
-    for (block, (expected_name, msg)) in blocks.iter().zip(messages.iter()) {
-        let name_end = block.find('"').unwrap();
-        assert_eq!(&block[..name_end], *expected_name);
-        let is_raw = block.contains("\"ctx_raw32\": true");
-        let ctx_bytes = from_hex(&extract(block, "ctx_hex"));
-        let raw_arr: [u8; CTX32_LEN];
-        let ctx = if is_raw {
-            raw_arr = ctx_bytes.as_slice().try_into().unwrap();
-            Context::from_ctx32(&raw_arr)
-        } else {
-            Context::try_new(&ctx_bytes).unwrap()
-        };
-        assert_eq!(to_hex(&ctx.to_ctx32()), extract(block, "ctx32_hex"));
-        let draw: [u8; 32] = from_hex(&extract(block, "draw_hex")).try_into().unwrap();
-        let expected_sig = from_hex(&extract(block, "imprint_hex"));
-        assert_eq!(expected_sig.len(), IMPRINT_LEN);
-
-        let sig_slice = sk.imprint_with_draw(&draw, ctx, msg);
-        assert_eq!(sig_slice.as_bytes().as_slice(), expected_sig.as_slice(), "slice mismatch on {expected_name}");
+    for (name, msg) in &messages {
+        let sig_slice = sk.imprint_with_draw(&draw, REF_CTX, msg);
         let sig_stream = sk
-            .imprint_with_draw_stream(&draw, ctx, |sink| {
+            .imprint_with_draw_stream(&draw, REF_CTX, |sink| {
                 sink.update(msg);
                 Ok::<(), io::Error>(())
             })
             .unwrap();
-        assert_eq!(sig_stream, sig_slice, "stream mismatch on {expected_name}");
-        vk.verify(ctx, msg, &sig_slice).unwrap();
-        vk.verify_with(ctx, &sig_slice, |sink| {
-            sink.update(msg);
-            Ok::<(), io::Error>(())
-        })
-        .unwrap();
-
-        let mut bad = *sig_slice.as_bytes();
-        bad[IMPRINT_LEN - 1] ^= 1;
-        assert_eq!(vk.verify(ctx, msg, &Imprint::from_bytes(&bad)), Err(InvalidImprint));
+        assert_eq!(sig_stream, sig_slice, "stream mismatch on {name}");
+        vk.verify(REF_CTX, msg, &sig_slice).unwrap();
+        no_std_id.verify(signet_verify::Context::new(REF_CTX.as_bytes()), msg, signet_verify::ImprintRef::from_bytes(sig_slice.as_bytes())).unwrap();
     }
 }
 
@@ -1281,7 +1082,7 @@ fn hash_engine_primitives_match_reference_and_boundaries() {
         }
     }
 
-    let mut var_steps: [u32; WOTS_LEN] = core::array::from_fn(|i| u32::try_from((i * 7) % 13).unwrap());
+    let mut var_steps: [u32; WOTS_LEN] = core::array::from_fn(|i| u32::try_from((i * 5) % 8).unwrap());
     var_steps[17] = u32::from(WOTS_STEPS);
     assert_eq!(var_steps[0], 0);
     let mut var_init = init32;

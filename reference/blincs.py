@@ -12,8 +12,8 @@ import sys
 
 import blake3
 
-SUITE_NAME = "BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14"
-PID = 0x5B
+SUITE_NAME = "BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14"
+PID = 0x5E
 MAX_CONTEXT_LEN = 255
 
 N = 16
@@ -30,31 +30,31 @@ HT_SHIFTS = (0, 7, 14, 21, 28)
 HYPER_BITS = 42
 HYPER_MASK = (1 << HYPER_BITS) - 1
 
-WOTS_W = 16
-WOTS_STEPS = 15
-WOTS_LEN = 36
-WOTS_PAIRS = 18
-WOTS_SIGMA = 169
+WOTS_W = 8
+WOTS_STEPS = 7
+WOTS_LEN = 48
+WOTS_PAIRS = 24
+WOTS_SIGMA = 108
 
-FORS_K = 12
-FORS_A = 12
+FORS_K = 16
+FORS_A = 10
 FORS_T = 1 << FORS_A
 FORS_TOTAL_LEAVES = FORS_K * FORS_T
 FORS_LAYER_BYTE = 0xFF
 PRF_ROLE_FORS = 0x00
 PRF_ROLE_WOTS = 0x01
 
-FORS_RECORD_LEN = N + FORS_A * N  # 208
-FORS_SECTION_LEN = FORS_K * FORS_RECORD_LEN  # 2496
-HT_LOW_LAYER_LEN = (WOTS_LEN + HT_LOW_HEIGHT) * N  # 688
-HT_TOP_LAYER_LEN = (WOTS_LEN + HT_TOP_HEIGHT) * N  # 800
-IMPRINT_LEN = SALT_LEN + FORS_SECTION_LEN + HT_LOW_LAYERS * HT_LOW_LAYER_LEN + HT_TOP_LAYER_LEN  # 6080
+FORS_STRIP_LEN = FORS_K * N  # 256
+FORS_SECTION_LEN = (1 + FORS_A) * FORS_STRIP_LEN  # 2816
+HT_LOW_LAYER_LEN = (WOTS_LEN + HT_LOW_HEIGHT) * N  # 880
+HT_TOP_LAYER_LEN = (WOTS_LEN + HT_TOP_HEIGHT) * N  # 992
+IMPRINT_LEN = SALT_LEN + FORS_SECTION_LEN + HT_LOW_LAYERS * HT_LOW_LAYER_LEN + HT_TOP_LAYER_LEN  # 7360
 
-# Key-derivation contexts (`SPEC.md`, "Key-derivation contexts").
+# Key-derivation contexts (`C->1 + C->2 + C->3` experimental suite).
 CTX_CTX32 = "BLINCS-ctx32-v1"
-CTX_SECRET_SEED = "Signet BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14 2026-12-05 secret seed"
-CTX_PUBLIC_SEED = "Signet BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14 2026-12-05 public seed"
-CTX_GENERATE_SIGNET = "Signet BLINCS-BLAKE3-q1e12-128-hc16-f12-7-7-7-7-14 2026-12-05 generate signet"
+CTX_SECRET_SEED = "Signet BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14 2026-12-06 secret seed"
+CTX_PUBLIC_SEED = "Signet BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14 2026-12-06 public seed"
+CTX_GENERATE_SIGNET = "Signet BLINCS-BLAKE3-q1e12-128-hc8-f16a10-soa-7-7-7-7-14 2026-12-06 generate signet"
 CTX_MIX = "Signet 2026-11-28 randomness: mix"
 CTX_NEXT_SEED = "Signet 2026-11-28 randomness: next seed"
 CTX_RUN_KEY = "Signet 2026-11-28 randomness: key of this run"
@@ -156,7 +156,7 @@ def h_commit_node_input(height, j, parent, left, right):
     return domain_header(TAG_H_COMMIT_NODE, 0, height, j, parent) + left + right
 
 
-def _build_hc16_table():
+def _build_hc8_table():
     t = [[0] * (WOTS_SIGMA + 1) for _ in range(WOTS_LEN + 1)]
     t[0][0] = 1
     for c in range(1, WOTS_LEN + 1):
@@ -172,18 +172,18 @@ def _build_hc16_table():
     return t
 
 
-HC16_T = _build_hc16_table()
+HC8_T = _build_hc8_table()
 
 
 def encode_wots(y):
-    """Hypercube constant-sum Winternitz encoding (`HC16`: w=16, len=36, Sigma=169, `BLINCS_SPEC.pdf` §3.2)."""
+    """Hypercube constant-sum Winternitz encoding (`HC8`: w=8, len=48, Sigma=108)."""
     y = _check_len("y", y, N)
     r = int.from_bytes(y, "little")
     s_rem = WOTS_SIGMA
     digits = []
     for c in range(WOTS_LEN):
         m = WOTS_LEN - 1 - c
-        row = HC16_T[m]
+        row = HC8_T[m]
         for d in range(min(WOTS_STEPS, s_rem) + 1):
             cnt = row[s_rem - d]
             if r < cnt:
@@ -192,16 +192,16 @@ def encode_wots(y):
                 break
             r -= cnt
         else:
-            raise RuntimeError("HC16 rank out of slice bound")
+            raise RuntimeError("HC8 rank out of slice bound")
     assert r == 0 and s_rem == 0
     return digits
 
 
 def extract_fors_indices(x):
-    """Extract 12 12-bit LSB-first FORS indices from X[8:26] (`BLINCS_SPEC.pdf` §3.1)."""
+    """Extract 16 10-bit LSB-first FORS indices from X[8:28]."""
     x = _check_len("x", x, 32)
-    val = int.from_bytes(x[8:26], "little")
-    return [(val >> (12 * r)) & 0xFFF for r in range(FORS_K)]
+    val = int.from_bytes(x[8:28], "little")
+    return [(val >> (10 * r)) & 0x3FF for r in range(FORS_K)]
 
 
 def prf_pair(s_key, layer_byte, role, index, pair):
@@ -329,22 +329,22 @@ class SignetId:
         x = blake3.keyed_hash(self.k_v, h_subset_input(mu))
         j = int.from_bytes(x[:8], "little") & HYPER_MASK
 
-        # FORS verification
+        # FORS verification (level-major SoA: 11 strips × 256 B)
         indices = extract_fors_indices(x)
-        off = SALT_LEN
+        fors_base = SALT_LEN
         roots = []
         for tree_r, x_r in enumerate(indices):
             g = tree_r * FORS_T + x_r
-            secret = imprint[off : off + N]
-            off += N
+            secret = imprint[fors_base + tree_r * N : fors_base + (tree_r + 1) * N]
             cur = blake3.keyed_hash(self.p_key, fors_leaf_input(j, g, secret))[:N]
             for h in range(FORS_A):
-                sib = imprint[off : off + N]
-                off += N
+                strip_off = fors_base + (1 + h) * FORS_STRIP_LEN
+                sib = imprint[strip_off + tree_r * N : strip_off + (tree_r + 1) * N]
                 left, right = (cur, sib) if ((g >> h) & 1) == 0 else (sib, cur)
                 cur = blake3.keyed_hash(self.p_key, node_input(FORS_LAYER_BYTE, h, j, g >> (h + 1), left, right))[:N]
             roots.append(cur)
 
+        off = SALT_LEN + FORS_SECTION_LEN
         node = fold_h_commit(self.p_key, j, roots)
 
         # Hypertree verification (5 layers: 7, 7, 7, 7, 14)
@@ -395,9 +395,10 @@ class Signet:
         x = blake3.keyed_hash(self.id.k_v, h_subset_input(mu))
         j = int.from_bytes(x[:8], "little") & HYPER_MASK
 
-        # FORS signing
+        # FORS signing (level-major SoA: 11 strips × 256 B)
         indices = extract_fors_indices(x)
         out = bytearray(r)
+        strips = [bytearray() for _ in range(1 + FORS_A)]
         roots = []
         for tree_r, x_r in enumerate(indices):
             base_g = tree_r * FORS_T
@@ -420,10 +421,12 @@ class Signet:
                     for u in range(len(cur) // 2)
                 ]
                 levels.append(nxt)
-            out.extend(secrets[x_r])
+            strips[0].extend(secrets[x_r])
             for h in range(FORS_A):
-                out.extend(levels[h][(x_r >> h) ^ 1])
+                strips[1 + h].extend(levels[h][(x_r >> h) ^ 1])
             roots.append(levels[-1][0])
+        for strip in strips:
+            out.extend(strip)
 
         node = fold_h_commit(self.p_key, j, roots)
 

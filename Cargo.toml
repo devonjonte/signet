@@ -51,6 +51,8 @@ std = []
 # and checks constant-time equality before pre-release Verify. Recommended for physically exposed
 # deployments (such as Cortex-M / HSM signers).
 glitch-hardening = []
+# Opt-in Apple M6 fused single-smstart SME2 FORS SoA (k=16, a=10) kernel (requires BLAKE3-m6-polish).
+m6-fors-soa = []
 
 [dependencies]
 blake3-servil-core = { version = "=0.15.0", default-features = false }
