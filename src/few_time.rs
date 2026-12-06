@@ -153,13 +153,7 @@ pub(crate) fn fors_sign(
 /// Zero-allocation stack-batched FORS verifier reading level-major (`SoA`) `[11 x 256 B]` wire
 /// layout strictly sequentially (using fused 1-`smstart` SME2 on Apple Silicon when `m6-fors-soa`
 /// is enabled, or 16-lane AVX-512 / NEON / MVE / scalar elsewhere), then folding the 16 roots into `val_0`.
-pub(crate) fn fors_verify(
-    #[cfg(feature = "m6-fors-soa")] bulk_engine: &HashEngine,
-    engine: &HashEngine,
-    j: BottomAddr,
-    x: &[u8; 32],
-    fors_sig: &[u8; FORS_SECTION_LEN],
-) -> [u8; N] {
+pub(crate) fn fors_verify(engine: &HashEngine, j: BottomAddr, x: &[u8; 32], fors_sig: &[u8; FORS_SECTION_LEN]) -> [u8; N] {
     let indices = extract_fors_indices(x);
     let j_u64 = j.as_u64();
     let leaf_pfx = domain_prefix12(DomainTag::ForsLeaf, 0, 0, j_u64);
@@ -169,7 +163,7 @@ pub(crate) fn fors_verify(
     #[cfg(feature = "m6-fors-soa")]
     {
         let mut roots = [[0u8; N]; FORS_K];
-        bulk_engine.hash_fors_soa_16x10(fors_sig, &leaf_pfx, &node_pfx, &indices, &mut roots);
+        engine.hash_fors_soa_16x10(fors_sig, &leaf_pfx, &node_pfx, &indices, &mut roots);
         h_commit(engine, j, &roots)
     }
 

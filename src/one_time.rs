@@ -15,7 +15,7 @@ use crate::params::{
 };
 
 #[cfg(feature = "std")]
-const WOTS_TILE_LEAVES: usize = 32;
+const WOTS_TILE_LEAVES: usize = 128;
 #[cfg(feature = "std")]
 const WOTS_TILES_PER_LOW_LAYER: usize = HT_LOW_LEAVES / WOTS_TILE_LEAVES;
 #[cfg(feature = "std")]
@@ -69,13 +69,13 @@ const _: () = {
     use crate::few_time::{FORS_FRONTIER_WIDTH, FORS_TREE_PAIRS};
     use crate::params::{FORS_K, FORS_T};
     assert!(HT_TOP_LEAVES.is_multiple_of(WOTS_TILE_LEAVES));
-    assert!(HT_LOW_LEAVES.is_multiple_of(WOTS_TILE_LEAVES) && WOTS_TILES_PER_LOW_LAYER == 4);
+    assert!(HT_LOW_LEAVES.is_multiple_of(WOTS_TILE_LEAVES) && WOTS_TILES_PER_LOW_LAYER == 1);
     assert!(SIGN_BULK_LEAVES == 513 && SIGN_ACTIVE_CHAINS == 240);
     assert!(WOTS_LEN == 2 * WOTS_PAIRS && WOTS_PAIRS == 24);
-    assert!(WOTS_SCRATCH_MAX_LEAVES == 33 && WOTS_SCRATCH_PAIRS == 792 && WOTS_SCRATCH_CHAINS == 1_584);
+    assert!(WOTS_SCRATCH_MAX_LEAVES == 129 && WOTS_SCRATCH_PAIRS == 3_096 && WOTS_SCRATCH_CHAINS == 6_192);
     assert!(ARENA_WORK32_48_BLOCKS >= WOTS_SCRATCH_PAIRS * 3);
     assert!(ARENA_BUF_B_BLOCKS >= HT_LOW_LAYERS * (HT_LOW_LEAVES / 2));
-    assert!(ARENA_TOTAL_BLOCKS == 8_037);
+    assert!(ARENA_TOTAL_BLOCKS == 29_925);
     let fors_blocks = FORS_TREE_PAIRS * 2 + FORS_T * 2 + FORS_T + FORS_TREE_PAIRS + FORS_K * FORS_FRONTIER_WIDTH;
     assert!(fors_blocks == 5_632 && fors_blocks <= ARENA_TOTAL_BLOCKS);
     assert!(TOP_CACHE_SUBTREES * TOP_CACHE_SUB_SLOTS == HT_TOP_LEAVES);

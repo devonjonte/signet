@@ -487,12 +487,6 @@ impl SignetId {
         let j = BottomAddr::from_x(&x);
         let public = self.public_key.engine(Dispatch::OnCore);
         let fors: &[u8; FORS_SECTION_LEN] = sig[WIRE_FORS_OFF..WIRE_FORS_OFF + FORS_SECTION_LEN].try_into().unwrap();
-        #[cfg(feature = "m6-fors-soa")]
-        let mut node = {
-            let public_bulk = self.public_key.engine(Dispatch::Bulk);
-            fors_verify(&public_bulk, &public, j, &x, fors)
-        };
-        #[cfg(not(feature = "m6-fors-soa"))]
         let mut node = fors_verify(&public, j, &x, fors);
         for layer in Layer::ALL {
             let off = layer.wire_offset();
