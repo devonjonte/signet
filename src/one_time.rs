@@ -131,8 +131,13 @@ struct HostTileScratch {
 }
 
 #[cfg(feature = "std")]
+std::thread_local! {
+    static HOST_TILE_SCRATCH: core::cell::RefCell<Option<HostTileScratch>> = const { core::cell::RefCell::new(None) };
+}
+
+#[cfg(feature = "std")]
 impl HostTileScratch {
-    const TILE_LEAVES: usize = 128;
+    const TILE_LEAVES: usize = 64;
 
     fn new() -> Self {
         let leaves = Self::TILE_LEAVES;
@@ -143,11 +148,11 @@ impl HostTileScratch {
             ctrs: std::vec![0u64; leaves * WOTS_LEN],
             blk64: std::vec![[0u8; 64]; leaves * 16],
             otk_mid: std::vec![[0u8; N]; leaves * 16],
-            pairs32: std::vec![[0u8; 32]; leaves],
+            pairs32: std::vec![[0u8; 32]; 256],
         }
     }
 
-    /// Compute `count` (`<= 128`) contiguous WOTS public-key leaves starting at `(layer, gi_start)`.
+    /// Compute `count` (`<= 64`) contiguous WOTS public-key leaves starting at `(layer, gi_start)`.
     fn build_leaves(&mut self, sk: &SecretKey, bulk: &HashEngine, layer: u8, gi_start: u32, count: usize, out: &mut [[u8; N]]) {
         assert!(count <= Self::TILE_LEAVES && out.len() == count);
         let total_pairs = count * WOTS_PAIRS;
@@ -160,19 +165,24 @@ impl HostTileScratch {
             self.chains[2 * p + 1].copy_from_slice(&self.prf[p][N..]);
         }
 
-        // 2. 3-step 16 B WOTS chains across all `count * 64` lanes (ping-pong buffers, zero copy).
-        for step in 0..WOTS_STEPS {
-            for k in 0..count {
-                let gi = gi_start + u32::try_from(k).expect("k < 128");
-                let base = k * WOTS_LEN;
-                for c in 0..WOTS_LEN {
-                    self.ctrs[base + c] = t_wots_chain(layer, gi, u8::try_from(c).expect("c < 64"), step);
-                }
+        // 2. 3-step 16 B WOTS chains across all `count * 64` lanes (ping-pong buffers + fast c += 1).
+        for k in 0..count {
+            let gi = gi_start + u32::try_from(k).expect("k < 64");
+            let base = k * WOTS_LEN;
+            for c in 0..WOTS_LEN {
+                self.ctrs[base + c] = t_wots_chain(layer, gi, u8::try_from(c).expect("c < 64"), 0);
             }
+        }
+        for step in 0..WOTS_STEPS {
             if step % 2 == 0 {
                 bulk.compress_many_16(&self.chains[..total_chains], &self.ctrs[..total_chains], &mut self.chains2[..total_chains]);
             } else {
                 bulk.compress_many_16(&self.chains2[..total_chains], &self.ctrs[..total_chains], &mut self.chains[..total_chains]);
+            }
+            if step + 1 < WOTS_STEPS {
+                for ctr in &mut self.ctrs[..total_chains] {
+                    *ctr += 1;
+                }
             }
         }
         // After 3 steps (step = 0 -> chains2, step = 1 -> chains, step = 2 -> chains2), result sits in `self.chains2`.
@@ -264,27 +274,35 @@ impl TopCache {
     }
 }
 
-/// Build the host `TopCache` (`h = 1..=16`, 1.0 MiB) using 512 L1D-hot tiles of 128 leaves each.
+/// Build the host `TopCache` (`h = 1..=16`, 1.0 MiB) using 1,024 L1D-hot tiles of 64 leaves each.
 #[cfg(feature = "std")]
 pub(crate) fn build_top_cache(sk: &SecretKey, pub_key: [u8; 32]) -> TopCache {
+    HOST_TILE_SCRATCH.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let scratch = guard.get_or_insert_with(HostTileScratch::new);
+        build_top_cache_with(scratch, sk, pub_key)
+    })
+}
+
+#[cfg(feature = "std")]
+fn build_top_cache_with(scratch: &mut HostTileScratch, sk: &SecretKey, pub_key: [u8; 32]) -> TopCache {
     let bulk = HashEngine::new(pub_key, Dispatch::Bulk);
     let on_core = HashEngine::new(pub_key, Dispatch::OnCore);
     let mut nodes = std::vec![[0u8; N]; HOST_TOP_SLOTS].into_boxed_slice();
-    let mut scratch = HostTileScratch::new();
     let mut cur = [[0u8; N]; HostTileScratch::TILE_LEAVES];
     let mut nxt = [[0u8; N]; HostTileScratch::TILE_LEAVES / 2];
 
-    // 512 tiles x 128 leaves = 65,536 leaves -> fills heights h = 1..=7 directly in `nodes`.
+    // 1,024 tiles x 64 leaves = 65,536 leaves -> fills heights h = 1..=6 directly in `nodes`.
     let tiles = L2_LEAVES / HostTileScratch::TILE_LEAVES;
     for tile in 0..tiles {
         let gi_start = u32::try_from(tile * HostTileScratch::TILE_LEAVES).expect("gi < 65536");
         scratch.build_leaves(sk, &bulk, 2, gi_start, HostTileScratch::TILE_LEAVES, &mut cur);
 
         let mut width = HostTileScratch::TILE_LEAVES;
-        for h in 1..=7 {
+        for h in 1..=6 {
             let pairs = width / 2;
             let u_base = tile * pairs;
-            scratch.fold_ht_level(&bulk, &on_core, 2, 0, u8::try_from(h).expect("h <= 7"), u_base, &cur[..width], &mut nxt[..pairs]);
+            scratch.fold_ht_level(&bulk, &on_core, 2, 0, u8::try_from(h).expect("h <= 6"), u_base, &cur[..width], &mut nxt[..pairs]);
             let dst_base = top_heap_slot(h, u_base);
             nodes[dst_base..dst_base + pairs].copy_from_slice(&nxt[..pairs]);
             cur[..pairs].copy_from_slice(&nxt[..pairs]);
@@ -292,28 +310,33 @@ pub(crate) fn build_top_cache(sk: &SecretKey, pub_key: [u8; 32]) -> TopCache {
         }
     }
 
-    // Fold remaining top heights h = 8..=16 (511 total compressions across 512 -> 1 nodes).
-    let mut pairs_buf = std::vec![[0u8; 32]; 256];
-    let mut ctrs_buf = std::vec![0u64; 256];
-    let mut out_buf = std::vec![[0u8; N]; 256];
-    for h in 8..=H_L2 {
-        let pairs = L2_LEAVES >> h;
+    // Fold remaining top heights h = 7..=16 (1,023 total compressions across 1,024 -> 1 nodes).
+    let mut pairs_buf = [[0u8; 32]; 256];
+    let mut ctrs_buf = [0u64; 256];
+    let mut out_buf = [[0u8; N]; 256];
+    for h in 7..=H_L2 {
+        let total_pairs = L2_LEAVES >> h;
         let child_base = top_heap_slot(h - 1, 0);
-        for i in 0..pairs {
-            pairs_buf[i][..N].copy_from_slice(&nodes[child_base + 2 * i]);
-            pairs_buf[i][N..].copy_from_slice(&nodes[child_base + 2 * i + 1]);
-            ctrs_buf[i] = t_ht_node(2, 0, u8::try_from(h).expect("h <= 16"), u16::try_from(i).expect("u < 256"));
-        }
-        let eng = if pairs >= 32 { &bulk } else { &on_core };
-        eng.compress_many_32(&pairs_buf[..pairs], &ctrs_buf[..pairs], &mut out_buf[..pairs]);
         let dst_base = top_heap_slot(h, 0);
-        nodes[dst_base..dst_base + pairs].copy_from_slice(&out_buf[..pairs]);
+        let mut off = 0usize;
+        while off < total_pairs {
+            let take = (total_pairs - off).min(256);
+            for i in 0..take {
+                pairs_buf[i][..N].copy_from_slice(&nodes[child_base + 2 * (off + i)]);
+                pairs_buf[i][N..].copy_from_slice(&nodes[child_base + 2 * (off + i) + 1]);
+                ctrs_buf[i] = t_ht_node(2, 0, u8::try_from(h).expect("h <= 16"), u16::try_from(off + i).expect("u < 512"));
+            }
+            let eng = if take >= 32 { &bulk } else { &on_core };
+            eng.compress_many_32(&pairs_buf[..take], &ctrs_buf[..take], &mut out_buf[..take]);
+            nodes[dst_base + off..dst_base + off + take].copy_from_slice(&out_buf[..take]);
+            off += take;
+        }
     }
 
     TopCache { nodes }
 }
 
-/// Build an entire L0 (128 leaves) or L1 (256 leaves) subtree on host, returning `(root, siblings)`.
+/// Build an entire L0 (128 leaves) or L1 (256 leaves) subtree on host (zero per-call heap allocation).
 #[cfg(feature = "std")]
 fn build_low_tree_host<const H: usize>(
     scratch: &mut HostTileScratch,
@@ -326,8 +349,8 @@ fn build_low_tree_host<const H: usize>(
 ) -> ([u8; N], [[u8; N]; H]) {
     let total_leaves = 1usize << H;
     let gi_base = tree << H;
-    let mut cur = std::vec![[0u8; N]; total_leaves];
-    let mut nxt = std::vec![[0u8; N]; total_leaves / 2];
+    let mut cur = [[0u8; N]; 256];
+    let mut nxt = [[0u8; N]; 128];
 
     let mut off = 0usize;
     while off < total_leaves {
@@ -338,8 +361,8 @@ fn build_low_tree_host<const H: usize>(
 
     let mut sibs = [[0u8; N]; H];
     let mut width = total_leaves;
-    for h in 0..H {
-        sibs[h] = cur[(target_leaf >> h) ^ 1];
+    for (h, sib_slot) in sibs.iter_mut().enumerate() {
+        *sib_slot = cur[(target_leaf >> h) ^ 1];
         let pairs = width / 2;
         scratch.fold_ht_level(bulk, on_core, layer, tree, u8::try_from(h + 1).expect("h <= 8"), 0, &cur[..width], &mut nxt[..pairs]);
         cur[..pairs].copy_from_slice(&nxt[..pairs]);
@@ -358,7 +381,7 @@ pub(crate) struct HtSignOutput {
     pub(crate) sibs_l2: [[u8; N]; H_L2],
 }
 
-/// Host hypertree signing for `[7, 8, 16]` using `TopCache` for L2.
+/// Host hypertree signing for `[7, 8, 16]` using `TopCache` for L2 and thread-local scratch reuse.
 #[cfg(feature = "std")]
 pub(crate) fn sign_hypertree_host(
     sk: &SecretKey,
@@ -367,14 +390,29 @@ pub(crate) fn sign_hypertree_host(
     coords: HtCoords,
     val0: &[u8; N],
 ) -> HtSignOutput {
+    HOST_TILE_SCRATCH.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let scratch = guard.get_or_insert_with(HostTileScratch::new);
+        sign_hypertree_host_with(scratch, sk, pk, top_cache, coords, val0)
+    })
+}
+
+#[cfg(feature = "std")]
+fn sign_hypertree_host_with(
+    scratch: &mut HostTileScratch,
+    sk: &SecretKey,
+    pk: &PublicKey,
+    top_cache: &TopCache,
+    coords: HtCoords,
+    val0: &[u8; N],
+) -> HtSignOutput {
     let bulk = pk.engine(Dispatch::Bulk);
     let on_core = pk.engine(Dispatch::OnCore);
-    let mut scratch = HostTileScratch::new();
 
     // L0 (height 7, 128 leaves): signs val0 -> root_l0 + 7 siblings.
-    let (root_l0, sibs_l0) = build_low_tree_host::<H_L0>(&mut scratch, sk, &bulk, &on_core, 0, coords.tree[0], usize::from(coords.leaf[0]));
+    let (root_l0, sibs_l0) = build_low_tree_host::<H_L0>(scratch, sk, &bulk, &on_core, 0, coords.tree[0], usize::from(coords.leaf[0]));
     // L1 (height 8, 256 leaves): signs root_l0 -> root_l1 + 8 siblings.
-    let (root_l1, sibs_l1) = build_low_tree_host::<H_L1>(&mut scratch, sk, &bulk, &on_core, 1, coords.tree[1], usize::from(coords.leaf[1]));
+    let (root_l1, sibs_l1) = build_low_tree_host::<H_L1>(scratch, sk, &bulk, &on_core, 1, coords.tree[1], usize::from(coords.leaf[1]));
 
     // L2 (height 16, cached h = 1..=16): recompute only the single h = 0 sibling leaf!
     let leaf2 = usize::from(coords.leaf[2]);

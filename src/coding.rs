@@ -75,7 +75,7 @@ pub(crate) fn parse_subset(x0: &[u8; 32]) -> Option<SubsetChallenge> {
 /// Find the **normative smallest** `ctr_f >= 0` satisfying `H_SUBSET`'s 14-bit grinding predicate.
 pub(crate) fn find_subset_counter(kv_engine: &HashEngine, mu: &[u8; 32]) -> (u32, SubsetChallenge) {
     #[cfg(feature = "std")]
-    const BATCH: usize = 64;
+    const BATCH: usize = 256;
     #[cfg(not(feature = "std"))]
     const BATCH: usize = 16;
 
@@ -100,7 +100,7 @@ pub(crate) fn find_subset_counter(kv_engine: &HashEngine, mu: &[u8; 32]) -> (u32
 /// Find the **normative smallest** `ctr_w < 2^21` whose `H_WOTS` digest sums to `WOTS_SIGMA = 68`.
 pub(crate) fn find_wots_counter(pub_engine: &HashEngine, layer: u8, gi: u32, val: &[u8; N]) -> (u32, [u8; WOTS_LEN]) {
     #[cfg(feature = "std")]
-    const BATCH_U32: u32 = 64;
+    const BATCH_U32: u32 = 128;
     #[cfg(not(feature = "std"))]
     const BATCH_U32: u32 = 16;
     const BATCH: usize = BATCH_U32 as usize;

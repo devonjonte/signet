@@ -44,7 +44,39 @@ pub(crate) struct ForsSignOutput {
     pub(crate) val0: [u8; N],
 }
 
-/// Host L1D-tiled wide-SIMD FORS signing: processes 4 trees (`2,048` leaves = `32 KiB`) per tile.
+#[cfg(feature = "std")]
+struct HostForsScratch {
+    prf_pairs: std::vec::Vec<[u8; 32]>,
+    leaves_buf: std::vec::Vec<[u8; N]>,
+    pairs_buf: std::vec::Vec<[u8; 32]>,
+    next_buf: std::vec::Vec<[u8; N]>,
+    ctrs: std::vec::Vec<u64>,
+}
+
+#[cfg(feature = "std")]
+impl HostForsScratch {
+    const TILE_TREES: usize = 4;
+    const TILE_LEAVES: usize = Self::TILE_TREES * FORS_T; // 2,048 leaves = 32 KiB
+    const TILE_PAIRS: usize = Self::TILE_LEAVES / 2;
+
+    fn new() -> Self {
+        Self {
+            prf_pairs: std::vec![[0u8; 32]; Self::TILE_PAIRS],
+            leaves_buf: std::vec![[0u8; N]; Self::TILE_LEAVES],
+            pairs_buf: std::vec![[0u8; 32]; Self::TILE_LEAVES / 2],
+            next_buf: std::vec![[0u8; N]; Self::TILE_LEAVES / 2],
+            ctrs: std::vec![0u64; Self::TILE_LEAVES],
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+std::thread_local! {
+    static HOST_FORS_SCRATCH: core::cell::RefCell<Option<HostForsScratch>> = const { core::cell::RefCell::new(None) };
+}
+
+/// Host L1D-tiled wide-SIMD FORS signing: processes 4 trees (`2,048` leaves = `32 KiB`) per tile
+/// with thread-local scratch reuse (zero per-signature heap allocations or page faults).
 #[cfg(feature = "std")]
 pub(crate) fn fors_sign_host(
     sk: &SecretKey,
@@ -52,18 +84,27 @@ pub(crate) fn fors_sign_host(
     j: u32,
     fors_idx: &[u16; FORS_K],
 ) -> ForsSignOutput {
-    const TILE_TREES: usize = 4;
-    const TILE_LEAVES: usize = TILE_TREES * FORS_T; // 2,048 leaves = 32 KiB
-    const TILE_PAIRS: usize = TILE_LEAVES / 2; // 1,024 PRF pairs
+    HOST_FORS_SCRATCH.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let sc = guard.get_or_insert_with(HostForsScratch::new);
+        fors_sign_host_with(sc, sk, pk, j, fors_idx)
+    })
+}
+
+#[cfg(feature = "std")]
+fn fors_sign_host_with(
+    sc: &mut HostForsScratch,
+    sk: &SecretKey,
+    pk: &PublicKey,
+    j: u32,
+    fors_idx: &[u16; FORS_K],
+) -> ForsSignOutput {
+    const TILE_TREES: usize = HostForsScratch::TILE_TREES;
+    const TILE_LEAVES: usize = HostForsScratch::TILE_LEAVES;
+    const TILE_PAIRS: usize = HostForsScratch::TILE_PAIRS;
 
     let bulk = pk.engine(Dispatch::Bulk);
     let on_core = pk.engine(Dispatch::OnCore);
-
-    let mut prf_pairs = std::vec![[0u8; 32]; TILE_PAIRS];
-    let mut leaves_buf = std::vec![[0u8; N]; TILE_LEAVES];
-    let mut pairs_buf = std::vec![[0u8; 32]; TILE_LEAVES / 2];
-    let mut next_buf = std::vec![[0u8; N]; TILE_LEAVES / 2];
-    let mut ctrs = std::vec![0u64; TILE_LEAVES];
 
     let mut raw_leaves = [[0u8; N]; FORS_K];
     let mut sibs = [[[0u8; N]; FORS_K]; FORS_A];
@@ -75,33 +116,31 @@ pub(crate) fn fors_sign_host(
         let leaf_base = tile * TILE_LEAVES;
 
         // 1. 0 B FORS_PRF -> 2,048 raw 16 B leaf secrets.
-        sk.fors_prf_range(Dispatch::Bulk, j, pair_start, &mut prf_pairs);
-        for (p, pair) in prf_pairs.iter().enumerate() {
-            leaves_buf[2 * p].copy_from_slice(&pair[..N]);
-            leaves_buf[2 * p + 1].copy_from_slice(&pair[N..]);
+        sk.fors_prf_range(Dispatch::Bulk, j, pair_start, &mut sc.prf_pairs);
+        for (p, pair) in sc.prf_pairs.iter().enumerate() {
+            sc.leaves_buf[2 * p].copy_from_slice(&pair[..N]);
+            sc.leaves_buf[2 * p + 1].copy_from_slice(&pair[N..]);
         }
 
         // Capture chosen raw leaf secrets before hashing in place.
         for lt in 0..TILE_TREES {
             let m = t_start + lt;
             let local = usize::from(fors_idx[m]);
-            raw_leaves[m] = leaves_buf[lt * FORS_T + local];
+            raw_leaves[m] = sc.leaves_buf[lt * FORS_T + local];
         }
 
         // 2. Hash all 2,048 leaves (16 B w4, sequential t_fors_leaf).
-        for (i, slot) in ctrs[..TILE_LEAVES].iter_mut().enumerate() {
+        for (i, slot) in sc.ctrs[..TILE_LEAVES].iter_mut().enumerate() {
             *slot = t_fors_leaf(j, u16::try_from(leaf_base + i).expect("leaf < 8192"));
         }
-        // Hash into next_buf? No, we need 2,048 outputs: hash in two 1,024-leaf halves directly into next_buf -> leaves_buf,
-        // or keep a dedicated 2,048-entry `cur` buffer (32 KiB) to avoid extra copies.
         for half in 0..2 {
             let off = half * (TILE_LEAVES / 2);
             bulk.compress_many_16(
-                &leaves_buf[off..off + TILE_LEAVES / 2],
-                &ctrs[off..off + TILE_LEAVES / 2],
-                &mut next_buf[..TILE_LEAVES / 2],
+                &sc.leaves_buf[off..off + TILE_LEAVES / 2],
+                &sc.ctrs[off..off + TILE_LEAVES / 2],
+                &mut sc.next_buf[..TILE_LEAVES / 2],
             );
-            leaves_buf[off..off + TILE_LEAVES / 2].copy_from_slice(&next_buf[..TILE_LEAVES / 2]);
+            sc.leaves_buf[off..off + TILE_LEAVES / 2].copy_from_slice(&sc.next_buf[..TILE_LEAVES / 2]);
         }
 
         // 3. Fold 9 Merkle heights across all 4 trees in lockstep.
@@ -110,23 +149,23 @@ pub(crate) fn fors_sign_host(
             for lt in 0..TILE_TREES {
                 let m = t_start + lt;
                 let sib_idx = (usize::from(fors_idx[m]) >> h) ^ 1;
-                sib_row[m] = leaves_buf[lt * cur_per_tree + sib_idx];
+                sib_row[m] = sc.leaves_buf[lt * cur_per_tree + sib_idx];
             }
             let next_per_tree = cur_per_tree / 2;
             let count = TILE_TREES * next_per_tree;
             let u_base = t_start * next_per_tree;
             let h_u8 = u8::try_from(h + 1).expect("h + 1 <= 9");
             for i in 0..count {
-                pairs_buf[i][..N].copy_from_slice(&leaves_buf[2 * i]);
-                pairs_buf[i][N..].copy_from_slice(&leaves_buf[2 * i + 1]);
-                ctrs[i] = t_fors_node(j, h_u8, u16::try_from(u_base + i).expect("u < 4096"));
+                sc.pairs_buf[i][..N].copy_from_slice(&sc.leaves_buf[2 * i]);
+                sc.pairs_buf[i][N..].copy_from_slice(&sc.leaves_buf[2 * i + 1]);
+                sc.ctrs[i] = t_fors_node(j, h_u8, u16::try_from(u_base + i).expect("u < 4096"));
             }
             let eng = if count >= 32 { &bulk } else { &on_core };
-            eng.compress_many_32(&pairs_buf[..count], &ctrs[..count], &mut next_buf[..count]);
-            leaves_buf[..count].copy_from_slice(&next_buf[..count]);
+            eng.compress_many_32(&sc.pairs_buf[..count], &sc.ctrs[..count], &mut sc.next_buf[..count]);
+            sc.leaves_buf[..count].copy_from_slice(&sc.next_buf[..count]);
             cur_per_tree = next_per_tree;
         }
-        roots[t_start..t_start + TILE_TREES].copy_from_slice(&leaves_buf[..TILE_TREES]);
+        roots[t_start..t_start + TILE_TREES].copy_from_slice(&sc.leaves_buf[..TILE_TREES]);
     }
 
     let val0 = fold_h_commit(&on_core, j, &roots);
