@@ -1,230 +1,211 @@
-use crate::coding::extract_fors_indices;
-use crate::engine::HashEngine;
-#[cfg(feature = "std")]
-use crate::engine::{BULK_BATCH_MIN, Dispatch};
-#[cfg(feature = "std")]
-use crate::one_time::{ForsViews, WotsTileScratch};
-use crate::params::{BottomAddr, DomainTag, FORS_A, FORS_K, FORS_LAYER_BYTE, FORS_SECTION_LEN, FORS_STRIP_LEN, N, domain_prefix12};
-#[cfg(feature = "std")]
-use crate::params::{FORS_T, PublicKey, SecretKey};
+//! Pure `FORS` (`k = 16`, `a = 9`, `T = 512` leaves/tree, `8,192` leaves total) and
+//! 4-ary single-block `h_commit` (`16 -> 4 -> 1`) for `BLINCS-128` (`PID = 0x60`).
+//!
+//! - Host `fors_sign` (`std`): processes 4 trees (`2,048` leaves = `32 KiB`, 100% L1D-hot) per tile
+//!   under wide SIMD (`Dispatch::Bulk`), producing the 16 raw leaf preimages, 16x9 sibling matrix,
+//!   and 16-byte `h_commit` (`val0`).
+//! - Embedded `fors_sign_compact` (`#![no_std]`): builds one tree at a time using a 4-leaf
+//!   mini-batch + 9-node streaming Merkle stack (`< 1 KiB` total stack RAM, zero heap, full
+//!   4-lane Cortex-M55 Helium MVE utilization!).
 
-#[cfg(feature = "std")]
-const COMMIT_LEAVES: usize = FORS_K;
-/// Process `FORS_BATCH_TREES = 4` FORS trees (`4,096` leaves) per contiguous SIMD wave inside
-/// the existing `478.8 KiB` `WotsTileScratch` arena (`304 KiB` working set, 0 extra bytes!),
-/// cutting `fors_sign` SME2/AVX-512 calls `4x` (`96 -> 24`) and handing off the `16 * 64 = 1,024`-node
-/// frontier at height `4` to a single cross-tree lockstep sweep (`512 -> 256 -> 128 -> 64 -> 32 -> 16`).
-#[cfg(feature = "std")]
-pub(crate) const FORS_BATCH_TREES: usize = 4;
-#[cfg(feature = "std")]
-pub(crate) const FORS_BATCH_LEAVES: usize = FORS_BATCH_TREES * FORS_T;
-#[cfg(feature = "std")]
-pub(crate) const FORS_TREE_PAIRS: usize = FORS_BATCH_LEAVES / 2;
-#[cfg(feature = "std")]
-pub(crate) const FORS_SPLIT_HEIGHT: usize = 4;
-#[cfg(feature = "std")]
-pub(crate) const FORS_FRONTIER_WIDTH: usize = FORS_T >> FORS_SPLIT_HEIGHT;
-
-#[cfg(feature = "std")]
-const _: () = {
-    assert!(COMMIT_LEAVES == 16 && FORS_K == 16 && FORS_K.is_multiple_of(FORS_BATCH_TREES));
-    assert!(FORS_SPLIT_HEIGHT < FORS_A && FORS_SPLIT_HEIGHT.is_multiple_of(2));
-    assert!((FORS_A - FORS_SPLIT_HEIGHT).is_multiple_of(2) && FORS_A.is_multiple_of(2));
-    assert!(FORS_T == (1usize << FORS_A));
-    assert!(FORS_T == 1_024 && FORS_BATCH_LEAVES == 4_096 && FORS_TREE_PAIRS == 2_048 && FORS_FRONTIER_WIDTH == 64);
-    assert!(FORS_STRIP_LEN == 256 && FORS_SECTION_LEN == 2_816);
+use crate::engine::{Dispatch, HashEngine};
+use crate::params::{
+    FORS_A, FORS_K, FORS_T, N, PublicKey, SecretKey, t_fors_leaf, t_fors_node, t_h_commit,
 };
 
-/// Fold the 16 FORS tree roots `(root_0, ..., root_15)` via 3-ary `64 B` single-block
-/// `0A H_COMMIT_NODE` (`16 -> 6 -> 2 -> 1`, `8` compressions exact, keyed `64 B -> 32 B`, zero XOF).
-pub(crate) fn h_commit(engine: &HashEngine, j: BottomAddr, roots: &[[u8; N]; FORS_K]) -> [u8; N] {
-    use crate::params::{domain_header, pack_64};
-    let j_u64 = j.as_u64();
-    let mut msgs64 = [[0u8; 64]; 5];
-    let mut b6 = [[0u8; N]; 6];
-    // h = 0: 5 triples (0..15) -> b6[0..5], promote roots[15] -> b6[5]
-    for (u, dst) in msgs64.iter_mut().enumerate() {
-        let hdr = domain_header(DomainTag::HCommitNode, 0, 0, j_u64, u32::try_from(u).unwrap());
-        pack_64(dst, hdr, &roots[3 * u], &roots[3 * u + 1], &roots[3 * u + 2]);
+/// Fold 16 FORS tree roots (`16 x 16 B`) into the 16-byte `h_commit` (`val0`) via
+/// two 4-ary `64 B` single-block levels (`lvl=0`: 4 compressions `16 -> 4`; `lvl=1`: 1 compression `4 -> 1`).
+#[inline]
+pub(crate) fn fold_h_commit(pub_eng: &HashEngine, j: u32, roots: &[[u8; N]; FORS_K]) -> [u8; N] {
+    let mut blk0 = [[0u8; 64]; 4];
+    let mut ctr0 = [0u64; 4];
+    for q in 0..4 {
+        let base = q * 4;
+        blk0[q][0..16].copy_from_slice(&roots[base]);
+        blk0[q][16..32].copy_from_slice(&roots[base + 1]);
+        blk0[q][32..48].copy_from_slice(&roots[base + 2]);
+        blk0[q][48..64].copy_from_slice(&roots[base + 3]);
+        ctr0[q] = t_h_commit(j, 0, u8::try_from(q).expect("q < 4"));
     }
-    engine.hash_many_64(&msgs64, &mut b6[..5]);
-    b6[5] = roots[15];
-    // h = 1: 2 triples -> b2[0..2]
-    for (u, dst) in msgs64[..2].iter_mut().enumerate() {
-        let hdr = domain_header(DomainTag::HCommitNode, 0, 1, j_u64, u32::try_from(u).unwrap());
-        pack_64(dst, hdr, &b6[3 * u], &b6[3 * u + 1], &b6[3 * u + 2]);
-    }
-    let mut b2 = [[0u8; N]; 2];
-    engine.hash_many_64(&msgs64[..2], &mut b2);
-    // h = 2: 1 pair (48 B) -> root
-    let prefix = domain_prefix12(DomainTag::HCommitNode, 0, 2, j_u64);
-    engine.hash_merkle_path(&prefix, 2, 0, &b2[0], &b2[1..2])
+    let mut mid = [[0u8; N]; 4];
+    pub_eng.compress_many_64(&blk0, &ctr0, &mut mid);
+    let mut blk1 = [0u8; 64];
+    blk1[0..16].copy_from_slice(&mid[0]);
+    blk1[16..32].copy_from_slice(&mid[1]);
+    blk1[32..48].copy_from_slice(&mid[2]);
+    blk1[48..64].copy_from_slice(&mid[3]);
+    pub_eng.compress_at_n(&blk1, t_h_commit(j, 1, 0))
 }
 
-/// Build all `k = 16` FORS trees (`1,024` leaves each, 100% L1D-resident in `WotsTileScratch`
-/// with zero quarter-splitting), write the level-major (`SoA`) FORS wire section
-/// (`[16x16 B leaves][16x16 B sib_0]...[16x16 B sib_9]` = `2,816 B`) into `fors_out`, and return `val_0`.
 #[cfg(feature = "std")]
-pub(crate) fn fors_sign(
-    secret: &SecretKey,
-    public: &PublicKey,
-    j: BottomAddr,
-    x: &[u8; 32],
-    sc: &mut WotsTileScratch,
-    fors_out: &mut [u8; FORS_SECTION_LEN],
-) -> [u8; N] {
-    let bulk = public.engine(Dispatch::Bulk);
-    let core = public.engine(Dispatch::OnCore);
-    let indices = extract_fors_indices(x);
-    let j_u64 = j.as_u64();
-
-    let ForsViews { pairs, b32, cur, next, frontier } = sc.fors_views();
-    let leaf_pfx = domain_prefix12(DomainTag::ForsLeaf, 0, 0, j_u64);
-    let mut node_pfx = domain_prefix12(DomainTag::Node, FORS_LAYER_BYTE, 0, j_u64);
-    for batch in 0..(FORS_K / FORS_BATCH_TREES) {
-        let r0 = batch * FORS_BATCH_TREES;
-        let base_g = r0 * FORS_T;
-        let start_pair = u32::try_from(base_g / 2).unwrap();
-
-        // 1. Derive all 2,048 secret pairs (4,096 leaf secrets across 4 consecutive trees) in ONE call!
-        secret.derive_fors_secret_pairs_range(j, start_pair, Dispatch::Bulk, pairs);
-        for t in 0..FORS_BATCH_TREES {
-            let r = r0 + t;
-            let x_local = usize::from(indices[r]);
-            let pair_idx = t * (FORS_T / 2) + (x_local >> 1);
-            let sel_half = (x_local & 1) * N;
-            let leaf_dst = r * N;
-            fors_out[leaf_dst..leaf_dst + N].copy_from_slice(&pairs[pair_idx][sel_half..sel_half + N]);
-        }
-
-        // 2. Hash all 4,096 FORS_LEAF inputs in ONE contiguous `Packed<32>` SIMD wave!
-        for (p, pair_bytes) in pairs.iter().enumerate() {
-            let local0 = 2 * p;
-            let g0 = u32::try_from(base_g + local0).unwrap();
-            let dst0 = &mut b32[local0];
-            dst0[..12].copy_from_slice(&leaf_pfx);
-            dst0[12..16].copy_from_slice(&g0.to_le_bytes());
-            dst0[16..32].copy_from_slice(&pair_bytes[..N]);
-            let dst1 = &mut b32[local0 + 1];
-            dst1[..12].copy_from_slice(&leaf_pfx);
-            dst1[12..16].copy_from_slice(&(g0 + 1).to_le_bytes());
-            dst1[16..32].copy_from_slice(&pair_bytes[N..]);
-        }
-        bulk.hash_many_32(b32, cur);
-
-        // 3. Climb lower heights `0..4` (`4096 -> 2048 -> 1024 -> 512 -> 256`) across all 4 trees
-        //    in ONE `hash_pairs_16` call per height, emitting SoA siblings directly!
-        let mut tree_width = FORS_T;
-        let mut in_cur = true;
-        for h in 0..FORS_SPLIT_HEIGHT {
-            node_pfx[3] = u8::try_from(h).unwrap();
-            let total_width = FORS_BATCH_TREES * tree_width;
-            let total_parents = total_width / 2;
-            let base_u = u32::try_from(base_g >> (h + 1)).unwrap();
-            let strip_off = (h + 1) * FORS_STRIP_LEN;
-            if in_cur {
-                for t in 0..FORS_BATCH_TREES {
-                    let r = r0 + t;
-                    let sib_off = strip_off + r * N;
-                    let sib_idx = t * tree_width + ((usize::from(indices[r]) >> h) ^ 1);
-                    fors_out[sib_off..sib_off + N].copy_from_slice(&cur[sib_idx]);
-                }
-                bulk.hash_pairs_16(&node_pfx, base_u, &cur[..total_width], &mut next[..total_parents]);
-            } else {
-                for t in 0..FORS_BATCH_TREES {
-                    let r = r0 + t;
-                    let sib_off = strip_off + r * N;
-                    let sib_idx = t * tree_width + ((usize::from(indices[r]) >> h) ^ 1);
-                    fors_out[sib_off..sib_off + N].copy_from_slice(&next[sib_idx]);
-                }
-                bulk.hash_pairs_16(&node_pfx, base_u, &next[..total_width], &mut cur[..total_parents]);
-            }
-            in_cur = !in_cur;
-            tree_width /= 2;
-        }
-        assert!(in_cur && tree_width == FORS_FRONTIER_WIDTH);
-        let batch_frontier = FORS_BATCH_TREES * FORS_FRONTIER_WIDTH;
-        frontier[r0 * FORS_FRONTIER_WIDTH..r0 * FORS_FRONTIER_WIDTH + batch_frontier].copy_from_slice(&cur[..batch_frontier]);
-    }
-
-    // 4. Climb upper heights `4..10` across all 16 FORS trees in ONE zero-copy `hash_pairs_16` call
-    //    per height (`512 -> 256 -> 128 -> 64 -> 32 -> 16`), writing level-major SoA strips directly!
-    let mut width = FORS_FRONTIER_WIDTH;
-    let mut in_frontier = true;
-    for h in FORS_SPLIT_HEIGHT..FORS_A {
-        node_pfx[3] = u8::try_from(h).unwrap();
-        let parents = width / 2;
-        let total_parents = FORS_K * parents;
-        let strip_off = (h + 1) * FORS_STRIP_LEN;
-        let eng = if total_parents >= BULK_BATCH_MIN { &bulk } else { &core };
-        if in_frontier {
-            for (r, &x_r) in indices.iter().enumerate() {
-                let sib_off = strip_off + r * N;
-                fors_out[sib_off..sib_off + N].copy_from_slice(&frontier[r * width + ((usize::from(x_r) >> h) ^ 1)]);
-            }
-            eng.hash_pairs_16(&node_pfx, 0, &frontier[..total_parents * 2], &mut next[..total_parents]);
-        } else {
-            for (r, &x_r) in indices.iter().enumerate() {
-                let sib_off = strip_off + r * N;
-                fors_out[sib_off..sib_off + N].copy_from_slice(&next[r * width + ((usize::from(x_r) >> h) ^ 1)]);
-            }
-            eng.hash_pairs_16(&node_pfx, 0, &next[..total_parents * 2], &mut frontier[..total_parents]);
-        }
-        in_frontier = !in_frontier;
-        width = parents;
-    }
-    assert!(in_frontier && width == 1);
-
-    let roots: [[u8; N]; FORS_K] = frontier[..FORS_K].try_into().unwrap();
-    h_commit(&core, j, &roots)
+pub(crate) struct ForsSignOutput {
+    pub(crate) raw_leaves: [[u8; N]; FORS_K],
+    pub(crate) sibs: [[[u8; N]; FORS_K]; FORS_A],
+    pub(crate) val0: [u8; N],
 }
 
-/// Zero-allocation stack-batched FORS verifier reading level-major (`SoA`) `[11 x 256 B]` wire
-/// layout strictly sequentially via 16-lane `Packed<32>` / `Packed<48>` waves, then folding the
-/// 16 roots into `val_0` via 3-ary `H_COMMIT_NODE`.
-pub(crate) fn fors_verify(engine: &HashEngine, j: BottomAddr, x: &[u8; 32], fors_sig: &[u8; FORS_SECTION_LEN]) -> [u8; N] {
-    let indices = extract_fors_indices(x);
-    let j_u64 = j.as_u64();
-    let leaf_pfx = domain_prefix12(DomainTag::ForsLeaf, 0, 0, j_u64);
-    let node_pfx = domain_prefix12(DomainTag::Node, FORS_LAYER_BYTE, 0, j_u64);
+/// Host L1D-tiled wide-SIMD FORS signing: processes 4 trees (`2,048` leaves = `32 KiB`) per tile.
+#[cfg(feature = "std")]
+pub(crate) fn fors_sign_host(
+    sk: &SecretKey,
+    pk: &PublicKey,
+    j: u32,
+    fors_idx: &[u16; FORS_K],
+) -> ForsSignOutput {
+    const TILE_TREES: usize = 4;
+    const TILE_LEAVES: usize = TILE_TREES * FORS_T; // 2,048 leaves = 32 KiB
+    const TILE_PAIRS: usize = TILE_LEAVES / 2; // 1,024 PRF pairs
 
-    // 1. Sequential read of strip 0 (`[0..256)`): batch all 16 FORS_LEAF hashes via `Packed<32>`.
-    let mut b32 = [[0u8; 32]; FORS_K];
-    for (r, &x_r) in indices.iter().enumerate() {
-        let g = u32::try_from((r << FORS_A) | usize::from(x_r)).unwrap();
-        let dst = &mut b32[r];
-        dst[..12].copy_from_slice(&leaf_pfx);
-        dst[12..16].copy_from_slice(&g.to_le_bytes());
-        dst[16..32].copy_from_slice(&fors_sig[r * N..(r + 1) * N]);
-    }
-    let mut cur = [[0u8; N]; FORS_K];
-    engine.hash_many_32(&b32, &mut cur);
+    let bulk = pk.engine(Dispatch::Bulk);
+    let on_core = pk.engine(Dispatch::OnCore);
 
-    // 2. Sequential forward scan of strips `1..=10` (`256 B` each): 10 batched `Packed<48>` climbs.
-    let mut b48 = [[0u8; 48]; FORS_K];
-    for slot in &mut b48 {
-        slot[..12].copy_from_slice(&node_pfx);
-    }
-    for h in 0..FORS_A {
-        let h_u8 = u8::try_from(h).unwrap();
-        let strip_off = (h + 1) * FORS_STRIP_LEN;
-        for (r, &x_r) in indices.iter().enumerate() {
-            let x_local = usize::from(x_r);
-            let u = u32::try_from(((r << FORS_A) | x_local) >> (h + 1)).unwrap();
-            let sib: [u8; N] = fors_sig[strip_off + r * N..strip_off + (r + 1) * N].try_into().unwrap();
-            let dst = &mut b48[r];
-            dst[3] = h_u8;
-            dst[12..16].copy_from_slice(&u.to_le_bytes());
-            // Branchless, zero-bounds-check left/right child select (`bit == 0` -> `(cur, sib)`, `bit == 1` -> `(sib, cur)`).
-            let swap_mask = 0u128.wrapping_sub(u128::from(u8::try_from((x_local >> h) & 1).unwrap()));
-            let cur_w = u128::from_ne_bytes(cur[r]);
-            let sib_w = u128::from_ne_bytes(sib);
-            let left = (cur_w & !swap_mask) | (sib_w & swap_mask);
-            let right = (sib_w & !swap_mask) | (cur_w & swap_mask);
-            dst[16..32].copy_from_slice(&left.to_ne_bytes());
-            dst[32..48].copy_from_slice(&right.to_ne_bytes());
+    let mut prf_pairs = std::vec![[0u8; 32]; TILE_PAIRS];
+    let mut leaves_buf = std::vec![[0u8; N]; TILE_LEAVES];
+    let mut pairs_buf = std::vec![[0u8; 32]; TILE_LEAVES / 2];
+    let mut next_buf = std::vec![[0u8; N]; TILE_LEAVES / 2];
+    let mut ctrs = std::vec![0u64; TILE_LEAVES];
+
+    let mut raw_leaves = [[0u8; N]; FORS_K];
+    let mut sibs = [[[0u8; N]; FORS_K]; FORS_A];
+    let mut roots = [[0u8; N]; FORS_K];
+
+    for tile in 0..(FORS_K / TILE_TREES) {
+        let t_start = tile * TILE_TREES;
+        let pair_start = u16::try_from(tile * TILE_PAIRS).expect("pair_start < 4096");
+        let leaf_base = tile * TILE_LEAVES;
+
+        // 1. 0 B FORS_PRF -> 2,048 raw 16 B leaf secrets.
+        sk.fors_prf_range(Dispatch::Bulk, j, pair_start, &mut prf_pairs);
+        for (p, pair) in prf_pairs.iter().enumerate() {
+            leaves_buf[2 * p].copy_from_slice(&pair[..N]);
+            leaves_buf[2 * p + 1].copy_from_slice(&pair[N..]);
         }
-        engine.hash_many_48(&b48, &mut cur);
+
+        // Capture chosen raw leaf secrets before hashing in place.
+        for lt in 0..TILE_TREES {
+            let m = t_start + lt;
+            let local = usize::from(fors_idx[m]);
+            raw_leaves[m] = leaves_buf[lt * FORS_T + local];
+        }
+
+        // 2. Hash all 2,048 leaves (16 B w4, sequential t_fors_leaf).
+        for (i, slot) in ctrs[..TILE_LEAVES].iter_mut().enumerate() {
+            *slot = t_fors_leaf(j, u16::try_from(leaf_base + i).expect("leaf < 8192"));
+        }
+        // Hash into next_buf? No, we need 2,048 outputs: hash in two 1,024-leaf halves directly into next_buf -> leaves_buf,
+        // or keep a dedicated 2,048-entry `cur` buffer (32 KiB) to avoid extra copies.
+        for half in 0..2 {
+            let off = half * (TILE_LEAVES / 2);
+            bulk.compress_many_16(
+                &leaves_buf[off..off + TILE_LEAVES / 2],
+                &ctrs[off..off + TILE_LEAVES / 2],
+                &mut next_buf[..TILE_LEAVES / 2],
+            );
+            leaves_buf[off..off + TILE_LEAVES / 2].copy_from_slice(&next_buf[..TILE_LEAVES / 2]);
+        }
+
+        // 3. Fold 9 Merkle heights across all 4 trees in lockstep.
+        let mut cur_per_tree = FORS_T;
+        for (h, sib_row) in sibs.iter_mut().enumerate() {
+            for lt in 0..TILE_TREES {
+                let m = t_start + lt;
+                let sib_idx = (usize::from(fors_idx[m]) >> h) ^ 1;
+                sib_row[m] = leaves_buf[lt * cur_per_tree + sib_idx];
+            }
+            let next_per_tree = cur_per_tree / 2;
+            let count = TILE_TREES * next_per_tree;
+            let u_base = t_start * next_per_tree;
+            let h_u8 = u8::try_from(h + 1).expect("h + 1 <= 9");
+            for i in 0..count {
+                pairs_buf[i][..N].copy_from_slice(&leaves_buf[2 * i]);
+                pairs_buf[i][N..].copy_from_slice(&leaves_buf[2 * i + 1]);
+                ctrs[i] = t_fors_node(j, h_u8, u16::try_from(u_base + i).expect("u < 4096"));
+            }
+            let eng = if count >= 32 { &bulk } else { &on_core };
+            eng.compress_many_32(&pairs_buf[..count], &ctrs[..count], &mut next_buf[..count]);
+            leaves_buf[..count].copy_from_slice(&next_buf[..count]);
+            cur_per_tree = next_per_tree;
+        }
+        roots[t_start..t_start + TILE_TREES].copy_from_slice(&leaves_buf[..TILE_TREES]);
     }
-    h_commit(engine, j, &cur)
+
+    let val0 = fold_h_commit(&on_core, j, &roots);
+    ForsSignOutput { raw_leaves, sibs, val0 }
+}
+
+/// Zero-allocation `#![no_std]` streaming FORS signing (`< 1 KiB` stack RAM).
+/// Processes 4 leaves at a time (full 4-lane Cortex-M55 Helium MVE quad!) with an
+/// 9-slot Merkle authentication stack per tree.
+pub(crate) fn fors_sign_compact(
+    sk: &SecretKey,
+    pk: &PublicKey,
+    j: u32,
+    fors_idx: &[u16; FORS_K],
+    raw_leaves_out: &mut [[u8; N]; FORS_K],
+    sibs_out: &mut [[[u8; N]; FORS_K]; FORS_A],
+) -> [u8; N] {
+    let eng = pk.engine(Dispatch::OnCore);
+    let mut roots = [[0u8; N]; FORS_K];
+
+    for m in 0..FORS_K {
+        let target = usize::from(fors_idx[m]);
+        let tree_leaf_base = m * FORS_T;
+        let tree_pair_base = tree_leaf_base / 2;
+        let mut stack = [[0u8; N]; FORS_A];
+
+        let mut prf2 = [[0u8; 32]; 2];
+        let mut sk4 = [[0u8; N]; 4];
+        let mut ctr4 = [0u64; 4];
+        let mut lf4 = [[0u8; N]; 4];
+
+        // 4 leaves per iteration -> 128 iterations per tree, zero scalar tail on Helium MVE!
+        for grp in 0..(FORS_T / 4) {
+            let local_base = grp * 4;
+            let pair_idx = u16::try_from(tree_pair_base + grp * 2).expect("pair < 4096");
+            sk.fors_prf_range(Dispatch::OnCore, j, pair_idx, &mut prf2);
+            sk4[0].copy_from_slice(&prf2[0][..N]);
+            sk4[1].copy_from_slice(&prf2[0][N..]);
+            sk4[2].copy_from_slice(&prf2[1][..N]);
+            sk4[3].copy_from_slice(&prf2[1][N..]);
+
+            for lane in 0..4 {
+                let local = local_base + lane;
+                if local == target {
+                    raw_leaves_out[m] = sk4[lane];
+                }
+                ctr4[lane] = t_fors_leaf(j, u16::try_from(tree_leaf_base + local).expect("leaf < 8192"));
+            }
+            eng.compress_many_16(&sk4, &ctr4, &mut lf4);
+
+            for (lane, &leaf_node) in lf4.iter().enumerate() {
+                let local = local_base + lane;
+                let mut node = leaf_node;
+                let mut idx = local;
+                for h in 0..FORS_A {
+                    if idx == ((target >> h) ^ 1) {
+                        sibs_out[h][m] = node;
+                    }
+                    if (idx & 1) == 0 {
+                        stack[h] = node;
+                        break;
+                    }
+                    let mut pair_blk = [0u8; 32];
+                    pair_blk[..N].copy_from_slice(&stack[h]);
+                    pair_blk[N..].copy_from_slice(&node);
+                    let parent_local = idx >> 1;
+                    let u_global = (m << (FORS_A - 1 - h)) + parent_local;
+                    node = eng.compress_at_n(
+                        &pair_blk,
+                        t_fors_node(j, u8::try_from(h + 1).expect("h + 1 <= 9"), u16::try_from(u_global).expect("u < 4096")),
+                    );
+                    idx = parent_local;
+                    if h + 1 == FORS_A {
+                        roots[m] = node;
+                    }
+                }
+            }
+        }
+    }
+
+    fold_h_commit(&eng, j, &roots)
 }

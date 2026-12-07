@@ -74,11 +74,11 @@ impl SinkOps for SinkState<'_> {
 /// lifetime, so nested callbacks cannot swap two sinks in safe Rust:
 ///
 /// ```compile_fail
-/// use signet::{Context, Randomness, Signet};
+/// use blincs::{Randomness, Signet};
 ///
 /// fn cannot_swap(sk: &Signet, rng: &Randomness) {
-///     let _ = sk.imprint_with(rng, Context::EMPTY, |outer| {
-///         let _ = sk.imprint_with(rng, Context::EMPTY, |inner| {
+///     let _ = sk.imprint_with(rng, |outer| {
+///         let _ = sk.imprint_with(rng, |inner| {
 ///             std::mem::swap(outer, inner);
 ///             Ok::<(), std::io::Error>(())
 ///         });
@@ -87,10 +87,10 @@ impl SinkOps for SinkState<'_> {
 /// }
 /// ```
 /// ```compile_fail
-/// use signet::{Context, Randomness, Signet};
+/// use blincs::{Randomness, Signet};
 ///
 /// fn cannot_capture_mut_reader(sk: &Signet, rng: &Randomness, mut cursor: std::io::Cursor<&[u8]>) {
-///     let _ = sk.imprint_with(rng, Context::EMPTY, |sink| {
+///     let _ = sk.imprint_with(rng, |sink| {
 ///         std::io::copy(&mut cursor, sink)?;
 ///         Ok::<(), std::io::Error>(())
 ///     });

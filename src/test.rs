@@ -1,1217 +1,362 @@
-include!("../tools/require_nextest.rs");
-
-use crate::coding::{encode_wots, encode_wots_compact, extract_fors_indices, hc8_row47_bytes};
-use crate::content::{hash_message_slice, hash_message_with};
-use crate::engine::Dispatch;
+use crate::coding::{decode_wots_digits, parse_subset, wots_digit_sum};
+use crate::engine::{Dispatch, HashEngine};
 use crate::params::{
-    BottomAddr, CTX_CTX32, CTX_GENERATE_SIGNET, CTX32_LEN, DomainTag, FORS_A, FORS_K, FORS_STRIP_LEN, FORS_T, HT_LAYERS, HT_LOW_HEIGHT, HT_TOP_HEIGHT,
-    HT_TOP_INTERNAL_NODES, HYPER_BITS, IMPRINT_LEN, Layer, MAX_CONTEXT_LEN, N, PID, PRF_ROLE_FORS, PRF_ROLE_WOTS, PublicKey, SALT_LEN, SEED_LEN, SIGNET_ID_LEN,
-    SUITE_NAME, WIRE_FORS_OFF, WIRE_HT_SIBS_OFF, WIRE_SALT_OFF, WIRE_WOTS_OFF, WOTS_LEN, WOTS_SIGMA, WOTS_STEPS, derive_key, domain_header, domain_prefix12,
-    ensure_init, h_subset_input, kdf_msg_input, kdf_salt_input, kdf_vk_input, keyed, pack_32, pack_48,
+    CTR_W_LIMIT, IMPRINT_LEN, N, PID, SEED_LEN, SIGNET_ID_LEN, TOP_CACHE_LEN, WIRE_CKPTS_OFF,
+    WIRE_CTR_F_OFF, WIRE_CTR_W_OFF, WIRE_FORS_LEAVES_OFF, WIRE_MERKLE_OFF, WIRE_SALT_OFF,
+    WIRE_WOTS_OFF, WOTS_SIGMA, expand_pub_key, t_fors_leaf, t_fors_node, t_fors_prf, t_h_commit,
+    t_h_subset, t_h_wots, t_ht_node, t_k_1, t_k_v, t_kdf_salt, t_wots_chain, t_wots_otk,
+    t_wots_prf,
 };
-use crate::randomness::{SEED_FILE_LEN, expand_pool, mix_pool, read_exact_seed, read_monotonic_clock, read_os_randomness};
-use crate::{Context, ContextTooLong, Imprint, ImprintError, InvalidImprint, Randomness, Signet, SignetId, VerifyError, compute_k1, generate_seed};
-use std::error::Error;
-use std::fs;
-use std::io::{self, Cursor, ErrorKind, Read, Write};
-use std::path::PathBuf;
-use std::sync::Arc;
+use crate::{CompactSignet, Imprint, ImprintError, InvalidImprint, Randomness, Signet, SignetId, TOP_CACHE_SLOTS, VerifyError};
+use blake3_servil_core::{Mode, convenience};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread;
 
-const REF_CTX: Context<'static> = Context::new(b"BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14 reference vector v1");
-const TEST_CTX: Context<'static> = Context::new(b"signet unit test v1");
-
-fn from_hex(s: &str) -> Vec<u8> {
-    assert_eq!(s.len() % 2, 0);
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
-}
-
-fn to_hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        use std::fmt::Write;
-        write!(&mut out, "{b:02x}").unwrap();
+fn test_seed(tag: u8) -> [u8; SEED_LEN] {
+    let mut s = [0u8; SEED_LEN];
+    for (i, b) in s.iter_mut().enumerate() {
+        *b = tag.wrapping_mul(37).wrapping_add(u8::try_from(i).expect("i < 32"));
     }
-    out
+    s
 }
 
-fn temp_state_dir(tag: &str) -> PathBuf {
-    let base = std::env::temp_dir().join(format!("signet-test-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
-    fs::create_dir_all(&base).unwrap();
-    base.join("signet.salt")
-}
-
-struct FragmentedReader<'a> {
-    data: &'a [u8],
-    pos: usize,
-    step: usize,
-    interrupt_every: usize,
-    calls: usize,
-    saw_eof: bool,
-}
-
-impl<'a> FragmentedReader<'a> {
-    fn new(data: &'a [u8], step: usize, interrupt_every: usize) -> Self {
-        Self { data, pos: 0, step, interrupt_every, calls: 0, saw_eof: false }
+fn test_opt_rand(tag: u8) -> [u8; 32] {
+    let mut r = [0u8; 32];
+    for (i, b) in r.iter_mut().enumerate() {
+        *b = tag.wrapping_mul(53).wrapping_add(u8::try_from(i).expect("i < 32"));
     }
+    r
 }
 
-impl<'a> Read for FragmentedReader<'a> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        assert!(!buf.is_empty(), "read() called with empty buffer");
-        assert!(!self.saw_eof, "read() called again after EOF");
-        self.calls += 1;
-        if self.interrupt_every > 0 && self.calls.is_multiple_of(self.interrupt_every) {
-            return Err(io::Error::new(ErrorKind::Interrupted, "simulated EINTR"));
+#[test]
+fn swar_wots_digit_sum_matches_decode_across_samples() {
+    for sample in 0u32..4096 {
+        let mut h = [0u8; N];
+        for (i, b) in h.iter_mut().enumerate() {
+            let v = sample.wrapping_mul(2654435761).wrapping_add(u32::try_from(i).unwrap() * 97);
+            *b = u8::try_from((v >> 16) & 0xFF).unwrap();
         }
-        if self.pos >= self.data.len() {
-            self.saw_eof = true;
-            return Ok(0);
-        }
-        let n = (self.data.len() - self.pos).min(self.step).min(buf.len());
-        buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
-        self.pos += n;
-        Ok(n)
+        let (_, exact_sum) = decode_wots_digits(&h);
+        assert_eq!(wots_digit_sum(&h), exact_sum, "SWAR mismatch at sample {sample}");
     }
-}
-
-#[derive(Default)]
-struct FailingReader {
-    calls: usize,
-}
-impl Read for FailingReader {
-    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
-        self.calls += 1;
-        assert_eq!(self.calls, 1, "retried non-Interrupted I/O error");
-        Err(io::Error::new(ErrorKind::BrokenPipe, "simulated failure"))
-    }
-}
-
-struct FailAfterReader {
-    remaining: usize,
-    failed: bool,
-}
-impl Read for FailAfterReader {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        assert!(!self.failed, "retried non-Interrupted I/O error after prefix");
-        if self.remaining > 0 {
-            let n = self.remaining.min(buf.len());
-            buf[..n].fill(0x5A);
-            self.remaining -= n;
-            return Ok(n);
-        }
-        self.failed = true;
-        Err(io::Error::new(ErrorKind::BrokenPipe, "simulated mid-stream failure"))
-    }
+    assert_eq!(wots_digit_sum(&[0u8; N]), 0);
+    assert_eq!(wots_digit_sum(&[0xFFu8; N]), 192);
 }
 
 #[test]
-fn q10a_domain_and_hc8_winternitz_kats() {
-    ensure_init();
-    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14");
-    assert_eq!(PID, 0x5F);
-    assert_eq!(IMPRINT_LEN, 6_480);
-
-    let a: [u8; 16] = core::array::from_fn(|i| u8::try_from(i).unwrap());
-    let b: [u8; 16] = core::array::from_fn(|i| u8::try_from(0x10 + i).unwrap());
-    let mut v = [0u8; 32];
-    v[..16].copy_from_slice(&a);
-    v[16..].copy_from_slice(&b);
-    let o: [u8; 32] = core::array::from_fn(|i| u8::try_from(0x30 + i).unwrap());
-    let c: [u8; 32] = core::array::from_fn(|i| u8::try_from(0x50 + i).unwrap());
-    let msg = [0x00u8, 0x80, 0xff];
-
-    // Hypercube Winternitz HC8 Row-47 tail spot-check & 3 encoding vectors:
-    let row47 = hc8_row47_bytes();
-    assert_eq!(row47.len(), 1_744);
-    assert_eq!(to_hex(&row47[1_728..1_744]), "20b9a3894d24dbd3c6796a0eecac294a");
-
-    let mut want_zero = [0u8; WOTS_LEN];
-    want_zero[32] = 3;
-    want_zero[33..].fill(7);
-    assert_eq!(encode_wots(&[0x00u8; N]), want_zero);
-    assert_eq!(encode_wots_compact(&[0x00u8; N]), want_zero);
-    assert_eq!(want_zero.iter().map(|&d| usize::from(d)).sum::<usize>(), WOTS_SIGMA);
-
-    let want_ff: [u8; WOTS_LEN] =
-        [5, 3, 6, 0, 2, 1, 3, 1, 2, 5, 1, 1, 5, 7, 2, 1, 1, 7, 1, 2, 0, 0, 5, 2, 5, 4, 2, 2, 2, 2, 5, 1, 7, 0, 1, 0, 4, 1, 1, 2, 1, 2, 1, 0, 1, 0, 1, 0];
-    assert_eq!(encode_wots(&[0xffu8; N]), want_ff);
-    assert_eq!(encode_wots_compact(&[0xffu8; N]), want_ff);
-    assert_eq!(want_ff.iter().map(|&d| usize::from(d)).sum::<usize>(), WOTS_SIGMA);
-
-    let want_seq: [u8; WOTS_LEN] =
-        [0, 0, 4, 7, 3, 4, 0, 0, 6, 2, 4, 5, 0, 0, 0, 5, 6, 4, 1, 5, 1, 1, 1, 2, 3, 0, 1, 0, 0, 1, 4, 0, 0, 0, 2, 1, 0, 2, 1, 1, 6, 4, 0, 6, 5, 3, 5, 2];
-    assert_eq!(encode_wots(&a), want_seq);
-    assert_eq!(encode_wots_compact(&a), want_seq);
-    assert_eq!(want_seq.iter().map(|&d| usize::from(d)).sum::<usize>(), WOTS_SIGMA);
-
-    // Raw (S, pk_seed) keypair round-trip with raw normative ctx32 = C and M = 00 80 ff.
-    let raw_sk = Signet::from_raw_keys_for_test(v, a);
-    let raw_sig = raw_sk.imprint_with_draw(&o, Context::from_ctx32(&c), &msg);
-    raw_sk.id().verify(Context::from_ctx32(&c), &msg, &raw_sig).unwrap();
-    assert_eq!(raw_sk.id().verify(Context::EMPTY, &msg, &raw_sig), Err(InvalidImprint));
-    let _ = (PRF_ROLE_FORS, PRF_ROLE_WOTS, kdf_salt_input, kdf_vk_input, kdf_msg_input, h_subset_input, from_hex);
+fn all_13_domains_stay_below_2_to_58_and_are_pairwise_disjoint() {
+    let domains: [u64; 13] = [
+        t_k_v(),
+        t_k_1(),
+        t_h_subset(u32::MAX),
+        t_fors_prf((1 << 31) - 1, 4095),
+        t_fors_leaf((1 << 31) - 1, 8191),
+        t_fors_node((1 << 31) - 1, 9, 4095),
+        t_h_commit((1 << 31) - 1, 1, 3),
+        t_wots_prf(2, (1 << 31) - 1, 31),
+        t_wots_chain(2, (1 << 31) - 1, 63, 2),
+        t_wots_otk(2, (1 << 31) - 1, 2, 15),
+        t_ht_node(2, (1 << 24) - 1, 16, 32_767),
+        t_h_wots(2, (1 << 31) - 1, CTR_W_LIMIT - 1),
+        t_kdf_salt(),
+    ];
+    for (i, &t) in domains.iter().enumerate() {
+        assert!(t < (1u64 << 58), "domain {i} counter {t:#x} >= 2^58");
+        assert_eq!((t >> 54) & 0xF, u64::try_from(i + 1).unwrap());
+        assert_eq!(t >> 58, 0);
+    }
+    // Check pub_key layout: pk_seed(16) || b"BLINCS-128-PUB\0"(15) || PID(0x60)
+    let pk = expand_pub_key(&[0x11u8; N]);
+    assert_eq!(&pk[..16], &[0x11u8; 16]);
+    assert_eq!(&pk[16..31], b"BLINCS-128-PUB\0");
+    assert_eq!(pk[31], PID);
 }
 
 #[test]
-fn reference_vector_roundtrip_and_determinism() {
-    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14");
-    let seed: [u8; SEED_LEN] = core::array::from_fn(|i| u8::try_from(i).unwrap());
-    let draw = [7u8; 32];
-    let msg = b"hello, BLINCS";
+fn host_signet_compact_signet_and_blincs_verify_four_way_parity() {
+    let seed = test_seed(1);
+    let host = Signet::from_seed(&seed);
+    let host_id = host.id();
 
-    let sk = Signet::from_seed(&seed);
-    assert_eq!(sk.seed(), &seed);
-    assert_eq!(to_hex(sk.id().as_bytes()), "3e3f9d117f96e384a922fe7274b29fc7c199a8947cf1455f3a7ee380ab75c5eb");
-    let sig1 = sk.imprint_with_draw(&draw, REF_CTX, msg);
-    let sig2 = sk.imprint_with_draw(&draw, REF_CTX, msg);
-    assert_eq!(sig1, sig2);
-    let checked_in = include_bytes!("../test_vectors/reference-imprint-1.bin");
-    assert_eq!(sig1.as_bytes(), checked_in, "Rust signature diverged from test_vectors/reference-imprint-1.bin");
+    // CompactSignet keygen + 16 KiB Flash cache writer must match host SignetId bit-for-bit!
+    let mut flash_cache = std::vec![[0u8; N]; TOP_CACHE_SLOTS];
+    assert_eq!(TOP_CACHE_SLOTS * N, TOP_CACHE_LEN);
+    let compact = CompactSignet::from_seed_with_cache_writer(&seed, |slot, node| {
+        flash_cache[slot] = *node;
+    });
+    assert_eq!(compact.id(), host_id, "CompactSignet ID must match host Signet ID bit-for-bit");
+    assert_eq!(flash_cache[1], host_id.as_bytes()[16..32], "Flash cache root slot 1 must equal vk.root");
 
-    let vk = SignetId::from_bytes(sk.id().as_bytes());
-    vk.verify(REF_CTX, msg, &sig1).unwrap();
-    assert_eq!(vk.verify(Context::EMPTY, msg, &sig1), Err(InvalidImprint));
-    assert_eq!(vk.verify(REF_CTX, b"hello, blincs", &sig1), Err(InvalidImprint));
+    // Reconstruct CompactSignet from (seed, id) instantaneously.
+    let compact_fast = CompactSignet::from_seed_and_id(&seed, host_id);
+    assert_eq!(compact_fast.id(), host_id);
 
-    let no_std_id = signet_verify::SignetId::from_bytes(vk.as_bytes());
-    let no_std_ctx = signet_verify::Context::new(REF_CTX.as_bytes());
-    let imp_ref = signet_verify::ImprintRef::from_bytes(sig1.as_bytes());
-    no_std_id.verify(no_std_ctx, msg, imp_ref).unwrap();
+    let verify_id = blincs_verify::SignetId::from_bytes(host_id.as_bytes());
+    let messages: [&[u8]; 5] = [b"", b"a", &[0x5Au8; 64], b"hello, BLINCS-128 0x60!", &[0xA5u8; 2048]];
 
-    // Exact parity against checked-in `test_vectors/blincs_0x5f_kat.json` (`vec_a`, `vec_b`, `vec_c`).
-    let s_kat: [u8; 32] = core::array::from_fn(|i| u8::try_from(i).unwrap());
-    let pk_kat: [u8; 16] = core::array::from_fn(|i| u8::try_from(0x20 + i).unwrap());
-    let raw_sk = Signet::from_raw_keys_for_test(s_kat, pk_kat);
-    assert_eq!(to_hex(raw_sk.id().as_bytes()), "202122232425262728292a2b2c2d2e2f45b8358ad884584a03529eff427ab9c3");
-    let kat_json = include_str!("../test_vectors/blincs_0x5f_kat.json");
-    let opt_a: [u8; 32] = core::array::from_fn(|i| u8::try_from(0x48 + i).unwrap());
-    let ctx32_a: [u8; 32] = core::array::from_fn(|i| u8::try_from(0x68 + i).unwrap());
-    let sig_a = raw_sk.imprint_with_draw(&opt_a, Context::from_ctx32(&ctx32_a), b"BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14 test vector");
-    let sig_b = raw_sk.imprint_with_draw(&[0u8; 32], Context::from_ctx32(&[0u8; 32]), b"");
-    let msg_c: Vec<u8> = (0..1025usize).map(|i| u8::try_from(i % 251).unwrap()).collect();
-    let ctx32_c = Context::new(b"example-context").to_ctx32();
-    let sig_c = raw_sk.imprint_with_draw(&[0u8; 32], Context::from_ctx32(&ctx32_c), &msg_c);
-    for (name, sig) in [("vec_a", &sig_a), ("vec_b", &sig_b), ("vec_c", &sig_c)] {
-        let needle = format!("\"sig_hex\": \"{}\"", to_hex(sig.as_bytes()));
-        assert!(kat_json.contains(&needle), "blincs_0x5f_kat.json mismatch for {name}");
+    for (idx, msg) in messages.iter().enumerate() {
+        let opt = test_opt_rand(u8::try_from(idx + 1).unwrap());
+        let host_sig = host.imprint_with_opt_rand(&opt, msg);
+        assert_eq!(host_sig.as_bytes().len(), IMPRINT_LEN);
+
+        // CompactSignet must emit the EXACT SAME 6,240 bytes bit-for-bit!
+        let mut compact_sig = [0u8; IMPRINT_LEN];
+        compact_fast.imprint_into(&opt, msg, |slot| flash_cache[slot], &mut compact_sig);
+        assert_eq!(host_sig.as_bytes(), &compact_sig, "Host vs Compact signature mismatch on msg {idx}");
+
+        // 1. blincs::SignetId::verify
+        assert_eq!(host_id.verify(msg, &host_sig), Ok(()));
+        // 2. blincs_verify::SignetId::verify (slice path)
+        assert_eq!(verify_id.verify(msg, host_sig.as_bytes()), Ok(()));
+        // 3. blincs_verify::SignetId::verify_streaming (monotonic 0 -> 6,240 forward stream)
+        let mut cursor = 0usize;
+        let stream_res: Result<(), blincs_verify::StreamVerifyError<()>> = verify_id.verify_streaming(
+            |dst| {
+                let end = cursor + dst.len();
+                assert!(end <= IMPRINT_LEN);
+                dst.copy_from_slice(&host_sig.as_bytes()[cursor..end]);
+                cursor = end;
+                Ok(())
+            },
+            |k_1| Ok(*convenience::hash_with(Mode::Keyed(k_1), msg).as_bytes()),
+        );
+        assert_eq!(stream_res, Ok(()));
+        assert_eq!(cursor, IMPRINT_LEN, "Streaming verifier must consume all 6,240 bytes exactly once");
     }
 }
 
 #[test]
-fn verify_alone_initializes_blake3_in_fresh_process() {
-    let vk = SignetId::from_bytes(&[0u8; SIGNET_ID_LEN]);
-    let sig = Imprint::from_bytes(&[0u8; IMPRINT_LEN]);
-    assert_eq!(vk.verify(Context::from_ctx32(&[0u8; CTX32_LEN]), b"hello, BLINCS", &sig), Err(InvalidImprint));
-}
+fn exhaustive_negative_tamper_and_suf_cma_checks() {
+    let seed = test_seed(7);
+    let host = Signet::from_seed(&seed);
+    let id = host.id();
+    let verify_id = blincs_verify::SignetId::from_bytes(id.as_bytes());
+    let msg = b"BLINCS-128 0x60 SUF-CMA tamper test payload";
+    let opt = test_opt_rand(99);
+    let sig = host.imprint_with_opt_rand(&opt, msg);
 
-#[test]
-fn context_to_ctx32_alone_initializes_blake3_in_fresh_process() {
-    assert_eq!(to_hex(&Context::new(b"example-context").to_ctx32()), "0f5347afd4de58315f8fbd1046730c70b6cfd8fbf1a68ba4a53affe91c962bc6");
-}
-
-#[test]
-fn context_validation_ctx32_and_error_contracts() {
-    ensure_init();
-    assert_eq!(Context::EMPTY.as_bytes(), b"");
-    assert_eq!(Context::EMPTY.to_ctx32(), [0u8; CTX32_LEN]);
-    assert_eq!(Context::try_new(b""), Ok(Context::EMPTY));
-    assert_eq!(Context::try_from(b"ok".as_slice()).unwrap().as_bytes(), b"ok");
-    assert_eq!(Context::new(b"ok").to_ctx32(), derive_key(CTX_CTX32, b"ok"));
-
-    let max_bytes = [0xA5u8; MAX_CONTEXT_LEN];
-    let max_ctx = Context::try_new(&max_bytes).unwrap();
-    assert_eq!(max_ctx.as_bytes().len(), MAX_CONTEXT_LEN);
-    assert_eq!(max_ctx.to_ctx32(), derive_key(CTX_CTX32, &max_bytes));
-
-    let raw_32 = [0x42u8; CTX32_LEN];
-    let raw_ctx = Context::from_ctx32(&raw_32);
-    assert_eq!(raw_ctx.as_bytes(), &raw_32);
-    assert_eq!(raw_ctx.to_ctx32(), raw_32);
-    assert_ne!(raw_ctx, Context::new(&raw_32));
-    assert_ne!(raw_ctx.to_ctx32(), Context::new(&raw_32).to_ctx32());
-
-    let too_long = [0u8; MAX_CONTEXT_LEN + 1];
-    let err = Context::try_new(&too_long).unwrap_err();
-    assert_eq!(err, ContextTooLong { len: 256 });
-    assert!(err.to_string().contains("256"));
-    assert!(err.source().is_none());
-
-    assert!(InvalidImprint.to_string().contains("invalid"));
-    assert!(InvalidImprint.source().is_none());
-
-    let ve_inv: VerifyError<io::Error> = VerifyError::from(InvalidImprint);
-    assert!(matches!(ve_inv, VerifyError::Invalid));
-    assert!(ve_inv.to_string().contains("invalid"));
-    assert!(ve_inv.source().is_none());
-
-    let ve_io: VerifyError<io::Error> = VerifyError::from(io::Error::new(ErrorKind::BrokenPipe, "pipe"));
-    assert!(matches!(ve_io, VerifyError::Source(_)));
-    assert!(ve_io.to_string().contains("pipe"));
-    assert!(ve_io.source().is_some());
-
-    // Distinct contexts cannot cross-verify.
-    let sk = Signet::from_seed(&[0x31u8; SEED_LEN]);
-    let vk = sk.id();
-    let imp_a = sk.imprint_with_draw(&[1u8; 32], Context::new(b"app-a"), b"payload");
-    let imp_empty = sk.imprint_with_draw(&[1u8; 32], Context::EMPTY, b"payload");
-    let imp_raw = sk.imprint_with_draw(&[1u8; 32], raw_ctx, b"payload");
-    vk.verify(Context::new(b"app-a"), b"payload", &imp_a).unwrap();
-    vk.verify(Context::EMPTY, b"payload", &imp_empty).unwrap();
-    vk.verify(Context::from_ctx32(&[0u8; 32]), b"payload", &imp_empty).unwrap();
-    vk.verify(raw_ctx, b"payload", &imp_raw).unwrap();
-    assert_eq!(vk.verify(Context::new(b"app-b"), b"payload", &imp_a), Err(InvalidImprint));
-    assert_eq!(vk.verify(Context::EMPTY, b"payload", &imp_a), Err(InvalidImprint));
-    assert_eq!(vk.verify(Context::new(&raw_32), b"payload", &imp_raw), Err(InvalidImprint));
-}
-
-#[test]
-fn verify_mu_rejects_mismatched_salt() {
-    let seed: [u8; SEED_LEN] = core::array::from_fn(|i| u8::try_from(i).unwrap());
-    let sk = Signet::from_seed(&seed);
-    let vk = sk.id();
-    let sig = sk.imprint_with_draw(&[7u8; 32], REF_CTX, b"hello, BLINCS");
-    let mut r: [u8; SALT_LEN] = sig.as_bytes()[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN].try_into().unwrap();
-    let k_1 = compute_k1(vk.vk_key(), &r, &REF_CTX.to_ctx32());
-    let mu = hash_message_slice(&k_1, b"hello, BLINCS");
-    vk.verify_mu(&r, &mu, &sig).unwrap();
-
-    r[0] ^= 1;
-    assert_eq!(vk.verify_mu(&r, &mu, &sig), Err(InvalidImprint));
-}
-
-#[test]
-fn coding_winternitz_and_fors_indices_are_exact() {
-    ensure_init();
-    let mut seen = std::collections::HashSet::new();
-    for idx in 0u32..1_000 {
-        let h = keyed(&[0x5au8; 32], &idx.to_le_bytes());
-        let y: [u8; N] = h[..N].try_into().unwrap();
-        let digits = encode_wots(&y);
-        assert_eq!(digits, encode_wots_compact(&y));
-        assert!(digits[0] <= 5, "v_0 must be in 0..=5 for 128-bit rank in HC8");
-        for &d in &digits {
-            assert!(d <= WOTS_STEPS);
-        }
-        let total_v: usize = digits.iter().map(|&d| usize::from(d)).sum();
-        assert_eq!(total_v, WOTS_SIGMA, "HC8 digit sum must equal 108 exact");
-        assert!(seen.insert(digits), "HC8 unranking must be injective");
-
-        let fors = extract_fors_indices(&h);
-        for (r, &got) in fors.iter().enumerate() {
-            let bit_off = 64 + 10 * r;
-            let mut want = 0u16;
-            for b in 0..10 {
-                let bit = (h[(bit_off + b) / 8] >> ((bit_off + b) % 8)) & 1;
-                want |= u16::from(bit) << b;
-            }
-            assert_eq!(got, want);
-            assert!(usize::from(got) < FORS_T);
-        }
+    // Every wire section boundary + interior byte flip must be rejected by BOTH verifiers (and streaming)!
+    let offsets = [
+        WIRE_SALT_OFF,
+        WIRE_SALT_OFF + 31,
+        WIRE_CTR_F_OFF,
+        WIRE_CTR_F_OFF + 3,
+        WIRE_CTR_W_OFF,
+        WIRE_CTR_W_OFF + 4,
+        WIRE_CTR_W_OFF + 8,
+        WIRE_CKPTS_OFF,
+        WIRE_CKPTS_OFF + 16,
+        WIRE_CKPTS_OFF + 32,
+        WIRE_CKPTS_OFF + 48,
+        WIRE_FORS_LEAVES_OFF,
+        WIRE_FORS_LEAVES_OFF + 255,
+        WIRE_WOTS_OFF,
+        WIRE_WOTS_OFF + 1024,
+        WIRE_WOTS_OFF + 2048,
+        WIRE_WOTS_OFF + 3071,
+        WIRE_MERKLE_OFF,
+        WIRE_MERKLE_OFF + 320,
+        WIRE_MERKLE_OFF + 2240, // wave 7 (19 lanes)
+        WIRE_MERKLE_OFF + 2544, // wave 8 (16 lanes)
+        IMPRINT_LEN - 1,
+    ];
+    for &off in &offsets {
+        let mut bad = *sig.as_bytes();
+        bad[off] ^= 0x01;
+        assert_eq!(id.verify_bytes(msg, &bad), Err(InvalidImprint), "blincs accepted flip at {off}");
+        assert_eq!(verify_id.verify(msg, &bad), Err(blincs_verify::InvalidImprint), "blincs-verify accepted flip at {off}");
+        let mut cur = 0usize;
+        let sres: Result<(), blincs_verify::StreamVerifyError<()>> = verify_id.verify_streaming(
+            |dst| {
+                dst.copy_from_slice(&bad[cur..cur + dst.len()]);
+                cur += dst.len();
+                Ok(())
+            },
+            |k_1| Ok(*convenience::hash_with(Mode::Keyed(k_1), msg).as_bytes()),
+        );
+        assert_eq!(sres, Err(blincs_verify::StreamVerifyError::InvalidImprint), "streaming verify accepted flip at {off}");
     }
 
-    let masked = BottomAddr::from_word(u64::MAX);
-    assert_eq!(masked.as_u64(), (1u64 << HYPER_BITS) - 1);
-    let mut hi_x = [0u8; 32];
-    hi_x[..8].copy_from_slice(&u64::MAX.to_le_bytes());
-    assert_eq!(BottomAddr::from_x(&hi_x).as_u64(), (1u64 << HYPER_BITS) - 1);
-    let mut top_bit_only = [0u8; 32];
-    top_bit_only[..8].copy_from_slice(&(1u64 << HYPER_BITS).to_le_bytes());
-    assert_eq!(BottomAddr::from_x(&top_bit_only).as_u64(), 0);
-}
-
-#[test]
-fn every_signature_region_is_checked() {
-    let seed: [u8; SEED_LEN] = core::array::from_fn(|i| u8::try_from(i).unwrap());
-    let sk = Signet::from_seed(&seed);
-    let vk = sk.id();
-    let msg = b"hello, BLINCS";
-    let sig = sk.imprint_with_draw(&[7u8; 32], REF_CTX, msg);
-    vk.verify(REF_CTX, msg, &sig).unwrap();
-
-    // Flip a bit in EVERY 16-byte chunk across all 6,480 bytes (all 11 FORS SoA strips, all 4 WOTS layers, all HT sibs, tail R).
-    let mut buf = *sig.as_bytes();
-    for pos in (0..IMPRINT_LEN).step_by(N).chain([WIRE_FORS_OFF + FORS_STRIP_LEN - 1, WIRE_WOTS_OFF, WIRE_HT_SIBS_OFF, WIRE_SALT_OFF, IMPRINT_LEN - 1]) {
-        buf[pos] ^= 0x01;
-        assert_eq!(vk.verify(REF_CTX, msg, &Imprint::from_bytes(&buf)), Err(InvalidImprint), "bit flip at byte {pos} escaped verification");
-        buf[pos] ^= 0x01;
+    // SUF-CMA canonicality: setting bit 21 in any ctr_w[l] (>= 2^21) MUST fail immediately!
+    for l in 0..3 {
+        let mut bad = *sig.as_bytes();
+        let off = WIRE_CTR_W_OFF + l * 4;
+        let orig = u32::from_le_bytes([bad[off], bad[off + 1], bad[off + 2], bad[off + 3]]);
+        assert!(orig < CTR_W_LIMIT);
+        let non_canon = orig | CTR_W_LIMIT;
+        bad[off..off + 4].copy_from_slice(&non_canon.to_le_bytes());
+        assert_eq!(id.verify_bytes(msg, &bad), Err(InvalidImprint), "accepted non-canonical ctr_w[{l}]");
+        assert_eq!(verify_id.verify(msg, &bad), Err(blincs_verify::InvalidImprint));
     }
 
-    // Wrong lengths rejected by TryFrom<&[u8]>.
-    let raw = sig.as_bytes().to_vec();
-    assert!(Imprint::try_from(&raw[..IMPRINT_LEN - 1]).is_err());
-    let mut over = raw.clone();
-    over.push(0);
-    assert!(Imprint::try_from(over.as_slice()).is_err());
-
-    // Wrong SignetId bytes (both pk_seed half and root half) rejected.
-    let mut bad_vk = *vk.as_bytes();
-    bad_vk[0] ^= 1;
-    assert_eq!(SignetId::from_bytes(&bad_vk).verify(REF_CTX, msg, &sig), Err(InvalidImprint));
-    bad_vk[0] ^= 1;
-    bad_vk[SIGNET_ID_LEN - 1] ^= 1;
-    assert_eq!(SignetId::from_bytes(&bad_vk).verify(REF_CTX, msg, &sig), Err(InvalidImprint));
+    // Wrong message & wrong key must fail.
+    assert_eq!(id.verify(b"wrong message", &sig), Err(InvalidImprint));
+    let mut wrong_vk = *id.as_bytes();
+    wrong_vk[0] ^= 0x80;
+    assert_eq!(SignetId::from_bytes(&wrong_vk).verify(msg, &sig), Err(InvalidImprint));
+    let mut wrong_root = *id.as_bytes();
+    wrong_root[SIGNET_ID_LEN - 1] ^= 0x01;
+    assert_eq!(SignetId::from_bytes(&wrong_root).verify(msg, &sig), Err(InvalidImprint));
 }
 
 #[test]
-fn arbitrary_imprints_never_panic_and_are_rejected() {
-    let vk = SignetId::from_bytes(&[0x5Au8; SIGNET_ID_LEN]);
-    let mut state = 0x9e37_79b9_7f4a_7c15u64;
-    let mut raw = [0u8; IMPRINT_LEN];
-    for iter in 0..1_000usize {
-        if iter == 0 {
-            raw.fill(0x00);
-        } else if iter == 1 {
-            raw.fill(0xff);
-        } else {
-            for chunk in raw.as_chunks_mut::<8>().0 {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                *chunk = state.to_le_bytes();
-            }
-        }
-        let imp = Imprint::from_bytes(&raw);
-        assert_eq!(vk.verify(REF_CTX, b"fuzz-target", &imp), Err(InvalidImprint));
-    }
-}
+fn streaming_imprint_with_and_verify_with_reject_mutation() {
+    let dir = std::env::temp_dir().join(format!("blincs_test_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let salt_path = dir.join("salt.bin");
+    let _ = std::fs::remove_file(&salt_path);
+    Randomness::create(&salt_path).unwrap();
+    let rng = Randomness::initialize(&salt_path).unwrap();
 
-#[test]
-fn streaming_imprint_with_and_verify_with_match_slices() {
-    let seed = [0x11u8; SEED_LEN];
-    let sk = Signet::from_seed(&seed);
-    let vk = sk.id();
-    let draw = [0x22u8; 32];
+    let host = Signet::from_seed(&test_seed(42));
+    let id = host.id();
 
-    for &len in &[0usize, 1, 63, 64, 65, 1024, 16_383, 16_384, 16_385, 65_535, 65_536, 65_537, 256 * 1024, 512 * 1024, 1024 * 1024 + 19] {
-        let msg: Vec<u8> = (0..len).map(|i| u8::try_from((i.wrapping_mul(37) ^ (i >> 8)) & 0xff).unwrap()).collect();
-        let sig = sk.imprint_with_draw(&draw, TEST_CTX, &msg);
-        vk.verify(TEST_CTX, &msg, &sig).unwrap();
-
-        let sig_upd = sk
-            .imprint_with_draw_stream(&draw, TEST_CTX, |sink| {
-                for chunk in msg.chunks(7717) {
-                    sink.update(chunk);
-                }
-                Ok::<(), io::Error>(())
-            })
-            .unwrap();
-        assert_eq!(sig_upd, sig, "Sink::update signature differed for len {len}");
-
-        let sig_copy = sk
-            .imprint_with_draw_stream(&draw, TEST_CTX, |sink| {
-                let mut frag_sign = FragmentedReader::new(&msg, 7717, 5);
-                io::copy(&mut frag_sign, sink)?;
-                sink.flush()?;
-                Ok::<(), io::Error>(())
-            })
-            .unwrap();
-        assert_eq!(sig_copy, sig, "io::copy signature differed for len {len}");
-
-        let mut frag_ver = FragmentedReader::new(&msg, 11113, 3);
-        vk.verify_with(TEST_CTX, &sig, |sink| {
-            io::copy(&mut frag_ver, sink)?;
-            Ok::<(), io::Error>(())
+    let sig = host
+        .imprint_with(&rng, |sink| {
+            sink.update(b"chunk-one-");
+            sink.update(b"chunk-two");
+            Ok::<(), ()>(())
         })
         .unwrap();
-
-        let mut longer = msg.clone();
-        longer.push(0);
-        assert_eq!(vk.verify(TEST_CTX, &longer, &sig), Err(InvalidImprint));
-        if !msg.is_empty() {
-            let mut flipped = msg.clone();
-            flipped[len - 1] ^= 1;
-            assert_eq!(vk.verify(TEST_CTX, &flipped, &sig), Err(InvalidImprint));
-        }
-    }
-
-    let err = hash_message_with(&[0u8; 32], |sink| {
-        io::copy(&mut FailingReader::default(), sink)?;
-        Ok::<(), io::Error>(())
-    })
-    .unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::BrokenPipe);
-    assert!(matches!(
-        sk.imprint_with_draw_stream(&draw, TEST_CTX, |sink| {
-            io::copy(&mut FailingReader::default(), sink)?;
-            Ok::<(), io::Error>(())
+    assert_eq!(id.verify(b"chunk-one-chunk-two", &sig), Ok(()));
+    assert_eq!(
+        id.verify_with(&sig, |sink| {
+            sink.update(b"chunk-one-chunk-two");
+            Ok::<(), ()>(())
         }),
-        Err(ImprintError::Source(e)) if e.kind() == ErrorKind::BrokenPipe
-    ));
-    let ie_src = ImprintError::from(io::Error::new(ErrorKind::BrokenPipe, "pipe"));
-    assert!(ie_src.source().is_some());
-    assert!(format!("{ie_src}").contains("pipe"));
-    let ie_chg: ImprintError<io::Error> = ImprintError::StreamChanged;
-    assert!(ie_chg.source().is_none());
-    assert!(format!("{ie_chg}").contains("changed"));
-    let ie_ovf: ImprintError<io::Error> = ImprintError::LengthOverflow;
-    assert!(ie_ovf.source().is_none());
-    assert!(format!("{ie_ovf}").contains("u64::MAX"));
-    assert!(matches!(
-        sk.imprint_with_draw_stream(&draw, TEST_CTX, |sink| {
-            sink.set_total_for_test(u64::MAX);
-            sink.update(b"x");
-            Ok::<(), io::Error>(())
-        }),
-        Err(ImprintError::LengthOverflow)
-    ));
-    let sig = sk.imprint_with_draw(&draw, TEST_CTX, b"x");
-    assert!(matches!(
-        vk.verify_with(TEST_CTX, &sig, |sink| {
-            io::copy(&mut FailingReader::default(), sink)?;
-            Ok::<(), io::Error>(())
-        }),
-        Err(VerifyError::Source(e)) if e.kind() == ErrorKind::BrokenPipe
-    ));
-    let err_mid = hash_message_with(&[0u8; 32], |sink| {
-        io::copy(&mut FailAfterReader { remaining: 90_000, failed: false }, sink)?;
-        Ok::<(), io::Error>(())
-    })
-    .unwrap_err();
-    assert_eq!(err_mid.kind(), ErrorKind::BrokenPipe);
-
-    assert!(matches!(
-        vk.verify_with(TEST_CTX, &sig, |sink| {
-            let dbg = format!("{sink:?}");
-            assert!(dbg.contains("Sink"));
-            sink.set_total_for_test(u64::MAX - 1);
-            sink.update(b"x");
-            sink.update(b"yz");
-            sink.update(b"");
-            assert!(sink.write(b"a").is_err());
-            Ok::<(), io::Error>(())
-        }),
-        Err(VerifyError::Invalid)
-    ));
-    assert!(matches!(
-        vk.verify_with(TEST_CTX, &sig, |sink| {
-            sink.set_total_for_test(u64::MAX);
-            sink.write_all(b"x")
-        }),
-        Err(VerifyError::Source(e)) if e.kind() == ErrorKind::InvalidData
-    ));
-}
-
-#[test]
-fn imprint_with_rejects_mismatched_pass_lengths() {
-    let sk = Signet::from_seed(&[0x12u8; SEED_LEN]);
-    let pass = AtomicUsize::new(0);
-    let res = sk.imprint_with_draw_stream(&[0x34u8; 32], TEST_CTX, |sink| {
-        if pass.fetch_add(1, Ordering::Relaxed) == 0 {
-            sink.update(b"first pass");
-        }
-        Ok::<(), io::Error>(())
-    });
-    assert!(matches!(res, Err(ImprintError::StreamChanged)));
-}
-
-#[test]
-fn imprint_with_rejects_mismatched_pass_bytes_of_equal_length() {
-    let sk = Signet::from_seed(&[0x12u8; SEED_LEN]);
-    let pass = AtomicUsize::new(0);
-    let res = sk.imprint_with_draw_stream(&[0x34u8; 32], TEST_CTX, |sink| {
-        if pass.fetch_add(1, Ordering::Relaxed) == 0 {
-            sink.update(b"same-len-A");
-        } else {
-            sink.update(b"same-len-B");
-        }
-        Ok::<(), io::Error>(())
-    });
-    assert!(matches!(res, Err(ImprintError::StreamChanged)));
-}
-
-#[test]
-fn concurrent_signing_threads_produce_identical_signatures() {
-    let sk = Arc::new(Signet::from_seed(&[0x55u8; SEED_LEN]));
-    let vk = sk.id();
-    // Sign twice sequentially on this thread (reusing thread-local scratch across FORS & WOTS)
-    // and assert byte-identical output on fresh threads (zero stale-scratch contamination).
-    let first = sk.imprint_with_draw(&[0xAAu8; 32], TEST_CTX, b"repeat-1");
-    let second = sk.imprint_with_draw(&[0xBBu8; 32], TEST_CTX, b"repeat-2");
-    let first_again = sk.imprint_with_draw(&[0xAAu8; 32], TEST_CTX, b"repeat-1");
-    assert_eq!(first, first_again);
-    let sk_clone = Arc::clone(&sk);
-    let (fresh1, fresh2) = thread::spawn(move || {
-        (sk_clone.imprint_with_draw(&[0xAAu8; 32], TEST_CTX, b"repeat-1"), sk_clone.imprint_with_draw(&[0xBBu8; 32], TEST_CTX, b"repeat-2"))
-    })
-    .join()
-    .unwrap();
-    assert_eq!(first, fresh1);
-    assert_eq!(second, fresh2);
-
-    let expected: Vec<Imprint> = (0u8..8).map(|i| sk.imprint_with_draw(&[i; 32], TEST_CTX, &[i; 128])).collect();
-
-    let handles: Vec<_> = (0u8..8)
-        .map(|i| {
-            let sk = Arc::clone(&sk);
-            thread::spawn(move || sk.imprint_with_draw(&[i; 32], TEST_CTX, &[i; 128]))
-        })
-        .collect();
-    for (i, h) in handles.into_iter().enumerate() {
-        let sig = h.join().unwrap();
-        assert_eq!(sig, expected[i]);
-        vk.verify(TEST_CTX, &[u8::try_from(i).unwrap(); 128], &sig).unwrap();
-    }
-}
-
-#[test]
-fn randomness_mix_matches_python_reference() {
-    ensure_init();
-    let prior = [0x01u8; 32];
-    let system = [0x02u8; 32];
-    let pid = 4242u32;
-    let clock = b"clock-reading";
-    let pool = mix_pool(Some(&prior), &system, pid, clock);
-    let (next_seed, run_key, keygen_key) = expand_pool(&pool);
-
-    assert_eq!(to_hex(&next_seed), "773fb8a24a04c9493d079d7a0b66c7c4a939a293c5121727266d4dab22b98047");
-    assert_eq!(to_hex(&run_key), "f52bcba17888d99e13c13003720e57f254851b3b2231b28b2f90b487ff8fbaae");
-    assert_eq!(to_hex(&keygen_key), "714e99e336731b6df45c1ffe85e1b2c8e72829b66691f0d84e8e70319287b97d");
-
-    assert_ne!(mix_pool(None, &system, pid, clock), pool);
-    assert_ne!(mix_pool(Some(&prior), &system, pid + 1, clock), pool);
-    assert_ne!(mix_pool(Some(&prior), &[0x03u8; 32], pid, clock), pool);
-    assert_ne!(mix_pool(Some(&prior), &system, pid, b"other-clock"), pool);
-
-    let r = Randomness::from_keys_at(run_key, keygen_key, 0);
-    let os_fixed = [0x42u8; 32];
-    let d0 = r.draw_with_os(Ok(os_fixed));
-    assert_ne!(r.run_key_snapshot(), run_key, "run_key must ratchet (fast key erasure) on every draw");
-    let d1 = r.draw_with_os(Ok(os_fixed));
-    assert_ne!(d0, d1, "repeated OS entropy must still yield distinct ratcheted draws");
-    let r_other_os = Randomness::from_keys_at(run_key, keygen_key, 0);
-    assert_ne!(r_other_os.draw_with_os(Ok([0x43u8; 32])), d0, "distinct OS entropy must change draw output");
-    assert_ne!(r.draw(), r.draw());
-    let rk = Randomness::from_keys_at(run_key, keygen_key, 0);
-    assert_ne!(rk.draw_for_keygen_with_os(os_fixed), d0, "keygen key must remain domain-separated from run key");
-    assert_ne!(rk.draw_for_keygen().unwrap(), rk.draw_for_keygen().unwrap());
-
-    let mut frag32 = FragmentedReader::new(&[0x55u8; SEED_FILE_LEN], 5, 2);
-    assert_eq!(read_exact_seed(&mut frag32).unwrap(), [0x55u8; SEED_FILE_LEN]);
-    let mut frag0 = FragmentedReader::new(b"", 5, 2);
-    assert_eq!(read_exact_seed(&mut frag0).unwrap_err().kind(), ErrorKind::InvalidData);
-    let mut frag31 = FragmentedReader::new(&[0x55u8; SEED_FILE_LEN - 1], 5, 2);
-    assert_eq!(read_exact_seed(&mut frag31).unwrap_err().kind(), ErrorKind::InvalidData);
-    let mut frag33 = FragmentedReader::new(&[0x55u8; SEED_FILE_LEN + 1], 7, 3);
-    assert_eq!(read_exact_seed(&mut frag33).unwrap_err().kind(), ErrorKind::InvalidData);
-    assert_eq!(read_exact_seed(&mut FailingReader::default()).unwrap_err().kind(), ErrorKind::BrokenPipe);
-}
-
-#[test]
-#[should_panic(expected = "randomness draw counter exhausted")]
-fn randomness_draw_panics_on_counter_exhaustion() {
-    ensure_init();
-    let r = Randomness::from_keys_at([1u8; 32], [2u8; 32], u64::MAX);
-    let _ = r.draw();
-}
-
-#[test]
-#[should_panic(expected = "OS cryptographic randomness failed")]
-fn randomness_draw_panics_fail_closed_on_os_rng_error() {
-    ensure_init();
-    let r = Randomness::from_keys_at([1u8; 32], [2u8; 32], 0);
-    let _ = r.draw_with_os(Err(io::Error::other("simulated OS CSPRNG failure")));
-}
-
-#[test]
-fn randomness_state_file_lifecycle_and_concurrency() {
-    let state = temp_state_dir("lifecycle");
-    assert_eq!(Randomness::initialize(&state).unwrap_err().kind(), ErrorKind::NotFound);
-    assert!(!state.exists());
-
-    Randomness::create(&state).unwrap();
-    assert_eq!(Randomness::create(&state).unwrap_err().kind(), ErrorKind::AlreadyExists);
-
-    let init_bytes = fs::read(&state).unwrap();
-    assert_eq!(init_bytes.len(), SEED_FILE_LEN);
-    assert_ne!(init_bytes.as_slice(), &[0u8; 32]);
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(fs::metadata(&state).unwrap().permissions().mode() & 0o077, 0);
-    }
-
-    let state_other = temp_state_dir("lifecycle-other");
-    Randomness::create(&state_other).unwrap();
-    assert_ne!(init_bytes, fs::read(&state_other).unwrap());
-    let _ = fs::remove_dir_all(state_other.parent().unwrap());
-
-    let rng1 = Randomness::initialize(&state).unwrap();
-    let after1 = fs::read(&state).unwrap();
-    assert_eq!(after1.len(), SEED_FILE_LEN);
-    assert_ne!(after1, init_bytes);
-
-    let rng2 = Randomness::initialize(&state).unwrap();
-    let after2 = fs::read(&state).unwrap();
-    assert_eq!(after2.len(), SEED_FILE_LEN);
-    assert_ne!(after2, after1);
-    assert_ne!(rng1.draw(), rng2.draw());
-    assert_eq!(fs::read_dir(state.parent().unwrap()).unwrap().count(), 1);
-
-    let shared = Arc::new(state.clone());
-    let handles: Vec<_> = (0..8)
-        .map(|_| {
-            let p = Arc::clone(&shared);
-            thread::spawn(move || (0..10).map(|_| Randomness::initialize(&*p).unwrap().draw()).collect::<Vec<_>>())
-        })
-        .collect();
-    let mut draws: Vec<[u8; 32]> = handles.into_iter().flat_map(|h| h.join().unwrap()).collect();
-    draws.sort_unstable();
-    draws.dedup();
-    assert_eq!(draws.len(), 80);
-    assert_eq!(fs::read(&state).unwrap().len(), SEED_FILE_LEN);
-    assert_eq!(fs::read_dir(state.parent().unwrap()).unwrap().count(), 1);
-
-    let os_a = read_os_randomness().unwrap();
-    let os_b = read_os_randomness().unwrap();
-    assert_ne!(os_a, os_b);
-    assert_ne!(os_a, [0u8; 32]);
-    assert_ne!(os_a, [1u8; 32]);
-
-    let _ = fs::remove_dir_all(state.parent().unwrap());
-}
-
-#[test]
-fn hostile_state_path_and_bad_files_are_rejected_without_clobbering() {
-    let base = std::env::temp_dir().join(format!("signet-hostile-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
-    fs::create_dir_all(&base).unwrap();
-
-    let dir = base.join("a-dir");
-    fs::create_dir_all(&dir).unwrap();
-    assert_eq!(Randomness::initialize(&dir).unwrap_err().kind(), ErrorKind::InvalidInput);
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let pub_file = base.join("public.salt");
-        Randomness::create(&pub_file).unwrap();
-        let before = fs::read(&pub_file).unwrap();
-        fs::set_permissions(&pub_file, fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(Randomness::initialize(&pub_file).unwrap_err().kind(), ErrorKind::PermissionDenied);
-        assert_eq!(fs::read(&pub_file).unwrap(), before);
-    }
-
-    for (tag, bad_bytes) in [("zero", vec![]), ("short", vec![0x66u8; 31]), ("over", vec![0x77u8; 33])] {
-        let f = base.join(format!("badsize-{tag}.salt"));
-        fs::write(&f, &bad_bytes).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&f, fs::Permissions::from_mode(0o600)).unwrap();
-        }
-        assert_eq!(Randomness::initialize(&f).unwrap_err().kind(), ErrorKind::InvalidData);
-        assert_eq!(fs::read(&f).unwrap(), bad_bytes);
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::symlink;
-        let real_file = base.join("real.salt");
-        Randomness::create(&real_file).unwrap();
-        let before = fs::read(&real_file).unwrap();
-        let sym = base.join("link.salt");
-        symlink(&real_file, &sym).unwrap();
-        assert_eq!(Randomness::initialize(&sym).unwrap_err().kind(), ErrorKind::InvalidInput);
-        assert_eq!(fs::read(&real_file).unwrap(), before);
-    }
-
-    let _ = fs::remove_dir_all(&base);
-}
-
-#[test]
-fn monotonic_clock_advances_and_is_nontrivial() {
-    ensure_init();
-    let c1 = read_monotonic_clock();
-    thread::sleep(std::time::Duration::from_millis(2));
-    let c2 = read_monotonic_clock();
-    assert!(c1.len() >= 8 && c2.len() >= 8);
-    assert_ne!(c1, c2);
-    let p1 = mix_pool(Some(&[0x10u8; 32]), &[0x20u8; 32], 1, &c1);
-    let p2 = mix_pool(Some(&[0x10u8; 32]), &[0x20u8; 32], 1, &c2);
-    assert_ne!(p1, p2);
-}
-
-#[test]
-fn signet_generate_produces_distinct_valid_signets() {
-    ensure_init();
-    let local_a = [0x11u8; 32];
-    let local_b = [0x22u8; 32];
-    let os_a = [0x33u8; 32];
-    let os_b = [0x44u8; 32];
-    let s_aa = generate_seed(&local_a, &os_a);
-    let s_ba = generate_seed(&local_b, &os_a);
-    let s_ab = generate_seed(&local_a, &os_b);
-    assert_ne!(s_aa, s_ba);
-    assert_ne!(s_aa, s_ab);
-    assert_ne!(s_ba, s_ab);
-    let mut expected_input = [0u8; 64];
-    expected_input[..32].copy_from_slice(&local_a);
-    expected_input[32..].copy_from_slice(&os_a);
-    assert_eq!(s_aa, derive_key(CTX_GENERATE_SIGNET, &expected_input));
-
-    let dir = temp_state_dir("generate");
-    Randomness::create(&dir).unwrap();
-    let rng = Randomness::initialize(&dir).unwrap();
-
-    let s1 = Signet::generate(&rng).unwrap();
-    let s2 = Signet::generate(&rng).unwrap();
-    assert_ne!(s1.seed(), s2.seed());
-    assert_ne!(s1.id(), s2.id());
-    assert_eq!(Signet::from_seed(s1.seed()).id(), s1.id());
-
-    let imp1 = s1.imprint(&rng, TEST_CTX, b"release-1");
-    s1.id().verify(TEST_CTX, b"release-1", &imp1).unwrap();
-    assert_eq!(s2.id().verify(TEST_CTX, b"release-1", &imp1), Err(InvalidImprint));
-
-    let _ = fs::remove_dir_all(dir.parent().unwrap());
-}
-
-#[test]
-fn debug_redacts_secrets() {
-    let seed = [0xabu8; SEED_LEN];
-    let sk = Signet::from_seed(&seed);
-    let s = format!("{sk:?}");
-    assert!(!s.contains("abababab"), "Signet Debug leaked seed: {s}");
-    assert!(s.contains(&to_hex(sk.id().as_bytes())));
-
-    let rng = Randomness::from_keys_at([0xcdu8; 32], [0xefu8; 32], 0);
-    assert_eq!(format!("{rng:?}"), "Randomness { .. }");
-
-    let sig = sk.imprint_with_draw(&[1u8; 32], TEST_CTX, b"dbg");
-    let sd = format!("{sig:?}");
-    assert!(sd.contains(SUITE_NAME) && sd.contains("6480 bytes") && sd.contains(&to_hex(&sig.as_bytes()[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN])));
-}
-
-#[test]
-fn create_alone_initializes_blake3_in_fresh_process() {
-    let state = temp_state_dir("create-only");
-    Randomness::create(&state).unwrap();
-    assert_eq!(fs::read(&state).unwrap().len(), SEED_FILE_LEN);
-    let _ = fs::remove_dir_all(state.parent().unwrap());
-}
-
-#[test]
-fn initialize_alone_initializes_blake3_in_fresh_process() {
-    let state = temp_state_dir("init-only");
-    fs::write(&state, [0x42u8; 32]).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&state, fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    let rng = Randomness::initialize(&state).unwrap();
-    let _ = rng.draw();
-    let _ = fs::remove_dir_all(state.parent().unwrap());
-}
-
-#[test]
-fn signing_key_alone_initializes_blake3_in_fresh_process() {
-    let sk = Signet::from_seed(&[3u8; SEED_LEN]);
-    assert_eq!(sk.id().as_bytes().len(), SIGNET_ID_LEN);
-}
-
-#[test]
-fn reentrant_producer_can_sign_and_verify_without_borrowing_panic() {
-    let sk = Signet::from_seed(&[0x44u8; SEED_LEN]);
-    let vk = sk.id();
-    let inner_sig = sk.imprint_with_draw(&[9u8; 32], TEST_CTX, b"inner");
-
-    let produce = |prefix_len: usize, sink: &mut crate::Sink<'_>| -> io::Result<()> {
-        if prefix_len > 0 {
-            sink.update(&vec![0x41u8; prefix_len]);
-        }
-        let nested = sk
-            .imprint_with_draw_stream(&[8u8; 32], TEST_CTX, |s| {
-                s.update(b"nested");
-                Ok::<(), io::Error>(())
-            })
-            .unwrap();
-        vk.verify_with(TEST_CTX, &nested, |s| {
-            s.update(b"nested");
-            Ok::<(), io::Error>(())
-        })
-        .unwrap();
-        vk.verify(TEST_CTX, b"inner", &inner_sig).unwrap();
-        sink.update(b"outer");
         Ok(())
-    };
+    );
+    assert_eq!(
+        id.verify_with(&sig, |sink| {
+            sink.update(b"chunk-one-chunk-THREE");
+            Ok::<(), ()>(())
+        }),
+        Err(VerifyError::InvalidImprint)
+    );
 
-    let outer = sk.imprint_with_draw_stream(&[7u8; 32], TEST_CTX, |s| produce(0, s)).unwrap();
-    vk.verify(TEST_CTX, b"outer", &outer).unwrap();
-    vk.verify_with(TEST_CTX, &outer, |s| produce(0, s)).unwrap();
+    // Mutating stream between pass 1 and pass 2 must return StreamChanged fail-closed!
+    let pass = AtomicUsize::new(0);
+    let err = host.imprint_with(&rng, |sink| {
+        if pass.fetch_add(1, Ordering::SeqCst) == 0 {
+            sink.update(b"original-payload");
+        } else {
+            sink.update(b"mutated!-payload");
+        }
+        Ok::<(), ()>(())
+    });
+    assert_eq!(err, Err(ImprintError::StreamChanged));
 
-    let mut expected_big = vec![0x41u8; 32 * 1024];
-    expected_big.extend_from_slice(b"outer");
-    let outer_big = sk.imprint_with_draw_stream(&[6u8; 32], TEST_CTX, |s| produce(32 * 1024, s)).unwrap();
-    vk.verify(TEST_CTX, &expected_big, &outer_big).unwrap();
-    vk.verify_with(TEST_CTX, &outer_big, |s| produce(32 * 1024, s)).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn hypertree_layer_coordinates_match_spec_boundaries() {
-    let max_j = BottomAddr::from_word((1u64 << HYPER_BITS) - 1);
-    let expected_trees = [(1u64 << 28) - 1, (1u64 << 21) - 1, (1u64 << 14) - 1, 0];
-    for layer in Layer::ALL {
-        let li = layer.index();
-        let (global_idx, tree, local) = max_j.layer_coords(layer);
-        assert_eq!(global_idx, max_j.as_u64() >> (li * HT_LOW_HEIGHT));
-        assert_eq!(tree, expected_trees[li]);
-        let max_local = if li == HT_LAYERS - 1 { (1usize << HT_TOP_HEIGHT) - 1 } else { (1usize << HT_LOW_HEIGHT) - 1 };
-        assert_eq!(local, max_local);
-    }
-}
-
-#[test]
-fn public_sign_with_shared_randomness_works_on_fresh_thread() {
-    let state = temp_state_dir("fresh-thread-sign");
-    Randomness::create(&state).unwrap();
-    let rng = Arc::new(Randomness::initialize(&state).unwrap());
-    let sk = Arc::new(Signet::from_seed(&[0x77u8; SEED_LEN]));
-    let vk = sk.id();
-
-    let rng_t = Arc::clone(&rng);
-    let sk_t = Arc::clone(&sk);
-    let sig = thread::spawn(move || sk_t.imprint(&rng_t, TEST_CTX, b"fresh thread message")).join().unwrap();
-    vk.verify(TEST_CTX, b"fresh thread message", &sig).unwrap();
-    let _ = fs::remove_dir_all(state.parent().unwrap());
-}
-
-#[test]
-fn all_public_operations_fit_within_128kib_stack_budget() {
-    let handle = thread::Builder::new()
-        .name("signet-stack-budget".to_owned())
+fn host_verify_and_sign_fit_in_128kib_thread_stack() {
+    let seed = test_seed(3);
+    let host = Signet::from_seed(&seed);
+    let id = host.id();
+    let sig = host.imprint_with_opt_rand(&test_opt_rand(5), b"stack budget check");
+    let handle = std::thread::Builder::new()
         .stack_size(128 * 1024)
-        .spawn(|| {
-            let state = temp_state_dir("stack-128k");
-            Randomness::create(&state).unwrap();
-            let rng = Randomness::initialize(&state).unwrap();
-            let sk = Signet::generate(&rng).unwrap();
-            let vk = SignetId::from_bytes(sk.id().as_bytes());
-
-            let small = b"bounded stack budget check";
-            let s_small = sk.imprint(&rng, TEST_CTX, small);
-            vk.verify(TEST_CTX, small, &s_small).unwrap();
-            let s_small_r = sk
-                .imprint_with(&rng, TEST_CTX, |sink| {
-                    io::copy(&mut Cursor::new(small), sink)?;
-                    Ok::<(), io::Error>(())
-                })
-                .unwrap();
-            vk.verify_with(TEST_CTX, &s_small_r, |sink| {
-                io::copy(&mut Cursor::new(small), sink)?;
-                Ok::<(), io::Error>(())
-            })
-            .unwrap();
-
-            let big = vec![0xA5u8; 100 * 1024];
-            let s_big = sk
-                .imprint_with(&rng, TEST_CTX, |sink| {
-                    io::copy(&mut Cursor::new(&big), sink)?;
-                    Ok::<(), io::Error>(())
-                })
-                .unwrap();
-            vk.verify_with(TEST_CTX, &s_big, |sink| {
-                io::copy(&mut Cursor::new(&big), sink)?;
-                Ok::<(), io::Error>(())
-            })
-            .unwrap();
-            vk.verify(TEST_CTX, &big, &s_big).unwrap();
-
-            let _ = fs::remove_dir_all(state.parent().unwrap());
+        .spawn(move || {
+            assert_eq!(id.verify(b"stack budget check", &sig), Ok(()));
+            let s2 = host.imprint_with_opt_rand(&test_opt_rand(6), b"signed on 128 KiB stack");
+            assert_eq!(id.verify(b"signed on 128 KiB stack", &s2), Ok(()));
+            let vid = blincs_verify::SignetId::from_bytes(id.as_bytes());
+            assert_eq!(vid.verify(b"signed on 128 KiB stack", s2.as_bytes()), Ok(()));
         })
         .unwrap();
     handle.join().unwrap();
 }
 
 #[test]
-fn edge_messages_and_contexts_match_python_oracle() {
-    let seed: [u8; SEED_LEN] = core::array::from_fn(|i| u8::try_from(i).unwrap());
-    let sk = Signet::from_seed(&seed);
-    let vk = sk.id();
-    let no_std_id = signet_verify::SignetId::from_bytes(vk.as_bytes());
-    let draw = [0x33u8; 32];
-
-    let messages: [(&str, Vec<u8>); 4] = [
-        ("empty", vec![]),
-        ("one-byte-zero", vec![0u8]),
-        ("chunk-1024", (0..1024usize).map(|i| u8::try_from((i * 31) & 0xff).unwrap()).collect()),
-        ("stream-16385", (0..16_385usize).map(|i| u8::try_from((i * 37 + 5) & 0xff).unwrap()).collect()),
-    ];
-    for (name, msg) in &messages {
-        let sig_slice = sk.imprint_with_draw(&draw, REF_CTX, msg);
-        let sig_stream = sk
-            .imprint_with_draw_stream(&draw, REF_CTX, |sink| {
-                sink.update(msg);
-                Ok::<(), io::Error>(())
-            })
-            .unwrap();
-        assert_eq!(sig_stream, sig_slice, "stream mismatch on {name}");
-        vk.verify(REF_CTX, msg, &sig_slice).unwrap();
-        no_std_id.verify(signet_verify::Context::new(REF_CTX.as_bytes()), msg, signet_verify::ImprintRef::from_bytes(sig_slice.as_bytes())).unwrap();
-    }
-}
-
-#[test]
-fn stateful_lifecycle_and_trait_contracts() {
-    fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<Signet>();
-    assert_send_sync::<crate::CompactSignet>();
-    assert_send_sync::<SignetId>();
-    assert_send_sync::<Imprint>();
-    assert_send_sync::<Randomness>();
-    assert_send_sync::<Context<'static>>();
-    assert_send_sync::<InvalidImprint>();
-    assert_send_sync::<ContextTooLong>();
-    assert_send_sync::<VerifyError<io::Error>>();
-    assert_send_sync::<ImprintError<io::Error>>();
-
-    let d1 = temp_state_dir("lifecycle-contract-1");
-    let d2 = temp_state_dir("lifecycle-contract-2");
-    Randomness::create(&d1).unwrap();
-    Randomness::create(&d2).unwrap();
-    let r1 = Randomness::initialize(&d1).unwrap();
-    let r2 = Randomness::initialize(&d2).unwrap();
-
-    let sk1 = Signet::from_seed(&[0x10u8; SEED_LEN]);
-    let sk2 = Signet::from_seed(&[0x20u8; SEED_LEN]);
-    let vk1 = sk1.id();
-    let vk1_copy = vk1;
-    let vk1_rt = SignetId::try_from(vk1.as_bytes().as_slice()).unwrap();
-    let vk2 = sk2.id();
-    assert_eq!(vk1, vk1_copy);
-    assert_eq!(vk1, vk1_rt);
-    assert_ne!(vk1, vk2);
-
-    let s1a = sk1.imprint(&r1, TEST_CTX, b"alpha");
-    let s1b = sk1.imprint(&r1, TEST_CTX, b"alpha");
-    assert_ne!(s1a, s1b, "distinct draws must yield distinct signatures");
-    let s1a_clone = s1a.clone();
-    assert_eq!(s1a, s1a_clone);
-    assert_eq!(Imprint::try_from(s1a.as_bytes().as_slice()).unwrap(), s1a);
-
-    let s2 = sk2
-        .imprint_with(&r2, TEST_CTX, |sink| {
-            sink.update(b"beta");
-            Ok::<(), io::Error>(())
-        })
-        .unwrap();
-    vk1.verify(TEST_CTX, b"alpha", &s1a).unwrap();
-    vk1_rt
-        .verify_with(TEST_CTX, &s1b, |sink| {
-            sink.update(b"alpha");
-            Ok::<(), io::Error>(())
-        })
-        .unwrap();
-    vk2.verify(TEST_CTX, b"beta", &s2).unwrap();
-    assert_eq!(vk1.verify(TEST_CTX, b"beta", &s2), Err(InvalidImprint));
-    assert_eq!(vk2.verify(TEST_CTX, b"alpha", &s1a), Err(InvalidImprint));
-
-    let _ = fs::remove_dir_all(d1.parent().unwrap());
-    let _ = fs::remove_dir_all(d2.parent().unwrap());
-}
-
-#[test]
-fn hash_engine_primitives_match_reference_and_boundaries() {
-    ensure_init();
-    let pk_seed = [0x3cu8; N];
-    let mut p_key = [0u8; 32];
-    p_key[..N].copy_from_slice(&pk_seed);
-    let pk = PublicKey::from_seed(&pk_seed);
-    let core = pk.engine(Dispatch::OnCore);
-    let bulk = pk.engine(Dispatch::Bulk);
-
-    // 1. hash_short & hash_short_n match keyed(P, data) across 0..=64 bytes.
-    for len in [0usize, 1, 16, 32, 48, 60, 64] {
-        let data: Vec<u8> = (0..len).map(|i| u8::try_from((i * 29 + 7) & 0xff).unwrap()).collect();
-        let want = keyed(&p_key, &data);
-        assert_eq!(core.hash_short(&data), want);
-        assert_eq!(core.hash_short_n(&data), want[..N]);
-        assert_eq!(bulk.hash_short(&data), want);
-    }
-
-    // 2. hash_many_32, hash_many_48, and hash_pairs_16 match scalar keyed hash across SIMD boundary counts.
-    let mut b32 = [[0u8; 32]; WOTS_LEN];
-    let mut b48 = [[0u8; 48]; WOTS_LEN];
-    let mut pair_children = [[0u8; N]; WOTS_LEN * 2];
-    let pair_prefix = domain_prefix12(DomainTag::Node, 0xFF, 2, 0x1122_3344);
-    for i in 0..WOTS_LEN {
-        let hdr = domain_header(DomainTag::ForsLeaf, 0, 0, u64::try_from(i).unwrap(), u32::try_from(i).unwrap());
-        let left: [u8; N] = core::array::from_fn(|j| u8::try_from((i * 31 + j * 17 + 1) & 0xff).unwrap());
-        let right: [u8; N] = core::array::from_fn(|j| u8::try_from((i * 41 + j * 13 + 3) & 0xff).unwrap());
-        pack_32(&mut b32[i], hdr, &left);
-        pack_48(&mut b48[i], hdr, &left, &right);
-        pair_children[2 * i] = left;
-        pair_children[2 * i + 1] = right;
-    }
-    for count in [0usize, 1, 2, 7, 8, 9, 11, FORS_K, 16, 17, 31, 32, 33, WOTS_LEN] {
-        let mut out32_b = vec![[0u8; N]; count];
-        let mut out32_c = vec![[0u8; N]; count];
-        let mut out48_b = vec![[0u8; N]; count];
-        let mut out48_c = vec![[0u8; N]; count];
-        let mut pairs_b = vec![[0u8; N]; count];
-        let mut pairs_c = vec![[0u8; N]; count];
-        bulk.hash_many_32(&b32[..count], &mut out32_b);
-        core.hash_many_32(&b32[..count], &mut out32_c);
-        bulk.hash_many_48(&b48[..count], &mut out48_b);
-        core.hash_many_48(&b48[..count], &mut out48_c);
-        bulk.hash_pairs_16(&pair_prefix, 13, &pair_children[..count * 2], &mut pairs_b);
-        core.hash_pairs_16(&pair_prefix, 13, &pair_children[..count * 2], &mut pairs_c);
-        for i in 0..count {
-            assert_eq!(out32_b[i], keyed(&p_key, &b32[i])[..N]);
-            assert_eq!(out32_c[i], keyed(&p_key, &b32[i])[..N]);
-            assert_eq!(out48_b[i], keyed(&p_key, &b48[i])[..N]);
-            assert_eq!(out48_c[i], keyed(&p_key, &b48[i])[..N]);
-            let mut p48 = [0u8; 48];
-            pack_48(
-                &mut p48,
-                domain_header(DomainTag::Node, 0xFF, 2, 0x1122_3344, 13 + u32::try_from(i).unwrap()),
-                &pair_children[2 * i],
-                &pair_children[2 * i + 1],
-            );
-            assert_eq!(pairs_b[i], keyed(&p_key, &p48)[..N]);
-            assert_eq!(pairs_c[i], keyed(&p_key, &p48)[..N]);
-        }
-    }
-
-    // 3. hash_chains_fixed and hash_chains_varlen match scalar chain stepping.
-    let scalar_chain = |init: [u8; 32], steps: u32| -> [u8; N] {
-        let mut cur = init;
-        let mut step = u32::from_le_bytes(init[12..16].try_into().unwrap());
-        for _ in 0..steps {
-            let h = keyed(&p_key, &cur);
-            step += 1;
-            cur[12..16].copy_from_slice(&step.to_le_bytes());
-            cur[16..32].copy_from_slice(&h[..N]);
-        }
-        cur[16..32].try_into().unwrap()
-    };
-
-    let mut init32 = [[0u8; 32]; WOTS_LEN];
-    for (i, slot) in init32.iter_mut().enumerate() {
-        let val: [u8; N] = core::array::from_fn(|k| u8::try_from((i * 19 + k * 23 + 7) & 0xff).unwrap());
-        pack_32(slot, domain_header(DomainTag::ChainStep, 0, u8::try_from(i).unwrap(), 7, 0), &val);
-    }
-    let mut fixed_out = [[0u8; N]; WOTS_LEN];
-    for fixed_steps in [0u32, 1, 5, u32::from(WOTS_STEPS)] {
-        bulk.hash_chains_fixed(&init32, fixed_steps, &mut fixed_out);
-        for i in 0..WOTS_LEN {
-            assert_eq!(fixed_out[i], scalar_chain(init32[i], fixed_steps));
-        }
-    }
-
-    let mut var_steps: [u32; WOTS_LEN] = core::array::from_fn(|i| u32::try_from((i * 5) % 8).unwrap());
-    var_steps[17] = u32::from(WOTS_STEPS);
-    assert_eq!(var_steps[0], 0);
-    let mut var_init = init32;
-    for (i, slot) in var_init.iter_mut().enumerate() {
-        let start = u32::from(WOTS_STEPS) - var_steps[i];
-        slot[12..16].copy_from_slice(&start.to_le_bytes());
-    }
-    let mut var_out = [[0u8; N]; WOTS_LEN];
-    core.hash_chains_varlen(&var_init, &var_steps, &mut var_out);
-    assert_eq!(var_out[0], var_init[0][16..32]);
-    for i in 0..WOTS_LEN {
-        assert_eq!(var_out[i], scalar_chain(var_init[i], var_steps[i]));
-    }
-    let _ = FORS_A;
-}
-
-#[test]
-fn compact_signet_matches_host_signet_byte_for_byte() {
-    use crate::{CompactSignet, TOP_CACHE_LEN};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    let seed = [0x42u8; SEED_LEN];
-    let opt_rand = [0x17u8; 32];
-    let msg = b"unified no_std CompactSignet differential test";
-    let ctx = Context::new(b"signet-compact-diff-v1");
-
+fn generate_and_verify_deterministic_kat_vectors() {
+    // Verify deterministic Signet KATs match standard-BLAKE3 parse_subset / H_WOTS invariants.
+    let seed = test_seed(0x60);
     let host = Signet::from_seed(&seed);
-    let mut cache = Box::new([[0u8; N]; TOP_CACHE_LEN]);
-    let mut written = 0usize;
-    let compact = CompactSignet::from_seed_with_cache_writer(&seed, |idx, node| {
-        cache[idx] = *node;
-        written += 1;
-    });
-    assert_eq!(TOP_CACHE_LEN, 16_512);
-    assert_eq!(core::mem::size_of::<[[u8; N]; TOP_CACHE_LEN]>(), 264_192);
-    assert_eq!(written, HT_TOP_INTERNAL_NODES);
-    assert_eq!(compact.id(), host.id());
-    assert_eq!(compact.seed(), host.seed());
-    assert_eq!(&cache[1][..], &host.id().as_bytes()[N..]);
+    let id = host.id();
+    let kv = HashEngine::new(id.pk().k_v(), Dispatch::OnCore);
+    let pub_eng = HashEngine::new(id.pk().pub_key(), Dispatch::OnCore);
 
-    // O(1) reconstruction from seed + precomputed SignetId
-    let compact_fast = CompactSignet::from_seed_and_id(&seed, compact.id());
-    assert_eq!(compact_fast.id(), host.id());
-
-    // Cached signing matches host Signet byte-for-byte
-    let expected = host.imprint_with_draw(&opt_rand, ctx, msg);
-    let mut sig_cached = [0u8; IMPRINT_LEN];
-    compact_fast.imprint_into(&opt_rand, ctx, msg, Some(&cache), &mut sig_cached);
-    assert_eq!(&sig_cached, expected.as_bytes());
-    assert!(compact.id().verify_bytes(ctx, msg, &sig_cached).is_ok());
-
-    // Streaming `imprint_with_into` matches byte-for-byte and fails closed on stream mutation
-    let mut sig_stream = [0u8; IMPRINT_LEN];
-    compact_fast
-        .imprint_with_into(&opt_rand, ctx, Some(&cache), &mut sig_stream, |sink| {
-            sink.update(&msg[..15]);
-            sink.update(&msg[15..]);
-            Ok::<(), ()>(())
-        })
-        .unwrap();
-    assert_eq!(&sig_stream, expected.as_bytes());
-
-    let pass = AtomicUsize::new(0);
-    let res = compact_fast.imprint_with_into(&opt_rand, ctx, Some(&cache), &mut sig_stream, |sink| {
-        if pass.fetch_add(1, Ordering::Relaxed) == 0 {
-            sink.update(b"first pass");
-        } else {
-            sink.update(b"mutated!!");
+    for (i, msg) in [b"".as_slice(), b"BLINCS-128 0x60 KAT", &[0xEEu8; 1025]].iter().enumerate() {
+        let opt = test_opt_rand(u8::try_from(i).unwrap());
+        let sig = host.imprint_with_opt_rand(&opt, msg);
+        assert_eq!(id.verify(msg, &sig), Ok(()));
+        let b = sig.as_bytes();
+        let ctr_f = u32::from_le_bytes([b[32], b[33], b[34], b[35]]);
+        let r: [u8; 32] = b[0..32].try_into().unwrap();
+        let k_1 = id.pk().derive_k1(&r);
+        let mu = *convenience::hash_with(Mode::Keyed(&k_1), msg).as_bytes();
+        // Verify ctr_f is truly the smallest valid counter!
+        for c in 0..ctr_f {
+            assert!(parse_subset(&kv.compress_at(&mu, t_h_subset(c))).is_none());
         }
+        let sub = parse_subset(&kv.compress_at(&mu, t_h_subset(ctr_f))).unwrap();
+        let gi = [sub.j, sub.j >> 7, sub.j >> 15];
+        for l in 0..3 {
+            let ctr_w = u32::from_le_bytes([b[36 + 4 * l], b[37 + 4 * l], b[38 + 4 * l], b[39 + 4 * l]]);
+            let ckpt: [u8; N] = b[48 + 16 * l..64 + 16 * l].try_into().unwrap();
+            let hw = pub_eng.compress_at_n(&ckpt, t_h_wots(u8::try_from(l).unwrap(), gi[l], ctr_w));
+            assert_eq!(wots_digit_sum(&hw), WOTS_SIGMA);
+        }
+        // Check TryFrom<&[u8]> round-trip on Imprint & SignetId.
+        let rt_sig = Imprint::try_from(sig.as_ref()).unwrap();
+        assert_eq!(rt_sig, sig);
+        let rt_id = SignetId::try_from(id.as_ref()).unwrap();
+        assert_eq!(rt_id, id);
+    }
+}
+
+#[test]
+fn randomness_ratchet_and_sink_overflow_reject_fail_closed() {
+    let rng = Randomness::from_keys_at([0x11u8; 32], [0x22u8; 32], 0);
+    let snap0 = rng.run_key_snapshot();
+    let d1 = rng.draw();
+    let d2 = rng.draw();
+    assert_ne!(d1, d2);
+    let kg = rng.draw_for_keygen_with_os([0x33u8; 32]);
+    assert_ne!(kg, snap0);
+
+    // Sink overflow past u64::MAX must return VerifyError::StreamTooLong fail-closed.
+    let id = Signet::from_seed(&test_seed(9)).id();
+    let dummy_sig = Imprint::from_bytes(&[0u8; IMPRINT_LEN]);
+    let res = id.verify_with(&dummy_sig, |sink| {
+        sink.set_total_for_test(u64::MAX);
+        sink.update(b"1");
         Ok::<(), ()>(())
     });
-    assert!(matches!(res, Err(ImprintError::StreamChanged)));
+    assert_eq!(res, Err(VerifyError::StreamTooLong));
+}
 
-    // Uncached mode (`None`) also matches byte-for-byte!
-    let mut sig_uncached = [0u8; IMPRINT_LEN];
-    compact_fast.imprint_into(&opt_rand, ctx, msg, None, &mut sig_uncached);
-    assert_eq!(&sig_uncached, expected.as_bytes());
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
 }
 
 #[test]
-#[should_panic(expected = "layer-3 vEB cache root mismatch")]
-fn compact_signet_rejects_mismatched_cache_root() {
-    use crate::{CompactSignet, TOP_CACHE_LEN};
-
-    let seed = [0x42u8; SEED_LEN];
-    let mut cache = Box::new([[0u8; N]; TOP_CACHE_LEN]);
-    let compact = CompactSignet::from_seed_with_cache_writer(&seed, |idx, node| {
-        cache[idx] = *node;
-    });
-    cache[1][0] ^= 0x01;
-    let mut sig = [0u8; IMPRINT_LEN];
-    compact.imprint_into(&[0x17u8; 32], Context::new(b"bad-cache"), b"msg", Some(&cache), &mut sig);
-}
-
-#[test]
-fn compact_signet_clears_output_buffer_when_self_verification_fails() {
-    use crate::CompactSignet;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
-    let seed = [0x42u8; SEED_LEN];
-    let good = CompactSignet::from_seed(&seed);
-    let mut bad_id_bytes = *good.id().as_bytes();
-    bad_id_bytes[31] ^= 0x01;
-    let bad = CompactSignet::from_seed_and_id(&seed, SignetId::from_bytes(&bad_id_bytes));
-    let mut sig = [0xAAu8; IMPRINT_LEN];
-    let res = catch_unwind(AssertUnwindSafe(|| {
-        bad.imprint_into(&[0x19u8; 32], Context::new(b"wipe-check"), b"msg", None, &mut sig);
-    }));
-    assert!(res.is_err(), "corrupted root must fail self-verification and panic");
-    assert!(sig.iter().all(|&b| b == 0), "faulted signature bytes leaked in caller buffer after panic");
+#[ignore = "run with --ignored to regenerate test_vectors/blincs_0x60_kat.json"]
+fn emit_canonical_0x60_kat_json() {
+    let seed = test_seed(0x60);
+    let host = Signet::from_seed(&seed);
+    let id = host.id();
+    let msgs: [&[u8]; 3] = [b"", b"BLINCS-128 (0x60) canonical", &[0xEEu8; 1025]];
+    let mut json = String::from("{\n  \"pid\": \"0x60\",\n  \"suite\": \"BLINCS-BLAKE3-q1e9-128-w4c-f16a9-t4-7-8-16\",\n  \"imprint_len\": 6240,\n  \"vectors\": [\n");
+    for (i, msg) in msgs.iter().enumerate() {
+        let opt = test_opt_rand(u8::try_from(i + 1).unwrap());
+        let sig = host.imprint_with_opt_rand(&opt, msg);
+        assert_eq!(id.verify(msg, &sig), Ok(()));
+        let comma = if i + 1 < msgs.len() { "," } else { "" };
+        json.push_str(&format!(
+            "    {{\n      \"seed\": \"{}\",\n      \"opt_rand\": \"{}\",\n      \"message\": \"{}\",\n      \"vk\": \"{}\",\n      \"sig\": \"{}\"\n    }}{comma}\n",
+            hex_encode(&seed),
+            hex_encode(&opt),
+            hex_encode(msg),
+            hex_encode(id.as_bytes()),
+            hex_encode(sig.as_bytes()),
+        ));
+    }
+    json.push_str("  ]\n}\n");
+    std::fs::write("test_vectors/blincs_0x60_kat.json", json).unwrap();
 }

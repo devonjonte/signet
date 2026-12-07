@@ -1,134 +1,234 @@
-use crate::engine::{Dispatch, HashEngine, tree_hasher};
+use crate::engine::{Dispatch, HashEngine};
 use blake3_servil_core::{Mode, convenience, initialize};
 
-/// Normative suite identifier for `BLINCS-128` (`q = 10^10`, `d = 4 (7,7,7,14)`, `H = 35`,
-/// `HC8` + `FORS k=16, a=10` level-major `SoA` + 3-ary 64 B `WOTS_OTK`/`H_COMMIT` + salt-first wire).
-pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14";
-/// Normative protocol identifier (`PID = 0x5F`, primary `BLINCS-128`).
-pub const PID: u8 = 0x5F;
+/// Normative suite identifier for `BLINCS-128` (`PID = 0x60`: `q = 10^9`, `d = 3 (7, 8, 16)`,
+/// `H = 31`, zero-table `WOTS+C` `w = 4, L = 64, σ = 68`, `FORS 16 × 2^9, gf = 14`,
+/// 4-ary `WOTS_OTK` & `h_commit`, standard-BLAKE3 `t < 2^58` counter-tweak, wave-major streaming wire).
+pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q1e9-128-w4c-f16a9-t4-7-8-16";
+/// Normative protocol identifier (`PID = 0x60`, primary `BLINCS-128`).
+pub const PID: u8 = 0x60;
 /// Byte length of a `Signet` / [`crate::CompactSignet`] persisted master seed (`32` bytes).
 pub const SEED_LEN: usize = 32;
-/// Byte length of a [`crate::SignetId`] wire encoding (`32` bytes: `pk_seed || root`).
+/// Byte length of a [`crate::SignetId`] wire encoding (`32` bytes: `pk_seed(16) || root(16)`).
 pub const SIGNET_ID_LEN: usize = 32;
-/// Byte length of the normative BLINCS fixed-width application context (`ctx32`: `32` bytes).
-pub const CTX32_LEN: usize = 32;
-/// Maximum byte length of a variable-length [`crate::Context`] label (`255` bytes).
-pub const MAX_CONTEXT_LEN: usize = 255;
 
 pub(crate) const N: usize = 16;
 pub(crate) const SALT_LEN: usize = 32;
 
-// Hypertree: 4 layers with heights (7, 7, 7, 14) = 35 bits (J in [0, 2^35)).
-pub(crate) const HT_LAYERS: usize = 4;
-pub(crate) const HT_LOW_LAYERS: usize = 3;
-pub(crate) const HT_LOW_HEIGHT: usize = 7;
-pub(crate) const HT_LOW_LEAVES: usize = 1 << HT_LOW_HEIGHT;
-pub(crate) const HT_TOP_HEIGHT: usize = 14;
-pub(crate) const HT_TOP_LEAVES: usize = 1 << HT_TOP_HEIGHT;
-pub(crate) const HT_TOP_INTERNAL_NODES: usize = HT_TOP_LEAVES - 1;
-pub(crate) const HYPER_BITS: usize = HT_LOW_LAYERS * HT_LOW_HEIGHT + HT_TOP_HEIGHT;
-pub(crate) const HYPER_MASK: u64 = (1u64 << HYPER_BITS) - 1;
+// 15-byte public-key domain label; byte 31 carries PID (`0x60`).
+pub(crate) const PUB_KEY_LABEL: &[u8; 15] = b"BLINCS-128-PUB\0";
 
-// Unified 2-level van Emde Boas layout constants for layer-3's internal Merkle cache (`h = 1..=14`):
-// - `top[1..128]` (`2 KiB`, permanently L1-hot): heights `h = 8..=14` (`top[1]` = root).
-// - `subtrees[sub][2..256]` (`64 * 4 KiB = 256 KiB`): heights `h = 1..=7` for subtree `sub = top_local >> 8`.
-// Shared identically between host `Signet` RAM `TopCache` and embedded `CompactSignet` Flash cache!
-pub(crate) const TOP_CACHE_TOP_SLOTS: usize = 128;
-pub(crate) const TOP_CACHE_SUBTREES: usize = 64;
-pub(crate) const TOP_CACHE_SUB_SLOTS: usize = 256;
-pub(crate) const TOP_CACHE_SUB_HEIGHT: usize = 7;
-pub(crate) const TOP_CACHE_TOTAL_SLOTS: usize = TOP_CACHE_TOP_SLOTS + TOP_CACHE_SUBTREES * TOP_CACHE_SUB_SLOTS;
+// Hypertree: 3 layers with heights [7, 8, 16] = 31 bits (`j in [0, 2^31)`).
+// Top layer (16) splits cleanly at `TOP_MID_H = 8` into two 8-level verification lanes
+// (`L2_lo`: h = 0..8 -> `top_mid`, `L2_hi`: h = 8..16 -> `root`), aligning every Merkle
+// height with FORS (a = 9) into 9 lockstep waves [20 x 7, 19, 16].
+pub(crate) const HT_LAYERS: usize = 3;
+pub(crate) const H_L0: usize = 7;
+pub(crate) const H_L1: usize = 8;
+pub(crate) const H_L2: usize = 16;
+pub(crate) const TOP_LOW_H: usize = 8;
+pub(crate) const TOP_HIGH_H: usize = H_L2 - TOP_LOW_H;
+pub(crate) const L2_LEAVES: usize = 1 << H_L2;
+pub(crate) const HYPER_BITS: usize = H_L0 + H_L1 + H_L2;
+pub(crate) const HYPER_MASK: u32 = (1u32 << HYPER_BITS) - 1;
 
-/// Map layer-3 internal node `(h, u)` (`h in 1..=14`, `u in 0..2^(14-h)`) to its canonical
-/// 2-level van Emde Boas cache slot (`1..16_512`; `h = 14, u = 0` maps to root slot `1`).
+// Host L2 internal Merkle cache (`h = 1..=16`, binary-heap slots `1..65_536`, 1.0 MiB).
+#[cfg(feature = "std")]
+pub(crate) const HOST_TOP_SLOTS: usize = L2_LEAVES;
+
+// Embedded `CompactSignet` L2 upper Merkle cache (`h = 7..=16`, binary-heap slots `1..1_024`, 16 KiB).
+pub(crate) const COMPACT_CACHE_MIN_H: usize = 7;
+pub(crate) const COMPACT_CACHE_SUB_LEAVES: usize = 1 << COMPACT_CACHE_MIN_H;
+pub(crate) const COMPACT_CACHE_SLOTS: usize = 1 << (H_L2 - COMPACT_CACHE_MIN_H + 1);
+/// Byte length of [`crate::CompactSignet`]'s serialized top-layer Merkle cache (`16,384` bytes).
+pub const TOP_CACHE_LEN: usize = COMPACT_CACHE_SLOTS * N;
+
+/// Map layer-2 internal node `(h, u)` (`h in 1..=H_L2`, `u in 0..2^(H_L2 - h)`) to its canonical
+/// 1-indexed binary-heap slot (`1` = root at `h = H_L2, u = 0`).
 #[inline]
-pub(crate) const fn veb_top_slot(h: usize, u: usize) -> usize {
-    if h > TOP_CACHE_SUB_HEIGHT {
-        (1usize << (HT_TOP_HEIGHT - h)) + u
-    } else {
-        let shift = (TOP_CACHE_SUB_HEIGHT + 1) - h;
-        let sub = u >> shift;
-        let local_u = u & ((1usize << shift) - 1);
-        TOP_CACHE_TOP_SLOTS + sub * TOP_CACHE_SUB_SLOTS + (1usize << shift) + local_u
-    }
+pub(crate) const fn top_heap_slot(h: usize, u: usize) -> usize {
+    (1usize << (H_L2 - h)) + u
 }
 
-// Hypercube constant-sum Winternitz (`HC8`): w = 8, len = 48 (24 PRF_PAIR calls), max steps = 7,
-// exact constant sum Sigma = 108 (`T[48, 108] = 2^128.18 >= 2^128`).
-pub(crate) const WOTS_W: usize = 8;
-pub(crate) const WOTS_STEPS: u8 = 7;
-pub(crate) const WOTS_LEN: usize = 48;
+// Zero-table `WOTS+C`: w = 4 (3 chain steps), L = 64 (32 PRF pairs), exact constant digit sum
+// `sigma = 68` (`E[tries] = 3,124`), SUF-CMA canonicality bound `ctr_w < 2^21`.
+pub(crate) const WOTS_W: usize = 4;
+pub(crate) const WOTS_STEPS: u8 = 3;
+pub(crate) const WOTS_LEN: usize = 64;
 pub(crate) const WOTS_PAIRS: usize = WOTS_LEN / 2;
-pub(crate) const WOTS_SIGMA: usize = 108;
+pub(crate) const WOTS_SIGMA: u16 = 68;
+pub(crate) const CTR_W_BITS: u32 = 21;
+pub(crate) const CTR_W_LIMIT: u32 = 1u32 << CTR_W_BITS;
 
-// FORS forest: k = 16 binary trees of height a = 10 (t = 1,024 leaves/tree, 16,384 leaves total;
-// 137.5 bits classical FORS security at H = 35, q_s = 10^10; >= 2^96 to 3.65e11, >= 2^80 to 9.01e11).
+// Pure FORS forest: k = 16 binary trees of height a = 9 (T = 512 leaves/tree, 8,192 leaves total,
+// 4,096 PRF pairs), message-grinding `gf = 14` zero bits in `x0[4..6]`.
 pub(crate) const FORS_K: usize = 16;
-pub(crate) const FORS_A: usize = 10;
+pub(crate) const FORS_A: usize = 9;
 pub(crate) const FORS_T: usize = 1 << FORS_A;
+pub(crate) const FORS_MASK: u16 = (1u16 << FORS_A) - 1;
 pub(crate) const FORS_TOTAL_LEAVES: usize = FORS_K * FORS_T;
 pub(crate) const FORS_TOTAL_PAIRS: usize = FORS_TOTAL_LEAVES / 2;
-pub(crate) const FORS_LAYER_BYTE: u8 = 0xFF;
-pub(crate) const PRF_ROLE_FORS: u8 = 0x00;
-pub(crate) const PRF_ROLE_WOTS: u8 = 0x01;
+pub(crate) const GRIND_F_BITS: u32 = 14;
+pub(crate) const GRIND_F_MASK: u16 = (1u16 << GRIND_F_BITS) - 1;
 
-// Salt-first, section-grouped wire layout (`6,480 B`, zero padding bytes):
-//   [0,    32)   : Salt R (32 B, first for single-pass streaming K_1 derivation)
-//   [32,   2848) : FORS SoA (11 x 256 B strips)
-//   [2848, 5920) : WOTS x 4 (4 x 768 B layers)
-//   [5920, 6480) : HT auth siblings (35 x 16 B = 560 B: L0 112 B, L1 112 B, L2 112 B, L3 224 B)
-pub(crate) const FORS_STRIP_LEN: usize = FORS_K * N;
-pub(crate) const FORS_SECTION_LEN: usize = (1 + FORS_A) * FORS_STRIP_LEN;
+// Checkpoints: [val0 (h_commit), root_l0, root_l1, top_mid (L2 h=8)].
+pub(crate) const CKPT_COUNT: usize = 4;
+pub(crate) const CKPT_SECTION_LEN: usize = CKPT_COUNT * N;
+
+// Single-pass forward-streaming wave-major wire layout (`6,240 B`, zero padding bytes):
+//   [0,    32)   : R (32 B hedged salt)
+//   [32,   36)   : ctr_f (u32 LE, smallest valid H_SUBSET counter)
+//   [36,   48)   : ctr_w[0..3] (3 x u32 LE, each < 2^21, smallest valid H_WOTS counter per layer)
+//   [48,   112)  : ckpts[0..4] (4 x 16 B: val0, root_l0, root_l1, top_mid)
+//   [112,  368)  : FORS raw leaves (16 x 16 B)
+//   [368,  3440) : WOTS+C signatures (3 x 64 x 16 B: L0, L1, L2)
+//   [3440, 6240) : Wave-major interleaved Merkle siblings (175 x 16 B = 2,800 B):
+//                    w = 0..7 : 7 x 20 lanes [FORS_0..15, L0, L1, L2_lo, L2_hi] (2,240 B)
+//                    w = 7    : 19 lanes     [FORS_0..15, L1, L2_lo, L2_hi]     (  304 B)
+//                    w = 8    : 16 lanes     [FORS_0..15]                       (  256 B)
 pub(crate) const WOTS_LAYER_LEN: usize = WOTS_LEN * N;
 pub(crate) const WOTS_SECTION_LEN: usize = HT_LAYERS * WOTS_LAYER_LEN;
-pub(crate) const HT_LOW_SIBS_LEN: usize = HT_LOW_HEIGHT * N;
-pub(crate) const HT_TOP_SIBS_LEN: usize = HT_TOP_HEIGHT * N;
-pub(crate) const HT_SIBS_SECTION_LEN: usize = HT_LOW_LAYERS * HT_LOW_SIBS_LEN + HT_TOP_SIBS_LEN;
+pub(crate) const FORS_LEAVES_LEN: usize = FORS_K * N;
+pub(crate) const WAVE_LANES: [usize; FORS_A] = [20, 20, 20, 20, 20, 20, 20, 19, 16];
+pub(crate) const TOTAL_SIBLINGS: usize = FORS_K * FORS_A + HYPER_BITS;
+pub(crate) const MERKLE_SECTION_LEN: usize = TOTAL_SIBLINGS * N;
+
 pub(crate) const WIRE_SALT_OFF: usize = 0;
-pub(crate) const WIRE_FORS_OFF: usize = WIRE_SALT_OFF + SALT_LEN;
-pub(crate) const WIRE_WOTS_OFF: usize = WIRE_FORS_OFF + FORS_SECTION_LEN;
-pub(crate) const WIRE_HT_SIBS_OFF: usize = WIRE_WOTS_OFF + WOTS_SECTION_LEN;
-/// Byte length of a `BLINCS-128` (`PID = 0x5F`) [`crate::Imprint`] (`6,480` bytes).
-pub const IMPRINT_LEN: usize = WIRE_HT_SIBS_OFF + HT_SIBS_SECTION_LEN;
+pub(crate) const WIRE_CTR_F_OFF: usize = WIRE_SALT_OFF + SALT_LEN;
+pub(crate) const WIRE_CTR_W_OFF: usize = WIRE_CTR_F_OFF + 4;
+pub(crate) const WIRE_CKPTS_OFF: usize = WIRE_CTR_W_OFF + HT_LAYERS * 4;
+pub(crate) const WIRE_FORS_LEAVES_OFF: usize = WIRE_CKPTS_OFF + CKPT_SECTION_LEN;
+pub(crate) const WIRE_WOTS_OFF: usize = WIRE_FORS_LEAVES_OFF + FORS_LEAVES_LEN;
+pub(crate) const WIRE_MERKLE_OFF: usize = WIRE_WOTS_OFF + WOTS_SECTION_LEN;
+/// Byte length of a `BLINCS-128` (`PID = 0x60`) [`crate::Imprint`] (`6,240` bytes).
+pub const IMPRINT_LEN: usize = WIRE_MERKLE_OFF + MERKLE_SECTION_LEN;
+
+// 13 disjoint 4-bit counter-tweak domains in bits [57:54] (bits [63:58] = 0 -> t < 2^58,
+// making every structured domain bit-for-bit identical to standard unmodified BLAKE3 keyed XOF
+// sought to byte offset `64 * t`).
+pub(crate) const DOM_K_V: u64 = 0x1;
+pub(crate) const DOM_K_1: u64 = 0x2;
+pub(crate) const DOM_H_SUBSET: u64 = 0x3;
+pub(crate) const DOM_FORS_PRF: u64 = 0x4;
+pub(crate) const DOM_FORS_LEAF: u64 = 0x5;
+pub(crate) const DOM_FORS_NODE: u64 = 0x6;
+pub(crate) const DOM_H_COMMIT: u64 = 0x7;
+pub(crate) const DOM_WOTS_PRF: u64 = 0x8;
+pub(crate) const DOM_WOTS_CHAIN: u64 = 0x9;
+pub(crate) const DOM_WOTS_OTK: u64 = 0xA;
+pub(crate) const DOM_HT_NODE: u64 = 0xB;
+pub(crate) const DOM_H_WOTS: u64 = 0xC;
+pub(crate) const DOM_KDF_SALT: u64 = 0xD;
+pub(crate) const MAX_STD_XOF_COUNTER: u64 = 1u64 << 58;
+
+const PID_SHIFTED: u64 = (PID as u64) << 46;
+
+#[inline]
+pub(crate) const fn t_k_v() -> u64 {
+    (DOM_K_V << 54) | PID_SHIFTED
+}
+
+#[inline]
+pub(crate) const fn t_k_1() -> u64 {
+    (DOM_K_1 << 54) | PID_SHIFTED
+}
+
+#[inline]
+pub(crate) const fn t_h_subset(ctr_f: u32) -> u64 {
+    (DOM_H_SUBSET << 54) | PID_SHIFTED | (ctr_f as u64)
+}
+
+#[inline]
+pub(crate) const fn t_fors_prf(j: u32, pair: u16) -> u64 {
+    (DOM_FORS_PRF << 54) | PID_SHIFTED | ((j as u64) << 12) | (pair as u64)
+}
+
+#[inline]
+pub(crate) const fn t_fors_leaf(j: u32, leaf: u16) -> u64 {
+    (DOM_FORS_LEAF << 54) | ((j as u64) << 13) | (leaf as u64)
+}
+
+#[inline]
+pub(crate) const fn t_fors_node(j: u32, h: u8, u: u16) -> u64 {
+    (DOM_FORS_NODE << 54) | ((j as u64) << 16) | ((h as u64) << 12) | (u as u64)
+}
+
+#[inline]
+pub(crate) const fn t_h_commit(j: u32, lvl: u8, q: u8) -> u64 {
+    (DOM_H_COMMIT << 54) | ((j as u64) << 4) | ((lvl as u64) << 2) | (q as u64)
+}
+
+#[inline]
+pub(crate) const fn t_wots_prf(layer: u8, gi: u32, pair: u8) -> u64 {
+    (DOM_WOTS_PRF << 54) | PID_SHIFTED | ((layer as u64) << 36) | ((gi as u64) << 5) | (pair as u64)
+}
+
+#[inline]
+pub(crate) const fn t_wots_chain(layer: u8, gi: u32, c: u8, step: u8) -> u64 {
+    (DOM_WOTS_CHAIN << 54) | ((layer as u64) << 39) | ((gi as u64) << 8) | ((c as u64) << 2) | (step as u64)
+}
+
+#[inline]
+pub(crate) const fn t_wots_otk(layer: u8, gi: u32, lvl: u8, q: u8) -> u64 {
+    (DOM_WOTS_OTK << 54) | ((layer as u64) << 37) | ((gi as u64) << 6) | ((lvl as u64) << 4) | (q as u64)
+}
+
+#[inline]
+pub(crate) const fn t_ht_node(layer: u8, tree: u32, h: u8, u: u16) -> u64 {
+    (DOM_HT_NODE << 54) | ((layer as u64) << 44) | ((tree as u64) << 20) | ((h as u64) << 15) | (u as u64)
+}
+
+#[inline]
+pub(crate) const fn t_h_wots(layer: u8, gi: u32, ctr_w: u32) -> u64 {
+    (DOM_H_WOTS << 54) | ((layer as u64) << 52) | ((gi as u64) << 21) | (ctr_w as u64)
+}
+
+#[inline]
+pub(crate) const fn t_kdf_salt() -> u64 {
+    (DOM_KDF_SALT << 54) | PID_SHIFTED
+}
 
 const _: () = {
-    assert!(HYPER_BITS == 35);
-    assert!(HT_LAYERS == 4 && HT_LOW_LAYERS == 3 && HT_LOW_LEAVES == 128 && HT_TOP_LEAVES == 16_384 && HT_TOP_INTERNAL_NODES == 16_383);
-    assert!(TOP_CACHE_SUBTREES * TOP_CACHE_SUB_SLOTS == HT_TOP_LEAVES && TOP_CACHE_TOTAL_SLOTS == 16_512);
-    assert!(veb_top_slot(HT_TOP_HEIGHT, 0) == 1);
-    assert!(WOTS_W == (WOTS_STEPS as usize) + 1 && WOTS_LEN == 48 && WOTS_PAIRS == 24 && WOTS_SIGMA == 108);
-    assert!(FORS_T == 1_024 && FORS_TOTAL_LEAVES == 16_384 && FORS_TOTAL_PAIRS == 8_192);
-    assert!(FORS_STRIP_LEN == 256 && FORS_SECTION_LEN == 2_816 && FORS_SECTION_LEN.is_multiple_of(256));
-    assert!(WOTS_LAYER_LEN == 768 && WOTS_LAYER_LEN.is_multiple_of(256) && WOTS_SECTION_LEN == 3_072);
-    assert!(HT_LOW_SIBS_LEN == 112 && HT_TOP_SIBS_LEN == 224 && HT_SIBS_SECTION_LEN == 560);
-    assert!(WIRE_SALT_OFF == 0 && WIRE_FORS_OFF == 32 && WIRE_WOTS_OFF == 2_848 && WIRE_HT_SIBS_OFF == 5_920);
-    assert!(IMPRINT_LEN == 6_480);
+    assert!(HYPER_BITS == 31);
+    assert!(H_L0 == 7 && H_L1 == 8 && H_L2 == 16 && TOP_LOW_H == 8 && TOP_HIGH_H == 8);
+    assert!(COMPACT_CACHE_SLOTS == 1_024 && TOP_CACHE_LEN == 16_384);
+    assert!(top_heap_slot(H_L2, 0) == 1);
+    assert!(WOTS_W == (WOTS_STEPS as usize) + 1 && WOTS_LEN == 64 && WOTS_PAIRS == 32 && WOTS_SIGMA == 68);
+    assert!(FORS_K == 16 && FORS_A == 9 && FORS_T == 512 && FORS_TOTAL_LEAVES == 8_192 && FORS_TOTAL_PAIRS == 4_096);
+    assert!(TOTAL_SIBLINGS == 175 && MERKLE_SECTION_LEN == 2_800);
+    assert!(WIRE_SALT_OFF == 0 && WIRE_CTR_F_OFF == 32 && WIRE_CTR_W_OFF == 36 && WIRE_CKPTS_OFF == 48);
+    assert!(WIRE_FORS_LEAVES_OFF == 112 && WIRE_WOTS_OFF == 368 && WIRE_MERKLE_OFF == 3_440 && IMPRINT_LEN == 6_240);
+    // Verify maximum counter in every domain stays strictly below 2^58 (standard BLAKE3 XOF range).
+    assert!(t_kdf_salt() < MAX_STD_XOF_COUNTER);
+    assert!(t_h_wots(2, HYPER_MASK, CTR_W_LIMIT - 1) < MAX_STD_XOF_COUNTER);
+    assert!(t_ht_node(2, (1u32 << 24) - 1, 16, 32_767) < MAX_STD_XOF_COUNTER);
+    // Verify wave-lane sum matches TOTAL_SIBLINGS exactly.
+    let mut sum = 0usize;
+    let mut i = 0usize;
+    while i < FORS_A {
+        sum += WAVE_LANES[i];
+        i += 1;
+    }
+    assert!(sum == TOTAL_SIBLINGS);
 };
 
-// Key-derivation contexts (`BLINCS-128`, `PID = 0x5F`).
-pub(crate) const CTX_CTX32: &str = "BLINCS-ctx32-v1";
-pub(crate) const CTX_SECRET_SEED: &str = "Signet BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14 2026-12-06 secret seed";
-pub(crate) const CTX_PUBLIC_SEED: &str = "Signet BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14 2026-12-06 public seed";
+// Key-derivation contexts (`BLINCS-128`, `PID = 0x60`).
+pub(crate) const CTX_SECRET_SEED: &str = "BLINCS-BLAKE3-q1e9-128-w4c-f16a9-t4-7-8-16 secret seed";
+pub(crate) const CTX_PUBLIC_SEED: &str = "BLINCS-BLAKE3-q1e9-128-w4c-f16a9-t4-7-8-16 public seed";
 #[cfg(feature = "std")]
-pub(crate) const CTX_GENERATE_SIGNET: &str = "Signet BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14 2026-12-06 generate signet";
+pub(crate) const CTX_GENERATE_SIGNET: &str = "BLINCS-BLAKE3-q1e9-128-w4c-f16a9-t4-7-8-16 generate signet";
 #[cfg(feature = "std")]
-pub(crate) const CTX_MIX: &str = "Signet 2026-11-28 randomness: mix";
+pub(crate) const CTX_MIX: &str = "BLINCS 2026-12-07 randomness: mix";
 #[cfg(feature = "std")]
-pub(crate) const CTX_NEXT_SEED: &str = "Signet 2026-11-28 randomness: next seed";
+pub(crate) const CTX_NEXT_SEED: &str = "BLINCS 2026-12-07 randomness: next seed";
 #[cfg(feature = "std")]
-pub(crate) const CTX_RUN_KEY: &str = "Signet 2026-11-28 randomness: key of this run";
+pub(crate) const CTX_RUN_KEY: &str = "BLINCS 2026-12-07 randomness: key of this run";
 #[cfg(feature = "std")]
-pub(crate) const CTX_KEYGEN_KEY: &str = "Signet 2026-11-28 randomness: keygen key";
+pub(crate) const CTX_KEYGEN_KEY: &str = "BLINCS 2026-12-07 randomness: keygen key";
 
 #[inline]
 pub(crate) fn ensure_init() {
     initialize();
-    crate::coding::ensure_hc8_table();
-}
-
-#[inline]
-pub(crate) fn keyed(key: &[u8; 32], data: &[u8]) -> [u8; 32] {
-    *convenience::hash_with(Mode::Keyed(key), data).as_bytes()
 }
 
 #[inline]
@@ -138,283 +238,147 @@ pub(crate) fn derive_key(context: &str, material: &[u8]) -> [u8; 32] {
 
 #[inline]
 pub(crate) fn first_n(full: &[u8; 32]) -> [u8; N] {
-    full[..N].try_into().unwrap()
-}
-
-/// Numbered keyed-BLAKE3 domain tags (`0x01`, `0x03..=0x0B`; `0x02` reserved/unused, `BLINCS_SPEC.pdf` §2).
-///
-/// Secret tags (`PrfPair`, `KdfSalt`) are used exclusively inside `SecretKey` methods in this
-/// module under key `S`; derived verifying-key tags (`KdfMsg`, `HSubset`) run under
-/// `K_v = KDF_VK(P; root)`; public tree/chain/VK tags (`ForsLeaf`, `ChainStep`, `WotsOtkNode`,
-/// `Node`, `HCommitNode`, `KdfVk`) run under `P = pk_seed || 0^16`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub(crate) enum DomainTag {
-    PrfPair = 0x01,
-    KdfSalt = 0x03,
-    KdfMsg = 0x04,
-    HSubset = 0x05,
-    ForsLeaf = 0x06,
-    ChainStep = 0x07,
-    WotsOtkNode = 0x08,
-    Node = 0x09,
-    HCommitNode = 0x0A,
-    KdfVk = 0x0B,
-}
-
-/// Structured 12-byte domain prefix `D(tag, a, b, index) = PID || tag || a || b || le64(index)`.
-#[inline]
-pub(crate) fn domain_prefix12(tag: DomainTag, a: u8, b: u8, index: u64) -> [u8; 12] {
-    let mut out = [0u8; 12];
-    out[0] = PID;
-    out[1] = tag as u8;
-    out[2] = a;
-    out[3] = b;
-    out[4..12].copy_from_slice(&index.to_le_bytes());
+    let mut out = [0u8; N];
+    out.copy_from_slice(&full[..N]);
     out
 }
 
-/// Structured 16-byte header `D(tag, a, b, index) || le32(word) = PID || tag || a || b || le64(index) || le32(word)`.
+/// Expand the 16-byte `pk_seed` into the 32-byte BLAKE3 public key
+/// `pk_seed(16) || b"BLINCS-128-PUB\0"(15) || PID(1)`.
 #[inline]
-pub(crate) fn domain_header(tag: DomainTag, a: u8, b: u8, index: u64, word: u32) -> [u8; 16] {
-    let mut out = [0u8; 16];
-    out[..12].copy_from_slice(&domain_prefix12(tag, a, b, index));
-    out[12..16].copy_from_slice(&word.to_le_bytes());
-    out
+pub(crate) fn expand_pub_key(pk_seed: &[u8; N]) -> [u8; 32] {
+    let mut key = [0u8; 32];
+    key[..N].copy_from_slice(pk_seed);
+    key[N..31].copy_from_slice(PUB_KEY_LABEL);
+    key[31] = PID;
+    key
 }
 
-/// Pack a 32-byte structured input: `header16 || value16`.
-#[cfg(feature = "std")]
-#[inline]
-pub(crate) fn pack_32(dst: &mut [u8; 32], header: [u8; 16], val: &[u8; N]) {
-    dst[..16].copy_from_slice(&header);
-    dst[16..32].copy_from_slice(val);
-}
-
-/// Pack a 48-byte structured node input: `header16 || left16 || right16`.
-#[inline]
-pub(crate) fn pack_48(dst: &mut [u8; 48], header: [u8; 16], left: &[u8; N], right: &[u8; N]) {
-    dst[..16].copy_from_slice(&header);
-    dst[16..32].copy_from_slice(left);
-    dst[32..48].copy_from_slice(right);
-}
-
-/// Pack a 64-byte structured 3-ary node input: `header16 || c0(16) || c1(16) || c2(16)`.
-/// Keyed under `P`, with bytes `[0..16)` fixed to the domain/address tweak (`64 B -> 32 B` truncated to 16 B, zero XOF).
-#[inline]
-pub(crate) fn pack_64(dst: &mut [u8; 64], header: [u8; 16], c0: &[u8; N], c1: &[u8; N], c2: &[u8; N]) {
-    dst[..16].copy_from_slice(&header);
-    dst[16..32].copy_from_slice(c0);
-    dst[32..48].copy_from_slice(c1);
-    dst[48..64].copy_from_slice(c2);
-}
-
-/// Build the 128-byte input to `03 KDF_SALT(S)`: `5F 03 || 0^30 || v(32) || opt_rand(32) || ctx32(32)`.
-#[inline]
-pub(crate) fn kdf_salt_input(vk: &[u8; SIGNET_ID_LEN], opt_rand: &[u8; 32], ctx32: &[u8; CTX32_LEN]) -> [u8; 128] {
-    let mut out = [0u8; 128];
-    out[0] = PID;
-    out[1] = DomainTag::KdfSalt as u8;
-    out[32..64].copy_from_slice(vk);
-    out[64..96].copy_from_slice(opt_rand);
-    out[96..128].copy_from_slice(ctx32);
-    out
-}
-
-/// Build the 32-byte input to `0B KDF_VK(P)`: `5F 0B || 0^14 || root(16)`.
-#[inline]
-pub(crate) fn kdf_vk_input(root: &[u8; N]) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    out[0] = PID;
-    out[1] = DomainTag::KdfVk as u8;
-    out[16..32].copy_from_slice(root);
-    out
-}
-
-/// Build the 96-byte input to `04 KDF_MSG(K_v)`: `5F 04 || 0^30 || R(32) || ctx32(32)`.
-#[inline]
-pub(crate) fn kdf_msg_input(r: &[u8; SALT_LEN], ctx32: &[u8; CTX32_LEN]) -> [u8; 96] {
-    let mut out = [0u8; 96];
-    out[0] = PID;
-    out[1] = DomainTag::KdfMsg as u8;
-    out[32..64].copy_from_slice(r);
-    out[64..96].copy_from_slice(ctx32);
-    out
-}
-
-/// Build the 64-byte single-block input to `05 H_SUBSET(K_v)`: `5F 05 || 0^30 || mu(32)`.
-#[inline]
-pub(crate) fn h_subset_input(mu: &[u8; 32]) -> [u8; 64] {
-    let mut out = [0u8; 64];
-    out[0] = PID;
-    out[1] = DomainTag::HSubset as u8;
-    out[32..64].copy_from_slice(mu);
-    out
-}
-
-/// 35-bit bottom hypertree / FORS address `J in [0, 2^35)`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BottomAddr(u64);
-
-impl BottomAddr {
-    /// Extract `J = le64decode(X[0..8]) mod 2^35`.
-    #[inline]
-    pub(crate) fn from_x(x: &[u8; 32]) -> Self {
-        let word = u64::from_le_bytes(x[..8].try_into().unwrap());
-        Self::from_word(word)
-    }
-
-    #[inline]
-    pub(crate) const fn from_word(word: u64) -> Self {
-        Self(word & HYPER_MASK)
-    }
-
-    #[inline]
-    pub(crate) const fn as_u64(self) -> u64 {
-        self.0
-    }
-
-    /// Global layer key index `i = J >> s_l`.
-    #[inline]
-    pub(crate) const fn layer_global_index(self, layer: Layer) -> u64 {
-        self.0 >> layer.shift()
-    }
-
-    /// Subtree identifier `tree = i >> h_l` and local leaf index `k_l = i mod 2^{h_l}`.
-    #[inline]
-    pub(crate) fn layer_coords(self, layer: Layer) -> (u64, u64, usize) {
-        let global_idx = self.layer_global_index(layer);
-        let h = layer.height();
-        let tree = global_idx >> h;
-        let local = usize::try_from(global_idx & ((1u64 << h) - 1)).unwrap();
-        (global_idx, tree, local)
-    }
-}
-
-/// Validated hypertree layer (`0..=2` height-7 lower layers, `3` height-14 top layer).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Layer(u8);
-
-impl Layer {
-    pub(crate) const ALL: [Self; HT_LAYERS] = [Self(0), Self(1), Self(2), Self(3)];
-    pub(crate) const LOWER: [Self; HT_LOW_LAYERS] = [Self(0), Self(1), Self(2)];
-    pub(crate) const TOP: Self = Self(3);
-
-    #[inline]
-    pub(crate) const fn index(self) -> usize {
-        self.0 as usize
-    }
-
-    #[inline]
-    pub(crate) const fn as_u8(self) -> u8 {
-        self.0
-    }
-
-    #[inline]
-    pub(crate) const fn is_top(self) -> bool {
-        self.0 == 3
-    }
-
-    #[inline]
-    pub(crate) const fn height(self) -> usize {
-        if self.is_top() { HT_TOP_HEIGHT } else { HT_LOW_HEIGHT }
-    }
-
-    /// Cumulative shift `s_l = sum_{j < l} h_j`: `[0, 7, 14, 21]`.
-    #[inline]
-    pub(crate) const fn shift(self) -> usize {
-        self.index() * HT_LOW_HEIGHT
-    }
-
-    /// 32-byte-aligned byte offset of this layer's 768-byte WOTS block (`2848 + 768 * l`).
-    #[inline]
-    pub(crate) const fn wots_offset(self) -> usize {
-        WIRE_WOTS_OFF + self.index() * WOTS_LAYER_LEN
-    }
-
-    /// Byte offset of this layer's authentication siblings (`5920 + 112 * l`).
-    #[inline]
-    pub(crate) const fn sibs_offset(self) -> usize {
-        WIRE_HT_SIBS_OFF + self.index() * HT_LOW_SIBS_LEN
-    }
-
-    /// Byte length of this layer's authentication siblings (`112` for lower layers, `224` for top).
-    #[inline]
-    pub(crate) const fn sibs_len(self) -> usize {
-        if self.is_top() { HT_TOP_SIBS_LEN } else { HT_LOW_SIBS_LEN }
-    }
-}
-
-/// Secret signing key `S` (`32` bytes).
-///
-/// Exposes only narrow secret-domain methods (`01 PRF_PAIR`, `03 KDF_SALT`) and never hands out
-/// `S` or a raw `TreeHasher`, structurally preventing secret/public key mixups.
+/// Public verifying-key half (`pk_seed`, `root`, and derived `pub_key` / `K_V`).
 #[derive(Clone, Copy)]
-pub(crate) struct SecretKey([u8; 32]);
+pub(crate) struct PublicKey {
+    pk_seed: [u8; N],
+    root: [u8; N],
+    pub_key: [u8; 32],
+    k_v: [u8; 32],
+}
 
-impl SecretKey {
-    pub(crate) fn derive(seed: &[u8; SEED_LEN]) -> Self {
-        Self(derive_key(CTX_SECRET_SEED, seed))
+impl PublicKey {
+    pub(crate) fn new(pk_seed: [u8; N], root: [u8; N]) -> Self {
+        ensure_init();
+        let pub_key = expand_pub_key(&pk_seed);
+        let pub_eng = HashEngine::new(pub_key, Dispatch::OnCore);
+        let k_v = pub_eng.compress_at(&root, t_k_v());
+        Self { pk_seed, root, pub_key, k_v }
+    }
+
+    #[inline]
+    pub(crate) fn pk_seed(&self) -> &[u8; N] {
+        &self.pk_seed
+    }
+
+    #[inline]
+    pub(crate) fn root(&self) -> &[u8; N] {
+        &self.root
+    }
+
+    #[inline]
+    pub(crate) fn vk_bytes(&self) -> [u8; SIGNET_ID_LEN] {
+        let mut out = [0u8; SIGNET_ID_LEN];
+        out[..N].copy_from_slice(&self.pk_seed);
+        out[N..].copy_from_slice(&self.root);
+        out
     }
 
     #[cfg(test)]
-    pub(crate) const fn from_raw(s: [u8; 32]) -> Self {
-        Self(s)
+    #[inline]
+    pub(crate) fn pub_key(&self) -> [u8; 32] {
+        self.pub_key
     }
 
-    /// Derive `out.len()` FORS secret pairs starting at global pair index `pair_start` via `01 PRF_PAIR`.
-    pub(crate) fn derive_fors_secret_pairs_range(&self, j: BottomAddr, pair_start: u32, dispatch: Dispatch, out: &mut [[u8; 32]]) {
-        let tmpl = domain_header(DomainTag::PrfPair, FORS_LAYER_BYTE, PRF_ROLE_FORS, j.as_u64(), 0);
-        tree_hasher(&self.0, dispatch).hash_counter_range(&tmpl, 3, pair_start, out);
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn k_v(&self) -> [u8; 32] {
+        self.k_v
     }
 
-    /// Derive all `24` Winternitz secret pairs (`48` 16-byte chain starts) for one leaf via `01 PRF_PAIR`.
-    pub(crate) fn derive_wots_secret_pairs_one(&self, layer: Layer, global_idx: u64, dispatch: Dispatch, out: &mut [[u8; 32]; WOTS_PAIRS]) {
-        let tmpl = domain_header(DomainTag::PrfPair, layer.as_u8(), PRF_ROLE_WOTS, global_idx, 0);
-        tree_hasher(&self.0, dispatch).hash_counter_range(&tmpl, 3, 0, out);
+    #[inline]
+    pub(crate) fn engine(&self, dispatch: Dispatch) -> HashEngine {
+        HashEngine::new(self.pub_key, dispatch)
     }
 
-    /// Derive `leaves.len() * 24` Winternitz secret pairs in ONE SIMD `hash_many` call via `01 PRF_PAIR`.
-    #[cfg(feature = "std")]
-    pub(crate) fn derive_wots_secret_pairs_many(&self, leaves: &[(Layer, u64)], dispatch: Dispatch, in16: &mut [[u8; 16]], out: &mut [[u8; 32]]) {
-        let total = leaves.len() * WOTS_PAIRS;
-        assert!(in16.len() >= total && out.len() >= total);
-        let mut slot = 0usize;
-        for &(layer, global_idx) in leaves {
-            let layer_u8 = layer.as_u8();
-            for pair in 0..WOTS_PAIRS {
-                in16[slot] = domain_header(DomainTag::PrfPair, layer_u8, PRF_ROLE_WOTS, global_idx, u32::try_from(pair).unwrap());
-                slot += 1;
-            }
-        }
-        tree_hasher(&self.0, dispatch).hash_many(&in16[..total], &mut out[..total]);
+    #[inline]
+    pub(crate) fn kv_engine(&self, dispatch: Dispatch) -> HashEngine {
+        HashEngine::new(self.k_v, dispatch)
     }
 
-    /// Derive the 32-byte per-imprint salt-hashing key `K_salt` via `03 KDF_SALT`.
-    pub(crate) fn derive_salt_key(&self, vk: &[u8; SIGNET_ID_LEN], opt_rand: &[u8; 32], ctx32: &[u8; CTX32_LEN]) -> [u8; 32] {
-        let input = kdf_salt_input(vk, opt_rand, ctx32);
-        keyed(&self.0, &input)
+    #[inline]
+    pub(crate) fn derive_k1(&self, r: &[u8; SALT_LEN]) -> [u8; 32] {
+        self.kv_engine(Dispatch::OnCore).compress_at(r, t_k_1())
     }
 }
 
-/// Public compression key `P = pk_seed || 0^16` (`32` bytes, `BLINCS_SPEC.pdf` §1).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PublicKey([u8; 32]);
+/// Secret signing key `S` (32 B) encapsulating every secret-domain BLAKE3 call (`0x4`, `0x8`, `0xD`).
+#[derive(Clone)]
+pub(crate) struct SecretKey([u8; 32]);
 
-impl PublicKey {
-    pub(crate) fn from_seed(pk_seed: &[u8; N]) -> Self {
-        let mut p = [0u8; 32];
-        p[..N].copy_from_slice(pk_seed);
-        Self(p)
+impl SecretKey {
+    pub(crate) fn from_seed(seed: &[u8; SEED_LEN]) -> Self {
+        ensure_init();
+        Self(derive_key(CTX_SECRET_SEED, seed))
     }
 
-    /// Derive the 32-byte verifying-key binding key `K_v = 0B KDF_VK(P; root)`.
-    pub(crate) fn derive_vk_key(&self, root: &[u8; N]) -> [u8; 32] {
-        let input = kdf_vk_input(root);
-        keyed(&self.0, &input)
+    /// Derive the 32-byte hedged salt key `K_salt` (`0xD KDF_SALT`: `vk(32) || opt_rand(32)`).
+    #[inline]
+    pub(crate) fn derive_k_salt(&self, vk: &[u8; SIGNET_ID_LEN], opt_rand: &[u8; 32]) -> [u8; 32] {
+        let mut blk = [0u8; 64];
+        blk[..32].copy_from_slice(vk);
+        blk[32..64].copy_from_slice(opt_rand);
+        HashEngine::new(self.0, Dispatch::OnCore).compress_at(&blk, t_kdf_salt())
     }
 
-    pub(crate) fn engine(&self, dispatch: Dispatch) -> HashEngine {
-        HashEngine::new(self.0, dispatch)
+    /// Generate `out_pairs.len()` consecutive `FORS_PRF` pairs (`0 B` -> `32 B` = 2 x 16 B secrets).
+    #[inline]
+    pub(crate) fn fors_prf_range(&self, dispatch: Dispatch, j: u32, start_pair: u16, out_pairs: &mut [[u8; 32]]) {
+        assert!(usize::from(start_pair) + out_pairs.len() <= FORS_TOTAL_PAIRS);
+        HashEngine::new(self.0, dispatch).compress_counter_range(&[], t_fors_prf(j, start_pair), out_pairs);
+    }
+
+    /// Generate `out_pairs.len()` consecutive `WOTS_PRF` pairs (`0 B` -> `32 B` = 2 x 16 B secrets)
+    /// for contiguous WOTS keys starting at `(layer, gi_start)` (each key occupies 32 consecutive pairs).
+    #[inline]
+    pub(crate) fn wots_prf_range(&self, dispatch: Dispatch, layer: u8, gi_start: u32, start_pair: u8, out_pairs: &mut [[u8; 32]]) {
+        HashEngine::new(self.0, dispatch).compress_counter_range(&[], t_wots_prf(layer, gi_start, start_pair), out_pairs);
+    }
+}
+
+/// Hypertree coordinates derived from the 31-bit address `j`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HtCoords {
+    pub(crate) j: u32,
+    pub(crate) gi: [u32; HT_LAYERS],
+    pub(crate) tree: [u32; HT_LAYERS],
+    pub(crate) leaf: [u16; HT_LAYERS],
+}
+
+impl HtCoords {
+    #[inline]
+    pub(crate) fn from_j(j: u32) -> Self {
+        let j = j & HYPER_MASK;
+        let gi0 = j;
+        let tree0 = gi0 >> H_L0;
+        let leaf0 = u16::try_from(gi0 & ((1u32 << H_L0) - 1)).expect("leaf0 < 128");
+        let gi1 = tree0;
+        let tree1 = gi1 >> H_L1;
+        let leaf1 = u16::try_from(gi1 & ((1u32 << H_L1) - 1)).expect("leaf1 < 256");
+        let gi2 = tree1;
+        let tree2 = 0u32;
+        let leaf2 = u16::try_from(gi2 & ((1u32 << H_L2) - 1)).expect("leaf2 < 65536");
+        Self {
+            j,
+            gi: [gi0, gi1, gi2],
+            tree: [tree0, tree1, tree2],
+            leaf: [leaf0, leaf1, leaf2],
+        }
     }
 }

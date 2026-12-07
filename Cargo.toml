@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/signet-verify"]
+members = [".", "crates/blincs-verify"]
 exclude = ["bench"]
 resolver = "3"
 
@@ -16,18 +16,17 @@ cast_sign_loss = "deny"
 cast_possible_wrap = "deny"
 
 [package]
-name = "signet"
+name = "blincs"
 version = "0.1.0"
 edition = "2024"
-description = "Signet (BLINCS-128-0x5F): Rust implementation of BLINCS-128 (BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14, PID = 0x5F), stateless hash-based post-quantum signatures on BLAKE3."
-repository = "https://github.com/servil-software-factory/signet"
+description = "BLINCS-128 (PID = 0x60): stateless hash-based post-quantum signatures on standard BLAKE3."
+repository = "https://github.com/servil-software-factory/blincs"
 license = "MIT OR Apache-2.0 OR TGPPL-1.0" # OR BOSL-1.0, see LICENSE-BOSL.txt
 readme = "README.md"
 include = [
     "/src",
     "/tests",
     "/reference/*.py",
-    "/reference/*.ts",
     "/reference/blake3_test_vectors.json",
     "/test_vectors",
     "/tools/*.py",
@@ -45,7 +44,7 @@ include = [
 [features]
 default = ["std"]
 # Host `std` support: enables heap-cached wide-SIMD `Signet`, on-disk `Randomness`, and `std::io::Write` for `Sink`.
-# Disable (`default-features = false`) for `#![no_std]` zero-allocation Cortex-M33/M55 `CompactSignet` & `SignetId`.
+# Disable (`default-features = false`) for `#![no_std]` zero-allocation Cortex-M4/M33/M55 `CompactSignet` & `SignetId`.
 std = []
 # Opt-in physical fault/glitch countermeasure for signing: executes two independent signing passes
 # and checks constant-time equality before pre-release Verify. Recommended for physically exposed
@@ -53,10 +52,10 @@ std = []
 glitch-hardening = []
 
 [dependencies]
-blake3-servil-core = { version = "=0.15.0", default-features = false }
+blake3-servil-core = { path = "../BLAKE3-tweak", default-features = false }
 
 [dev-dependencies]
-signet-verify = { path = "crates/signet-verify" }
+blincs-verify = { path = "crates/blincs-verify" }
 
 # Tests run at release speed with debug assertions and overflow checks on.
 [profile.test]
