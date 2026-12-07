@@ -53,9 +53,9 @@ struct HostForsScratch {
 
 #[cfg(feature = "std")]
 impl HostForsScratch {
-    // 4 trees = 2,048 leaves = 80 KiB total working set (100% L1D-hot on Apple M6, 4x smaller L2 footprint on x86).
-    const TILE_TREES: usize = 4;
-    const TILE_LEAVES: usize = Self::TILE_TREES * FORS_T; // 2,048 leaves
+    // All 16 trees = 8,192 leaves in one L2-hot wave: 1 kernel call per level with zero counter array (tweak_seq32).
+    const TILE_TREES: usize = FORS_K;
+    const TILE_LEAVES: usize = Self::TILE_TREES * FORS_T; // 8,192 leaves
     const TILE_PAIRS: usize = Self::TILE_LEAVES / 2;
 
     fn new() -> Self {
@@ -72,8 +72,8 @@ std::thread_local! {
     static HOST_FORS_SCRATCH: core::cell::RefCell<Option<HostForsScratch>> = const { core::cell::RefCell::new(None) };
 }
 
-/// Host L1D-tiled wide-SIMD FORS signing: processes 4 trees (`2,048` leaves = `32 KiB`) per tile
-/// with thread-local zero-copy ping-pong buffers (zero per-signature heap allocations).
+/// Host wide-SIMD FORS signing: processes all 16 trees (`8,192` leaves) in one L2-hot wave
+/// with thread-local zero-copy ping-pong buffers and sequential `tweak_seq32` counters (zero counter array).
 #[cfg(feature = "std")]
 pub(crate) fn fors_sign_host(
     sk: &SecretKey,
