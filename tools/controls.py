@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Planted-fault positive controls for Signet (BLINCS-48-X).
+"""Planted-fault positive controls for BLINCS-128 (PID = 0x60).
 
 Runs all mutations inside a disposable temporary copy (sharing target/ for speed),
 so the main repository checkout is never modified even if interrupted.
 """
 
+import argparse
 import os
 import shutil
 import subprocess
@@ -15,218 +16,173 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CONTROLS = [
     (
-        "WOTS+C constant-sum check enforced in decode_wots_c()",
+        "H_SUBSET 14-bit grinding predicate checked in parse_subset()",
         "src/coding.rs",
-        "    if sum == u32::try_from(WOTS_SUM).unwrap() { Some(digits) } else { None }",
-        "    let _ = sum;\n    Some(digits)",
-        "hex_and_sperner_unranking_and_fast_select_parser_are_exact",
+        "    let gf = u16::from_le_bytes([x0[4], x0[5]]) & GRIND_F_MASK;\n    if gf != 0 {\n        return None;\n    }",
+        "    let _ = GRIND_F_MASK;",
+        "generate_and_verify_deterministic_kat_vectors",
+        [],
     ),
     (
-        "U-PORS 48-bit leaf_addr masking in LeafAddr::from_word()",
-        "src/params.rs",
-        "        Self(word & ((1u64 << HYPER_BITS) - 1))",
-        "        Self(word)",
-        "hex_and_sperner_unranking_and_fast_select_parser_are_exact",
-    ),
-    (
-        "U-PORS canonical trailing zero-padding enforced in upors_verify()",
-        "src/few_time.rs",
-        "    if !constant_time_eq(pad, &zeros[..pad.len()]) {\n        return None;\n    }",
-        "    let _ = (pad, zeros);",
-        "every_signature_region_and_canonical_padding_are_checked",
-    ),
-    (
-        "WOTS+C 2-zero-bit check enforced in decode_wots_c()",
+        "WOTS+C popcnt digit sum matches decode_wots_digits()",
         "src/coding.rs",
-        "    if (digest[0] & 3) != 0 {\n        return None;\n    }",
-        "    let _ = digest[0] & 3;",
-        "hex_and_sperner_unranking_and_fast_select_parser_are_exact",
+        "    let sum = lo.count_ones() + hi.count_ones() + (lo & 0xAAAA_AAAA_AAAA_AAAA).count_ones() + (hi & 0xAAAA_AAAA_AAAA_AAAA).count_ones();",
+        "    let sum = lo.count_ones() + hi.count_ones();",
+        "swar_wots_digit_sum_matches_decode_across_samples",
+        [],
     ),
     (
-        "Hypertree final top-root equality check (verify_short)",
+        "SignetId::verify_bytes enforces verify_core() result",
         "src/lib.rs",
-        "        if ct_eq_n(&node, self.root()) { Ok(()) } else { Err(InvalidImprint) }",
-        "        let _ = node;\n        Ok(())",
-        "every_signature_region_and_canonical_padding_are_checked",
+        "        if verify_core(&self.pk, &mu, sig) { Ok(()) } else { Err(InvalidImprint) }",
+        "        let _ = (&self.pk, &mu, sig);\n        Ok(())",
+        "exhaustive_negative_tamper_and_suf_cma_checks",
+        [],
     ),
     (
-        "verify_short rejects mismatched serialized salt against short",
+        "imprint_with rejects producer mutating length or bytes across passes",
         "src/lib.rs",
-        "        if !ct_eq_n(imprint.salt(), short[..N].try_into().unwrap()) {\n            return Err(InvalidImprint);\n        }",
-        "        let _ = imprint.salt();",
-        "verify_short_rejects_mismatched_salt_against_short",
-    ),
-    (
-        "Per-signature salt keyed into content hash (derive_msg_key)",
-        "src/content.rs",
-        "    buf[..N].copy_from_slice(salt);",
-        "    buf[..N].copy_from_slice(&[0u8; N]);",
-        "reference_vector_and_intermediate_kats_match_python_byte_for_byte",
-    ),
-    (
-        "Application Context framed into content hash (derive_msg_key)",
-        "src/content.rs",
-        "    let ctx_len = ctx.write_framed(&mut buf[N..]);",
-        "    let _ = ctx;\n    let ctx_len = Context::EMPTY.write_framed(&mut buf[N..]);",
-        "context_validation_framing_and_error_contracts",
+        "        if len1 != recheck.total_bytes || r != recheck.recheck_salt {\n            return Err(ImprintError::StreamChanged);\n        }",
+        "        let _ = (len1, recheck.total_bytes, recheck.recheck_salt);",
+        "streaming_imprint_with_and_verify_with_reject_mutation",
+        [],
     ),
     (
         "Streaming Sink::update feeds bytes into Hasher",
         "src/content.rs",
         "        let _ = self.0.push(bytes);",
         "        let _ = bytes;",
-        "streaming_imprint_with_and_verify_with_match_slices",
+        "streaming_imprint_with_and_verify_with_reject_mutation",
+        [],
     ),
     (
         "Streaming Sink::write feeds bytes into Hasher",
         "src/content.rs",
         "        if !self.0.push(buf) {",
         "        let _ = buf;\n        if false {",
-        "streaming_imprint_with_and_verify_with_match_slices",
+        "randomness_ratchet_and_sink_overflow_reject_fail_closed",
+        [],
     ),
     (
-        "Streaming Sink detects u64::MAX overflow and poisons verification",
-        "src/lib.rs",
-        "        let Some(short) = content_with(&self.content_key, imprint.salt(), ctx, produce).map_err(VerifyError::Source)? else {\n            return Err(VerifyError::Invalid);\n        };",
-        "        let Some(short) = content_with(&self.content_key, imprint.salt(), ctx, produce).map_err(VerifyError::Source)? else {\n            return Ok(());\n        };",
-        "streaming_imprint_with_and_verify_with_match_slices",
-    ),
-    (
-        "Randomness::initialize rejects non-regular files (directories/symlinks)",
+        "Randomness::initialize atomically rejects symlinks via O_NOFOLLOW",
         "src/randomness.rs",
-        "    if !meta.file_type().is_file() {",
-        "    if false {",
-        "hostile_state_path_and_bad_files_are_rejected_without_clobbering",
+        "        OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(path).map_err(|e| {",
+        "        OpenOptions::new().read(true).open(path).map_err(|e| {",
+        "randomness_ratchet_and_sink_overflow_reject_fail_closed",
+        [],
     ),
     (
         "Randomness::initialize rejects non-private file permissions (mode & 0o077 != 0)",
         "src/randomness.rs",
         "        if meta.permissions().mode() & 0o077 != 0 {",
         "        if false {",
-        "hostile_state_path_and_bad_files_are_rejected_without_clobbering",
+        "randomness_ratchet_and_sink_overflow_reject_fail_closed",
+        [],
     ),
     (
-        "Randomness::initialize rejects state files not exactly 32 bytes",
-        "src/randomness.rs",
-        "    if filled != SEED_FILE_LEN {",
-        "    if false {",
-        "hostile_state_path_and_bad_files_are_rejected_without_clobbering",
-    ),
-    (
-        "Randomness::create refuses to overwrite existing state file",
+        "Randomness::create refuses to overwrite existing state file via hard_link",
         "src/randomness.rs",
         "        let link_res = fs::hard_link(&tmp, path);",
         "        let link_res = fs::rename(&tmp, path);",
-        "randomness_state_file_lifecycle_and_concurrency",
+        "randomness_ratchet_and_sink_overflow_reject_fail_closed",
+        [],
     ),
     (
-        "SignetId::from_bytes initializes blake3-servil-core",
-        "src/lib.rs",
-        "    pub fn from_bytes(bytes: &[u8; SIGNET_ID_LEN]) -> Self {\n        ensure_init();",
-        "    pub fn from_bytes(bytes: &[u8; SIGNET_ID_LEN]) -> Self {",
-        "verify_alone_initializes_blake3_in_fresh_process",
+        "blincs-verify streaming rejects ctr_w >= CTR_W_LIMIT (2^21)",
+        "crates/blincs-verify/src/lib.rs",
+        "            if *slot >= CTR_W_LIMIT {\n                return Err(StreamVerifyError::InvalidImprint);\n            }",
+        "            let _ = (*slot, CTR_W_LIMIT);",
+        "canonical_blincs_0x60_kat_vectors_verify_slice_and_streaming",
+        ["-p", "blincs-verify"],
     ),
     (
-        "Signet::from_seed initializes blake3-servil-core",
-        "src/lib.rs",
-        "    pub fn from_seed(seed: &[u8; SEED_LEN]) -> Self {\n        ensure_init();",
-        "    pub fn from_seed(seed: &[u8; SEED_LEN]) -> Self {",
-        "signing_key_alone_initializes_blake3_in_fresh_process",
+        "blincs-verify streaming rejects WOTS+C digit sum != 68",
+        "crates/blincs-verify/src/lib.rs",
+        "            if sum != WOTS_SIGMA {\n                return Err(StreamVerifyError::InvalidImprint);\n            }",
+        "            let _ = (sum, WOTS_SIGMA);",
+        "canonical_blincs_0x60_kat_vectors_verify_slice_and_streaming",
+        ["-p", "blincs-verify"],
     ),
     (
-        "Randomness::draw panics instead of wrapping at u64::MAX",
-        "src/randomness.rs",
-        '        self.count.try_update(Ordering::Relaxed, Ordering::Relaxed, |c| c.checked_add(1)).expect("randomness draw counter exhausted")',
-        "        self.count.fetch_add(1, Ordering::Relaxed)",
-        "randomness_draw_panics_on_counter_exhaustion",
+        "blincs-verify streaming constant-time 5-way checkpoint and root check",
+        "crates/blincs-verify/src/lib.rs",
+        "        if diff == 0 { Ok(()) } else { Err(StreamVerifyError::InvalidImprint) }",
+        "        let _ = diff;\n        Ok(())",
+        "canonical_blincs_0x60_kat_vectors_verify_slice_and_streaming",
+        ["-p", "blincs-verify"],
     ),
     (
-        "Randomness::initialize initializes blake3-servil-core",
-        "src/randomness.rs",
-        "    pub fn initialize(path: impl AsRef<Path>) -> io::Result<Self> {\n        ensure_init();",
-        "    pub fn initialize(path: impl AsRef<Path>) -> io::Result<Self> {",
-        "initialize_alone_initializes_blake3_in_fresh_process",
-    ),
-    (
-        "U-PORS single-digest X >= UPORS_CODE_LIMIT unbiased rejection check in parse_select_digest()",
-        "src/few_time.rs",
-        "    if x >= UPORS_CODE_LIMIT {\n        return None;\n    }",
-        "    let _ = x >= UPORS_CODE_LIMIT;",
-        "hex_and_sperner_unranking_and_fast_select_parser_are_exact",
-    ),
-    (
-        "U-PORS duplicate-leaf rejection in parse_select_digest()",
-        "src/few_time.rs",
-        "        if w[0] == w[1] {\n            return None;\n        }",
-        "        let _ = w[0] == w[1];",
-        "hex_and_sperner_unranking_and_fast_select_parser_are_exact",
-    ),
-    (
-        "signet-verify top-root constant-time equality check",
-        "crates/signet-verify/src/lib.rs",
-        "        if constant_time_eq::constant_time_eq_16(&node, &root) { Ok(()) } else { Err(InvalidImprint) }",
-        "        let _ = (node, root);\n        Ok(())",
-        "reference_and_edge_vectors_verify_oneshot_and_streamed",
+        "blincs-verify parse_subset enforces 14-bit grinding predicate",
+        "crates/blincs-verify/src/lib.rs",
+        "    if (u16::from_le_bytes([x0[4], x0[5]]) & GRIND_F_MASK) != 0 {\n        return None;\n    }",
+        "    let _ = GRIND_F_MASK;",
+        "canonical_blincs_0x60_kat_vectors_verify_slice_and_streaming",
+        ["-p", "blincs-verify"],
     ),
 ]
 
 
-def run_nextest(workdir, target_dir, test_filter=None):
-    cmd = ["cargo", "nextest", "run", "--workspace", "--locked", "--no-fail-fast", "--color", "never"]
-    if test_filter is not None:
-        cmd += ["-E", f"test(/{test_filter}$/)"]
-    env = os.environ.copy()
-    env["CARGO_TARGET_DIR"] = target_dir
-    return subprocess.run(cmd, cwd=workdir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180)
+def run_control(tmp_root, target_dir, idx, desc, rel_path, old, new, test_name, extra_args):
+    path = os.path.join(tmp_root, rel_path)
+    with open(path, encoding="utf-8") as f:
+        orig = f.read()
+    count = orig.count(old)
+    if count != 1:
+        print(f"[ERROR] Control {idx}: expected 1 match in {rel_path}, found {count}: {desc}", file=sys.stderr)
+        return False
+    mutated = orig.replace(old, new, 1)
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(mutated)
+        env = os.environ.copy()
+        env["CARGO_TARGET_DIR"] = target_dir
+        cmd = ["cargo", "test", *extra_args, test_name]
+        proc = subprocess.run(cmd, cwd=tmp_root, env=env, capture_output=True, text=True, timeout=180)
+        combined = proc.stdout + "\n" + proc.stderr
+        if proc.returncode == 0:
+            print(f"[FAIL ] Control {idx}: planted fault SURVIVED {test_name}: {desc}", file=sys.stderr)
+            return False
+        if "test result: FAILED" not in combined:
+            print(f"[ERROR] Control {idx}: build/non-test failure (not a test failure): {combined[-300:]}", file=sys.stderr)
+            return False
+        print(f"[PASS ] Control {idx:2d}: caught by {test_name} — {desc}")
+        return True
+    finally:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(orig)
 
 
 def main():
-    tmp_root = tempfile.mkdtemp(prefix="signet-controls-")
-    work = os.path.join(tmp_root, "work")
-    target_dir = os.path.join(tmp_root, "target")
-    try:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--only", type=int, help="Run a single 1-based control index")
+    args = ap.parse_args()
+
+    with tempfile.TemporaryDirectory(prefix="blincs_controls_") as td:
+        work = os.path.join(td, "repo")
         shutil.copytree(
             ROOT,
             work,
-            ignore=shutil.ignore_patterns(".git", "target", "bench", "audits", "__pycache__"),
+            ignore=shutil.ignore_patterns("target", ".git", "__pycache__"),
         )
-        print("Baseline: checking unmutated tests pass in disposable copy...")
-        base = run_nextest(work, target_dir)
+        target_dir = os.path.join(td, "target")
+        env = os.environ.copy()
+        env["CARGO_TARGET_DIR"] = target_dir
+        base = subprocess.run(["cargo", "test", "--workspace"], cwd=work, env=env, capture_output=True, text=True, timeout=180)
         if base.returncode != 0:
-            print(base.stdout, file=sys.stderr)
-            print("FAIL: baseline tests did not pass", file=sys.stderr)
+            print(f"controls.py: unmutated baseline FAILED:\n{base.stdout}\n{base.stderr}", file=sys.stderr)
             return 1
-
-        missed = []
-        for i, (name, rel, old, new, flt) in enumerate(CONTROLS, 1):
-            path = os.path.join(work, rel)
-            orig = open(path).read()
-            count = orig.count(old)
-            if count != 1:
-                print(f"ERROR [{i}/{len(CONTROLS)}] {name}: expected 1 match in {rel}, found {count}", file=sys.stderr)
-                return 2
-            try:
-                open(path, "w").write(orig.replace(old, new, 1))
-                res = run_nextest(work, target_dir, flt)
-            finally:
-                open(path, "w").write(orig)
-
-            if res.returncode == 0:
-                print(f"MISSED [{i}/{len(CONTROLS)}] {name} ({flt} still passed!)")
-                missed.append(name)
-            elif "1 test run: 0 passed, 1 failed" not in res.stdout or flt not in res.stdout:
-                print(f"ERROR [{i}/{len(CONTROLS)}] {name}: nonzero exit without running/failing {flt}:\n{res.stdout}", file=sys.stderr)
-                return 2
-            else:
-                print(f"CAUGHT [{i}/{len(CONTROLS)}] {name}")
-
-        if missed:
-            print(f"\nFAIL: {len(missed)} planted fault(s) escaped: {missed}", file=sys.stderr)
+        selected = [
+            (i, c) for i, c in enumerate(CONTROLS, 1) if args.only is None or i == args.only
+        ]
+        ok = True
+        for i, (desc, rel_path, old, new, test_name, extra_args) in selected:
+            if not run_control(work, target_dir, i, desc, rel_path, old, new, test_name, extra_args):
+                ok = False
+        if not ok:
+            print("controls.py: FAILED", file=sys.stderr)
             return 1
-        print(f"\nPASS: all {len(CONTROLS)} planted faults caught by their targeted tests (disposable copy).")
+        print(f"controls.py: PASS ({len(selected)}/{len(selected)} planted faults caught)")
         return 0
-    finally:
-        shutil.rmtree(tmp_root, ignore_errors=True)
 
 
 if __name__ == "__main__":

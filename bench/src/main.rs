@@ -1,6 +1,6 @@
-//! Signet (`BLINCS-48-X`) benchmark using bench-hashes' `clocks` crate: wall time and core
-//! cycles together, with background-load detection (`clocks::load`). All summaries are integer
-//! arithmetic over the run's totals (`sum(wall_ns) / sum(calls)`).
+//! Signet (`BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14`, `PID = 0x5F`) benchmark using bench-hashes'
+//! `clocks` crate: wall time and core cycles together, with background-load detection (`clocks::load`).
+//! All summaries are integer arithmetic over the run's totals (`sum(wall_ns) / sum(calls)`).
 
 use signet::{Context, Randomness, SEED_LEN, Signet, SignetId};
 use std::hint::black_box;
