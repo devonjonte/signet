@@ -115,6 +115,15 @@ def keyed_words(key, data):
     return _hash(key, data, KEYED_HASH)
 
 
+def keyed_xof_block(key, data, counter):
+    """Single-block (<= 64 B) keyed BLAKE3 XOF output block at `counter < 2^58` (byte seek `64 * counter`)."""
+    if len(data) > 64:
+        raise ValueError(f"single-block input must be <= 64 bytes, got {len(data)}")
+    if not (0 <= counter < (1 << 58)):
+        raise ValueError(f"standard BLAKE3 XOF counter must be in [0, 2^58), got {counter:#x}")
+    return _bytes(compress(key, _words(data), counter, len(data), KEYED_HASH | CHUNK_START | CHUNK_END | ROOT))
+
+
 def derive_key(context, material):
     context_key = _subtree(IV, context.encode(), 0, DERIVE_KEY_CONTEXT, True)
     return _hash(context_key, material, DERIVE_KEY_MATERIAL)

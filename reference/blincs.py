@@ -1,453 +1,341 @@
 #!/usr/bin/env python3
-"""BLINCS-48-X — educational / vector-conformance reference implementation from SPEC.md.
+"""Independent pure-Python reference oracle for BLINCS-128 (PID = 0x60).
 
-NOT FOR PRODUCTION USE: pure Python, reads whole messages into RAM, and the CLI accepts test seeds
-on argv (never pass real signing seeds on command lines). Self-contained except reference/blake3.py.
+Implements the exact normative BLINCS-128 (0x60) specification using only
+standard unmodified BLAKE3 (keyed hash + keyed XOF block at byte seek `64 * t`
+with `t < 2^58`):
+- Hypertree: d = 3, heights [7, 8, 16] (H = 31), top split at h = 8.
+- FORS: k = 16, a = 9 (T = 512 leaves/tree, 8,192 leaves), gf = 14 zero bits.
+- WOTS+C: w = 4 (3 chain steps), L = 64, exact constant sum sigma = 68,
+  canonicality bound ctr_w < 2^21, normative smallest valid ctr_f & ctr_w >= 0.
+- 4-ary single-block WOTS_OTK (64 -> 16 -> 4 -> 1) and h_commit (16 -> 4 -> 1).
+- 13 disjoint structured single-block domains (0x1..0xD) in counter bits [57:54].
+- Single-pass forward-streaming wave-major wire format (6,240 B).
 """
 
-import hmac
+import os
+import struct
 import sys
 
-import blake3
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import blake3 as b3
 
-SUITE_NAME = "BLINCS-48-X"
-MAX_CONTEXT_LEN = 255
-
+SUITE_NAME = "BLINCS-BLAKE3-q1e9-128-w4c-f16a9-t4-7-8-16"
+PID = 0x60
 N = 16
-LAYERS = 6
-LOW_HEIGHT, TOP_HEIGHT = 7, 13
-LOW_LEAVES, TOP_LEAVES = 1 << LOW_HEIGHT, 1 << TOP_HEIGHT
-HYPER_BITS = 5 * LOW_HEIGHT + TOP_HEIGHT  # 48
+SALT_LEN = 32
+SEED_LEN = 32
+SIGNET_ID_LEN = 32
+IMPRINT_LEN = 6240
+PUB_KEY_LABEL = b"BLINCS-128-PUB\x00"
 
-WOTS_N, WOTS_W, WOTS_STEPS, WOTS_SUM, WOTS_Z, WOTS_CTR_LEN = 21, 64, 63, 823, 2, 3
-UPORS_HEIGHT, UPORS_LEAVES = 11, 2048
-UPORS_N, UPORS_W, UPORS_STEPS, UPORS_SUM, UPORS_C = 3, 24, 23, 42, 376
-UPORS_K, UPORS_M_MAX, UPORS_CTR_LEN = 9, 45, 4
-UPORS_LAYER = 0x80
-UPORS_CODE_MOD = UPORS_C ** UPORS_K
-UPORS_CODE_LIMIT = ((1 << 104) // UPORS_CODE_MOD) * UPORS_CODE_MOD
+H_L0, H_L1, H_L2 = 7, 8, 16
+H_LAYERS = (H_L0, H_L1, H_L2)
+TOP_LOW_H, TOP_HIGH_H = 8, 8
+HYPER_BITS = 31
+HYPER_MASK = (1 << HYPER_BITS) - 1
 
-UPORS_LEN = UPORS_CTR_LEN + (UPORS_K * UPORS_N + UPORS_M_MAX) * N  # 1156
-LOW_LAYER_LEN = WOTS_CTR_LEN + (WOTS_N + LOW_HEIGHT) * N  # 451
-TOP_LAYER_LEN = WOTS_CTR_LEN + (WOTS_N + TOP_HEIGHT) * N  # 547
-IMPRINT_LEN = 2 * N + UPORS_LEN + 5 * LOW_LAYER_LEN + TOP_LAYER_LEN  # 3990
+FORS_K, FORS_A, FORS_T = 16, 9, 512
+FORS_MASK = FORS_T - 1
+GRIND_F_MASK = (1 << 14) - 1
 
-# Key-derivation contexts (SPEC.md, "Key-derivation contexts").
-CTX_SECRET_VALUES = "BLINCS-48-X 2026-11-28 secret values"
-CTX_CONTENT_SALT = "BLINCS-48-X 2026-11-28 content salt"
-CTX_RANDOMIZER = "BLINCS-48-X 2026-11-28 randomizer"
-CTX_PUBLIC_SEED = "BLINCS-48-X 2026-11-28 public seed"
-CTX_PUBLIC_HASH = "BLINCS-48-X 2026-11-28 public hash"
-CTX_CONTENT = "BLINCS-48-X 2026-11-28 content"
-CTX_GENERATE_SIGNET = "Signet BLINCS-48-X 2026-11-28 generate signet"
-CTX_MIX = "Signet 2026-11-28 randomness: mix"
-CTX_NEXT_SEED = "Signet 2026-11-28 randomness: next seed"
-CTX_RUN_KEY = "Signet 2026-11-28 randomness: key of this run"
-CTX_KEYGEN_KEY = "Signet 2026-11-28 randomness: keygen key"
+WOTS_W, WOTS_STEPS, WOTS_LEN, WOTS_PAIRS, WOTS_SIGMA = 4, 3, 64, 32, 68
+CTR_W_LIMIT = 1 << 21
 
-# Tweak kinds (SPEC.md, "Tweaks").
-KIND_CHAIN_SECRET, KIND_CHAIN, KIND_ONE_TIME_KEY, KIND_NODE = 1, 2, 3, 4
-KIND_ONE_TIME_MSG, KIND_MESSAGE, KIND_FEW_SELECT = 5, 6, 7
+CTX_SECRET_SEED = "BLINCS-BLAKE3-q1e9-128-w4c-f16a9-t4-7-8-16 secret seed"
+CTX_PUBLIC_SEED = "BLINCS-BLAKE3-q1e9-128-w4c-f16a9-t4-7-8-16 public seed"
+
+PID_SHIFT = PID << 46
+
+def t_k_v():
+    return (0x1 << 54) | PID_SHIFT
+
+def t_k_1():
+    return (0x2 << 54) | PID_SHIFT
+
+def t_h_subset(ctr_f):
+    return (0x3 << 54) | PID_SHIFT | ctr_f
+
+def t_fors_prf(j, pair):
+    return (0x4 << 54) | PID_SHIFT | (j << 12) | pair
+
+def t_fors_leaf(j, leaf):
+    return (0x5 << 54) | (j << 13) | leaf
+
+def t_fors_node(j, h, u):
+    return (0x6 << 54) | (j << 16) | (h << 12) | u
+
+def t_h_commit(j, lvl, q):
+    return (0x7 << 54) | (j << 4) | (lvl << 2) | q
+
+def t_wots_prf(layer, gi, pair):
+    return (0x8 << 54) | PID_SHIFT | (layer << 36) | (gi << 5) | pair
+
+def t_wots_chain(layer, gi, c, step):
+    return (0x9 << 54) | (layer << 39) | (gi << 8) | (c << 2) | step
+
+def t_wots_otk(layer, gi, lvl, q):
+    return (0xA << 54) | (layer << 37) | (gi << 6) | (lvl << 4) | q
+
+def t_ht_node(layer, tree, h, u):
+    return (0xB << 54) | (layer << 44) | (tree << 20) | (h << 15) | u
+
+def t_h_wots(layer, gi, ctr_w):
+    return (0xC << 54) | (layer << 52) | (gi << 21) | ctr_w
+
+def t_kdf_salt():
+    return (0xD << 54) | PID_SHIFT
 
 
-def decode_wots_c(digest):
-    """Decode WOTS+C(n=21, w=64, z=2, S=823) directly from digest[:16] (zero tables, zero range check)."""
-    lo = int.from_bytes(digest[:16], "little")
-    if (lo & 3) != 0:
+def expand_pub_key(pk_seed):
+    assert len(pk_seed) == N
+    return pk_seed + PUB_KEY_LABEL + bytes([PID])
+
+
+def decode_wots_digits(h16):
+    digits = []
+    for byte in h16:
+        digits.append(byte & 3)
+        digits.append((byte >> 2) & 3)
+        digits.append((byte >> 4) & 3)
+        digits.append((byte >> 6) & 3)
+    return digits, sum(digits)
+
+
+def parse_subset(x0):
+    gf = int.from_bytes(x0[4:6], "little") & GRIND_F_MASK
+    if gf != 0:
         return None
-    digits = [(lo >> (WOTS_Z + 6 * i)) & 63 for i in range(WOTS_N)]
-    return digits if sum(digits) == WOTS_SUM else None
+    j = int.from_bytes(x0[0:4], "little") & HYPER_MASK
+    fors_idx = []
+    for m in range(FORS_K):
+        bit = m * 9
+        byte = 8 + (bit >> 3)
+        shift = bit & 7
+        val = (int.from_bytes(x0[byte : byte + 2], "little") >> shift) & FORS_MASK
+        fors_idx.append(val)
+    return j, fors_idx
 
 
-def _to_bytes(name, value):
-    if not isinstance(value, (bytes, bytearray, memoryview)):
-        raise TypeError(f"{name} must be bytes-like")
-    return bytes(value)
+def ht_coords(j):
+    gi0 = j
+    tree0, leaf0 = gi0 >> H_L0, gi0 & ((1 << H_L0) - 1)
+    gi1 = tree0
+    tree1, leaf1 = gi1 >> H_L1, gi1 & ((1 << H_L1) - 1)
+    gi2 = tree1
+    tree2, leaf2 = 0, gi2 & ((1 << H_L2) - 1)
+    return (gi0, gi1, gi2), (tree0, tree1, tree2), (leaf0, leaf1, leaf2)
 
 
-def _check_len(name, value, expected):
-    out = _to_bytes(name, value)
-    if len(out) != expected:
-        raise ValueError(f"{name} must be {expected} bytes, got {len(out)}")
-    return out
+def fold_h_commit(pub_w, j, roots):
+    mid = [
+        b3.keyed_xof_block(pub_w, b"".join(roots[4 * q : 4 * q + 4]), t_h_commit(j, 0, q))[:N]
+        for q in range(4)
+    ]
+    return b3.keyed_xof_block(pub_w, b"".join(mid), t_h_commit(j, 1, 0))[:N]
 
 
-def frame_context(ctx):
-    ctx = _to_bytes("ctx", ctx)
-    if len(ctx) > MAX_CONTEXT_LEN:
-        raise ValueError(f"context length {len(ctx)} exceeds {MAX_CONTEXT_LEN} bytes")
-    return bytes([len(ctx)]) + ctx
+def fold_wots_otk(pub_w, layer, gi, pk64):
+    mid16 = [
+        b3.keyed_xof_block(pub_w, b"".join(pk64[4 * q : 4 * q + 4]), t_wots_otk(layer, gi, 0, q))[:N]
+        for q in range(16)
+    ]
+    mid4 = [
+        b3.keyed_xof_block(pub_w, b"".join(mid16[4 * q : 4 * q + 4]), t_wots_otk(layer, gi, 1, q))[:N]
+        for q in range(4)
+    ]
+    return b3.keyed_xof_block(pub_w, b"".join(mid4), t_wots_otk(layer, gi, 2, 0))[:N]
 
 
-def tweak(kind, layer=0, tree=0, leaf=0, a=0, b=0):
+def wots_pk_leaf(sk_w, pub_w, layer, gi):
+    pk64 = []
+    for pair in range(WOTS_PAIRS):
+        raw = b3.keyed_xof_block(sk_w, b"", t_wots_prf(layer, gi, pair))
+        for k in range(2):
+            c = 2 * pair + k
+            cur = raw[k * N : (k + 1) * N]
+            for step in range(WOTS_STEPS):
+                cur = b3.keyed_xof_block(pub_w, cur, t_wots_chain(layer, gi, c, step))[:N]
+            pk64.append(cur)
+    return fold_wots_otk(pub_w, layer, gi, pk64)
+
+
+def verify(vk, message, sig):
+    """Verify a 6,240-byte BLINCS-128 (0x60) signature using pure standard BLAKE3."""
+    if len(vk) != SIGNET_ID_LEN or len(sig) != IMPRINT_LEN:
+        return False
+    pk_seed, root = vk[:N], vk[N:]
+    pub_w = b3.key_words(expand_pub_key(pk_seed))
+    k_v = b3.keyed_xof_block(pub_w, root, t_k_v())
+    kv_w = b3.key_words(k_v)
+
+    r = sig[0:32]
+    ctr_f = struct.unpack_from("<I", sig, 32)[0]
+    ctr_w = list(struct.unpack_from("<3I", sig, 36))
+    if any(c >= CTR_W_LIMIT for c in ctr_w):
+        return False
+    ckpts = [sig[48 + 16 * i : 48 + 16 * (i + 1)] for i in range(4)]
+
+    k_1 = b3.keyed_xof_block(kv_w, r, t_k_1())
+    mu = b3.keyed_hash(k_1, message)
+    x0 = b3.keyed_xof_block(kv_w, mu, t_h_subset(ctr_f))
+    parsed = parse_subset(x0)
+    if parsed is None:
+        return False
+    j, fors_idx = parsed
+    gi, tree, leaf = ht_coords(j)
+
+    # FORS leaves
+    cur_fors = []
+    for m in range(FORS_K):
+        raw_leaf = sig[112 + 16 * m : 112 + 16 * (m + 1)]
+        cur_fors.append(b3.keyed_xof_block(pub_w, raw_leaf, t_fors_leaf(j, m * FORS_T + fors_idx[m]))[:N])
+
+    # WOTS+C verification for layers 0, 1, 2
+    ht_leaves = []
+    for l in range(3):
+        hw = b3.keyed_xof_block(pub_w, ckpts[l], t_h_wots(l, gi[l], ctr_w[l]))[:N]
+        digits, total = decode_wots_digits(hw)
+        if total != WOTS_SIGMA:
+            return False
+        pk64 = []
+        base_off = 368 + l * 1024
+        for c in range(WOTS_LEN):
+            cur = sig[base_off + 16 * c : base_off + 16 * (c + 1)]
+            start_step = WOTS_STEPS - digits[c]
+            for step in range(start_step, WOTS_STEPS):
+                cur = b3.keyed_xof_block(pub_w, cur, t_wots_chain(l, gi[l], c, step))[:N]
+            pk64.append(cur)
+        ht_leaves.append(fold_wots_otk(pub_w, l, gi[l], pk64))
+
+    # 9 lockstep wave-major Merkle sibling rows
+    cur_l0, cur_l1, cur_l2_lo, cur_l2_hi = ht_leaves[0], ht_leaves[1], ht_leaves[2], ckpts[3]
+    pos = 3440
+
+    def take_sib():
+        nonlocal pos
+        s = sig[pos : pos + N]
+        pos += N
+        return s
+
+    for w in range(FORS_A):
+        h = w + 1
+        for m in range(FORS_K):
+            sib = take_sib()
+            idx = fors_idx[m] >> w
+            pair = (cur_fors[m] + sib) if (idx & 1) == 0 else (sib + cur_fors[m])
+            u_global = (m << (FORS_A - 1 - w)) + (idx >> 1)
+            cur_fors[m] = b3.keyed_xof_block(pub_w, pair, t_fors_node(j, h, u_global))[:N]
+        if w < H_L0:
+            sib = take_sib()
+            idx = leaf[0] >> w
+            pair = (cur_l0 + sib) if (idx & 1) == 0 else (sib + cur_l0)
+            cur_l0 = b3.keyed_xof_block(pub_w, pair, t_ht_node(0, tree[0], h, idx >> 1))[:N]
+        if w < H_L1:
+            sib = take_sib()
+            idx = leaf[1] >> w
+            pair = (cur_l1 + sib) if (idx & 1) == 0 else (sib + cur_l1)
+            cur_l1 = b3.keyed_xof_block(pub_w, pair, t_ht_node(1, tree[1], h, idx >> 1))[:N]
+        if w < TOP_LOW_H:
+            sib = take_sib()
+            idx = leaf[2] >> w
+            pair = (cur_l2_lo + sib) if (idx & 1) == 0 else (sib + cur_l2_lo)
+            cur_l2_lo = b3.keyed_xof_block(pub_w, pair, t_ht_node(2, 0, h, idx >> 1))[:N]
+        if w < TOP_HIGH_H:
+            sib = take_sib()
+            hi_h = TOP_LOW_H + w
+            idx = leaf[2] >> hi_h
+            pair = (cur_l2_hi + sib) if (idx & 1) == 0 else (sib + cur_l2_hi)
+            cur_l2_hi = b3.keyed_xof_block(pub_w, pair, t_ht_node(2, 0, hi_h + 1, idx >> 1))[:N]
+
+    assert pos == IMPRINT_LEN
+    computed_val0 = fold_h_commit(pub_w, j, cur_fors)
     return (
-        bytes([kind, layer])
-        + tree.to_bytes(6, "little")
-        + leaf.to_bytes(2, "little")
-        + a.to_bytes(2, "little")
-        + b.to_bytes(4, "little")
+        computed_val0 == ckpts[0]
+        and cur_l0 == ckpts[1]
+        and cur_l1 == ckpts[2]
+        and cur_l2_lo == ckpts[3]
+        and cur_l2_hi == root
     )
 
 
-def H(key, t, data=b""):
-    return blake3.keyed_hash(key, t + data)[:N]
+def verify_sig_from_seed_partial(seed, opt_rand, message, vk, sig):
+    """Independent pure-Python end-to-end verification of a Rust-generated signature:
+    re-derives S, pk_seed, K_salt, R, K_1, mu, normative smallest ctr_f, normative smallest
+    ctr_w[0..3], all 16 FORS raw leaves, all 3 WOTS+C signatures, AND verifies the full wire."""
+    sk_w = b3.key_words(b3.derive_key(CTX_SECRET_SEED, seed))
+    pk_seed = b3.derive_key(CTX_PUBLIC_SEED, seed)[:N]
+    assert vk[:N] == pk_seed, "pk_seed mismatch"
+    pub_w = b3.key_words(expand_pub_key(pk_seed))
+    k_v = b3.keyed_xof_block(pub_w, vk[N:], t_k_v())
+    kv_w = b3.key_words(k_v)
 
+    k_salt = b3.keyed_xof_block(sk_w, vk + opt_rand, t_kdf_salt())
+    r = b3.keyed_hash(k_salt, message)
+    assert sig[0:32] == r, "salt R mismatch"
 
-def chain(public, layer, tree, leaf, c, value, start, steps):
-    for step in range(start, start + steps):
-        value = H(public, tweak(KIND_CHAIN, layer, tree, leaf, c, step), value)
-    return value
+    k_1 = b3.keyed_xof_block(kv_w, r, t_k_1())
+    mu = b3.keyed_hash(k_1, message)
 
+    # Check ctr_f is the EXACT normative smallest valid counter!
+    ctr_f = struct.unpack_from("<I", sig, 32)[0]
+    for c in range(ctr_f):
+        assert parse_subset(b3.keyed_xof_block(kv_w, mu, t_h_subset(c))) is None, f"smaller ctr_f={c} < {ctr_f} existed!"
+    parsed = parse_subset(b3.keyed_xof_block(kv_w, mu, t_h_subset(ctr_f)))
+    assert parsed is not None, "ctr_f invalid"
+    j, fors_idx = parsed
+    gi, _, _ = ht_coords(j)
 
-def read_bits(digest, bit_off, width):
-    val = int.from_bytes(digest, "little")
-    return (val >> bit_off) & ((1 << width) - 1)
+    # Check all 16 FORS raw leaves match 0x4 FORS_PRF!
+    for m in range(FORS_K):
+        leaf = m * FORS_T + fors_idx[m]
+        raw_pair = b3.keyed_xof_block(sk_w, b"", t_fors_prf(j, leaf >> 1))
+        want_leaf = raw_pair[0:16] if (leaf & 1) == 0 else raw_pair[16:32]
+        assert sig[112 + 16 * m : 112 + 16 * (m + 1)] == want_leaf, f"FORS raw leaf {m} mismatch"
 
+    # Check ctr_w[0..3] are EXACT normative smallest valid counters AND WOTS sigs match!
+    ckpts = [sig[48 + 16 * i : 48 + 16 * (i + 1)] for i in range(4)]
+    ctr_w = list(struct.unpack_from("<3I", sig, 36))
+    for l in range(3):
+        for c in range(ctr_w[l]):
+            _, s = decode_wots_digits(b3.keyed_xof_block(pub_w, ckpts[l], t_h_wots(l, gi[l], c))[:N])
+            assert s != WOTS_SIGMA, f"layer {l}: smaller ctr_w={c} < {ctr_w[l]} existed!"
+        digits, total = decode_wots_digits(b3.keyed_xof_block(pub_w, ckpts[l], t_h_wots(l, gi[l], ctr_w[l]))[:N])
+        assert total == WOTS_SIGMA
+        base_off = 368 + l * 1024
+        for pair in range(WOTS_PAIRS):
+            raw = b3.keyed_xof_block(sk_w, b"", t_wots_prf(l, gi[l], pair))
+            for k in range(2):
+                c = 2 * pair + k
+                cur = raw[k * N : (k + 1) * N]
+                for step in range(WOTS_STEPS - digits[c]):
+                    cur = b3.keyed_xof_block(pub_w, cur, t_wots_chain(l, gi[l], c, step))[:N]
+                assert sig[base_off + 16 * c : base_off + 16 * (c + 1)] == cur, f"WOTS L{l} c={c} mismatch"
 
-def hex_unrank(idx):
-    """Map idx in 0..376 bijectively to (a, b, c) in {0..23}^3 with a + b + c = 42."""
-    if not (0 <= idx < UPORS_C):
-        raise ValueError(f"hex_unrank index {idx} out of range")
-    rem_idx = idx
-    for a in range(UPORS_STEPS + 1):
-        rem = UPORS_SUM - a
-        if rem < 0:
-            break
-        b_lo = max(0, rem - UPORS_STEPS)
-        b_hi = min(rem, UPORS_STEPS)
-        if b_hi < b_lo:
-            continue
-        length = b_hi - b_lo + 1
-        if rem_idx < length:
-            b = b_lo + rem_idx
-            return (a, b, rem - b)
-        rem_idx -= length
-    raise RuntimeError("hex_unrank exhausted")
-
-
-def count_octopus_sibs(sorted_leaves):
-    cur = list(sorted_leaves)
-    sibs = 0
-    for _ in range(UPORS_HEIGHT):
-        nxt = []
-        i = 0
-        while i < len(cur):
-            x = cur[i]
-            if i + 1 < len(cur) and (x ^ 1) == cur[i + 1]:
-                nxt.append(x >> 1)
-                i += 2
-            else:
-                sibs += 1
-                nxt.append(x >> 1)
-                i += 1
-        cur = nxt
-    return sibs
-
-
-def parse_select_digest(digest):
-    leaves = sorted(read_bits(digest, i * UPORS_HEIGHT, UPORS_HEIGHT) for i in range(UPORS_K))
-    if any(leaves[i] == leaves[i + 1] for i in range(UPORS_K - 1)):
-        return None
-    sibs = count_octopus_sibs(leaves)
-    if sibs > UPORS_M_MAX:
-        return None
-    x = int.from_bytes(digest[19:32], "little")
-    if x >= UPORS_CODE_LIMIT:
-        return None
-    r = x % UPORS_CODE_MOD
-    codewords = []
-    for _ in range(UPORS_K):
-        codewords.append(hex_unrank(r % UPORS_C))
-        r //= UPORS_C
-    leaf_addr = int.from_bytes(digest[13:19], "little")
-    return leaf_addr, leaves, sibs, codewords
-
-
-def chain_leaf(secret, public, layer, tree, leaf, num_chains, max_steps):
-    ends = []
-    for c in range(num_chains):
-        slot = leaf * num_chains + c
-        s = H(secret, tweak(KIND_CHAIN_SECRET, layer, tree, 0, 0, slot))
-        ends.append(chain(public, layer, tree, leaf, c, s, 0, max_steps))
-    return H(public, tweak(KIND_ONE_TIME_KEY, layer, tree, leaf), b"".join(ends))
-
-
-def merkle_tree(public, layer, tree, leaves):
-    levels = [list(leaves)]
-    level = 1
-    while len(levels[-1]) > 1:
-        cur = levels[-1]
-        nxt = [
-            H(public, tweak(KIND_NODE, layer, tree, 0, level, p), cur[2 * p] + cur[2 * p + 1])
-            for p in range(len(cur) // 2)
-        ]
-        levels.append(nxt)
-        level += 1
-    return levels
-
-
-def verify_merkle_path(public, layer, tree, height, leaf, cur, auth_bytes):
-    idx = leaf
-    for level in range(1, height + 1):
-        sib = auth_bytes[(level - 1) * N : level * N]
-        pair = cur + sib if idx % 2 == 0 else sib + cur
-        idx //= 2
-        cur = H(public, tweak(KIND_NODE, layer, tree, 0, level, idx), pair)
-    return cur
-
-
-def content_framed(content_key, salt, framed_ctx, message):
-    msg_key = blake3.keyed_hash(content_key, salt + framed_ctx)
-    return salt + blake3.keyed_hash(msg_key, message)
-
-
-def content(content_key, salt, ctx, message):
-    return content_framed(content_key, salt, frame_context(ctx), message)
-
-
-def generate_seed(local, os_bytes):
-    local = _check_len("local", local, 32)
-    os_bytes = _check_len("os", os_bytes, 32)
-    return blake3.derive_key(CTX_GENERATE_SIGNET, local + os_bytes)
-
-
-def mix_pool(prior_salt, system, pid, clock):
-    system = _check_len("system", system, 32)
-    clock = _to_bytes("clock", clock)
-    if not isinstance(pid, int) or isinstance(pid, bool) or not (0 <= pid < 1 << 32):
-        raise ValueError("pid must be a u32")
-    if prior_salt is None:
-        prefix = b"\x00"
-    else:
-        prior = _check_len("prior_salt", prior_salt, 32)
-        prefix = bytes([32]) + prior
-    material = prefix + system + pid.to_bytes(4, "little") + clock
-    return blake3.derive_key(CTX_MIX, material)
-
-
-def expand_pool(pool):
-    pool = _check_len("pool", pool, 32)
-    return (
-        blake3.derive_key(CTX_NEXT_SEED, pool),
-        blake3.derive_key(CTX_RUN_KEY, pool),
-        blake3.derive_key(CTX_KEYGEN_KEY, pool),
-    )
-
-
-def draw(key, count):
-    key = _check_len("key", key, 32)
-    if not isinstance(count, int) or isinstance(count, bool) or not (0 <= count < 1 << 64):
-        raise ValueError("count must be a u64")
-    return blake3.keyed_hash(key, count.to_bytes(8, "little"))
-
-
-class SignetId:
-    def __init__(self, id_bytes):
-        id_bytes = _check_len("signet id", id_bytes, 2 * N)
-        self.bytes = id_bytes
-        self.public_seed, self.root = id_bytes[:N], id_bytes[N:]
-        self.public = blake3.derive_key(CTX_PUBLIC_HASH, self.public_seed)
-        self.content_key = blake3.derive_key(CTX_CONTENT, self.bytes)
-
-    def verify(self, ctx, message, imprint):
-        framed_ctx = frame_context(ctx)
-        message = _to_bytes("message", message)
-        imprint = _to_bytes("imprint", imprint)
-        if len(imprint) != IMPRINT_LEN:
-            return False
-        salt, randomizer, at = imprint[:N], imprint[N : 2 * N], 2 * N
-        short = content_framed(self.content_key, salt, framed_ctx, message)
-        d_seed = blake3.keyed_hash(self.public, tweak(KIND_MESSAGE) + randomizer + self.root + short + framed_ctx)
-
-        # U-PORS verification (height-11 single tree + Octopus multi-proof)
-        ctr_ft = int.from_bytes(imprint[at : at + UPORS_CTR_LEN], "little")
-        at += UPORS_CTR_LEN
-        d_sel = blake3.keyed_hash(self.public, tweak(KIND_FEW_SELECT, UPORS_LAYER) + d_seed + ctr_ft.to_bytes(4, "little"))
-        parsed = parse_select_digest(d_sel)
-        if parsed is None:
-            return False
-        leaf_addr, leaves, expected_sibs, codewords = parsed
-
-        cur_val = []
-        for leaf, cw in zip(leaves, codewords):
-            ends = []
-            for c, d in enumerate(cw):
-                val = imprint[at : at + N]
-                at += N
-                ends.append(chain(self.public, UPORS_LAYER, leaf_addr, leaf, c, val, d, UPORS_STEPS - d))
-            cur_val.append(H(self.public, tweak(KIND_ONE_TIME_KEY, UPORS_LAYER, leaf_addr, leaf), b"".join(ends)))
-
-        octo_bytes = imprint[at : at + UPORS_M_MAX * N]
-        at += UPORS_M_MAX * N
-        cur_idx = list(leaves)
-        sib_cursor = 0
-        for level in range(1, UPORS_HEIGHT + 1):
-            nxt_idx, nxt_val = [], []
-            i = 0
-            while i < len(cur_idx):
-                x = cur_idx[i]
-                p = x >> 1
-                tw = tweak(KIND_NODE, UPORS_LAYER, leaf_addr, 0, level, p)
-                if i + 1 < len(cur_idx) and (x ^ 1) == cur_idx[i + 1]:
-                    pair = cur_val[i] + cur_val[i + 1]
-                    i += 2
-                else:
-                    sib = octo_bytes[sib_cursor * N : (sib_cursor + 1) * N]
-                    sib_cursor += 1
-                    pair = cur_val[i] + sib if (x & 1) == 0 else sib + cur_val[i]
-                    i += 1
-                nxt_idx.append(p)
-                nxt_val.append(H(self.public, tw, pair))
-            cur_idx, cur_val = nxt_idx, nxt_val
-        if sib_cursor != expected_sibs:
-            return False
-        pad = octo_bytes[sib_cursor * N :]
-        if not hmac.compare_digest(pad, bytes(len(pad))):
-            return False
-        node = cur_val[0]
-
-        # Hypertree verification (13+7+7+7+7+7 WOTS+C)
-        addr = leaf_addr
-        for layer in range(LAYERS):
-            h_l = TOP_HEIGHT if layer == LAYERS - 1 else LOW_HEIGHT
-            leaf = addr & ((1 << h_l) - 1)
-            tree = addr >> h_l
-            ctr_l = int.from_bytes(imprint[at : at + WOTS_CTR_LEN], "little")
-            at += WOTS_CTR_LEN
-            h_msg = blake3.keyed_hash(
-                self.public,
-                tweak(KIND_ONE_TIME_MSG, layer, tree, leaf) + node + ctr_l.to_bytes(4, "little"),
-            )
-            ds = decode_wots_c(h_msg)
-            if ds is None:
-                return False
-            ends = []
-            for c, d in enumerate(ds):
-                val = imprint[at : at + N]
-                at += N
-                ends.append(chain(self.public, layer, tree, leaf, c, val, d, WOTS_STEPS - d))
-            cur = H(self.public, tweak(KIND_ONE_TIME_KEY, layer, tree, leaf), b"".join(ends))
-            auth = imprint[at : at + h_l * N]
-            at += h_l * N
-            node = verify_merkle_path(self.public, layer, tree, h_l, leaf, cur, auth)
-            addr = tree
-        return at == IMPRINT_LEN and hmac.compare_digest(node, self.root)
-
-
-class Signet:
-    def __init__(self, seed):
-        seed = _check_len("seed", seed, 32)
-        self.secret = blake3.derive_key(CTX_SECRET_VALUES, seed)
-        self.salt_key = blake3.derive_key(CTX_CONTENT_SALT, seed)
-        self.randomizer_key = blake3.derive_key(CTX_RANDOMIZER, seed)
-        public_seed = blake3.derive_key(CTX_PUBLIC_SEED, seed)[:N]
-        self.public = blake3.derive_key(CTX_PUBLIC_HASH, public_seed)
-
-        top_leaves = [chain_leaf(self.secret, self.public, LAYERS - 1, 0, leaf, WOTS_N, WOTS_STEPS) for leaf in range(TOP_LEAVES)]
-        self.top_levels = merkle_tree(self.public, LAYERS - 1, 0, top_leaves)
-        self.id = SignetId(public_seed + self.top_levels[-1][0])
-
-    def imprint(self, ctx, message, draw_bytes):
-        framed_ctx = frame_context(ctx)
-        message = _to_bytes("message", message)
-        draw_bytes = _check_len("draw", draw_bytes, 32)
-        public, sid = self.public, self.id
-        salt = blake3.keyed_hash(self.salt_key, draw_bytes)[:N]
-        short = content_framed(sid.content_key, salt, framed_ctx, message)
-        randomizer = blake3.keyed_hash(self.randomizer_key, short + framed_ctx)[:N]
-        d_seed = blake3.keyed_hash(public, tweak(KIND_MESSAGE) + randomizer + sid.root + short + framed_ctx)
-
-        for ctr_ft in range(1 << 32):
-            d_sel = blake3.keyed_hash(public, tweak(KIND_FEW_SELECT, UPORS_LAYER) + d_seed + ctr_ft.to_bytes(4, "little"))
-            parsed = parse_select_digest(d_sel)
-            if parsed is not None:
-                leaf_addr, leaves, _, codewords = parsed
-                break
-        else:
-            raise RuntimeError("u32 ctr_ft exhausted")
-
-        out = bytearray(salt + randomizer + ctr_ft.to_bytes(4, "little"))
-
-        # U-PORS tree + Octopus siblings
-        upors_leaves = [chain_leaf(self.secret, public, UPORS_LAYER, leaf_addr, i, UPORS_N, UPORS_STEPS) for i in range(UPORS_LEAVES)]
-        upors_levels = merkle_tree(public, UPORS_LAYER, leaf_addr, upors_leaves)
-        for leaf, cw in zip(leaves, codewords):
-            for c, d in enumerate(cw):
-                s = H(self.secret, tweak(KIND_CHAIN_SECRET, UPORS_LAYER, leaf_addr, 0, 0, leaf * UPORS_N + c))
-                out += chain(public, UPORS_LAYER, leaf_addr, leaf, c, s, 0, d)
-        cur_idx = list(leaves)
-        octo_sibs = []
-        for level in range(UPORS_HEIGHT):
-            nxt = []
-            i = 0
-            while i < len(cur_idx):
-                x = cur_idx[i]
-                if i + 1 < len(cur_idx) and (x ^ 1) == cur_idx[i + 1]:
-                    nxt.append(x >> 1)
-                    i += 2
-                else:
-                    octo_sibs.append(upors_levels[level][x ^ 1])
-                    nxt.append(x >> 1)
-                    i += 1
-            cur_idx = nxt
-        for s in octo_sibs:
-            out += s
-        out += bytes((UPORS_M_MAX - len(octo_sibs)) * N)
-        node = upors_levels[-1][0]
-
-        # Hypertree 13+7+7+7+7+7 WOTS+C
-        addr = leaf_addr
-        for layer in range(LAYERS):
-            h_l = TOP_HEIGHT if layer == LAYERS - 1 else LOW_HEIGHT
-            leaf = addr & ((1 << h_l) - 1)
-            tree = addr >> h_l
-            for ctr_l in range(1 << 24):
-                h_msg = blake3.keyed_hash(public, tweak(KIND_ONE_TIME_MSG, layer, tree, leaf) + node + ctr_l.to_bytes(4, "little"))
-                ds = decode_wots_c(h_msg)
-                if ds is not None:
-                    break
-            else:
-                raise RuntimeError("WOTS+C u24 counter exhausted")
-            out += ctr_l.to_bytes(WOTS_CTR_LEN, "little")
-            for c, d in enumerate(ds):
-                s = H(self.secret, tweak(KIND_CHAIN_SECRET, layer, tree, 0, 0, leaf * WOTS_N + c))
-                out += chain(public, layer, tree, leaf, c, s, 0, d)
-            if layer == LAYERS - 1:
-                levels = self.top_levels
-            else:
-                layer_leaves = [chain_leaf(self.secret, public, layer, tree, i, WOTS_N, WOTS_STEPS) for i in range(LOW_LEAVES)]
-                levels = merkle_tree(public, layer, tree, layer_leaves)
-            for level in range(h_l):
-                out += levels[level][(leaf >> level) ^ 1]
-            node = levels[-1][0]
-            addr = tree
-        if len(out) != IMPRINT_LEN:
-            raise RuntimeError(f"unexpected imprint length {len(out)}")
-        return bytes(out)
-
-
-def main(argv):
-    if len(argv) == 6 and argv[1] == "verify":
-        sid = SignetId(bytes.fromhex(argv[2]))
-        ctx = bytes.fromhex(argv[3])
-        msg = open(argv[4], "rb").read()
-        imp = open(argv[5], "rb").read()
-        ok = sid.verify(ctx, msg, imp)
-        print("VALID" if ok else "INVALID")
-        return 0 if ok else 1
-    if len(argv) == 7 and argv[1] == "imprint":
-        signet = Signet(bytes.fromhex(argv[2]))
-        draw_bytes = bytes.fromhex(argv[3])
-        ctx = bytes.fromhex(argv[4])
-        msg = open(argv[5], "rb").read()
-        imp = signet.imprint(ctx, msg, draw_bytes)
-        open(argv[6], "wb").write(imp)
-        print(signet.id.bytes.hex())
-        return 0
-    print(f"usage: {argv[0]} verify <signet_id_hex> <ctx_hex> <msg_path> <imprint_path>", file=sys.stderr)
-    print(f"       {argv[0]} imprint <test_seed_hex> <draw_hex> <ctx_hex> <msg_path> <imprint_out_path>", file=sys.stderr)
-    return 2
+    # Full Merkle + checkpoint + root verification
+    assert verify(vk, message, sig), "full Python verify failed"
+    return True
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    import json
+
+    if len(sys.argv) == 2 and sys.argv[1].endswith(".json"):
+        data = json.load(open(sys.argv[1]))
+        assert data["pid"] == f"0x{PID:02x}"
+        assert data["suite"] == SUITE_NAME
+        for i, v in enumerate(data["vectors"]):
+            seed = bytes.fromhex(v["seed"])
+            opt_rand = bytes.fromhex(v["opt_rand"])
+            msg = bytes.fromhex(v["message"])
+            vk = bytes.fromhex(v["vk"])
+            sig = bytes.fromhex(v["sig"])
+            verify_sig_from_seed_partial(seed, opt_rand, msg, vk, sig)
+            # Negative check: flipping any section byte fails verify
+            for off in (0, 32, 36, 48, 64, 80, 96, 112, 368, 1392, 2416, 3440, 5680, 5984, 6239):
+                bad = bytearray(sig)
+                bad[off] ^= 0x01
+                assert not verify(vk, msg, bytes(bad)), f"vector {i} accepted bit flip at {off}"
+            print(f"OK vector {i} (msg_len={len(msg)}): full Python standard-BLAKE3 oracle + smallest-ctr + 15 negative flips PASSED!")
+    else:
+        print("Usage: python3 reference/blincs.py <kat.json>")

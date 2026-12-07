@@ -1,0 +1,15 @@
+[package]
+name = "blincs-verify"
+version = "0.1.0"
+edition = "2024"
+description = "Standalone #![no_std], zero-alloc, zero-ROM-table verifier for BLINCS-128 (PID = 0x60) signatures."
+repository = "https://github.com/servil-software-factory/blincs"
+license = "MIT OR Apache-2.0 OR TGPPL-1.0" # OR BOSL-1.0, see LICENSE-BOSL.txt
+readme = "../../README.md"
+exclude = ["/tests"]
+
+[dependencies]
+blake3-servil-core = { version = "=0.17.0", default-features = false }
+
+[lints]
+workspace = true

@@ -1,19 +1,67 @@
-use crate::params::{CTX_KEYGEN_KEY, CTX_MIX, CTX_NEXT_SEED, CTX_RUN_KEY, N, derive_key, ensure_init, first_n, keyed};
+use crate::params::{CTX_KEYGEN_KEY, CTX_MIX, CTX_NEXT_SEED, CTX_RUN_KEY, N, derive_key, ensure_init, first_n};
+use blake3_servil_core::{Mode, convenience};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::hash::{Hash, Hasher};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Instant;
 
 pub(crate) const SEED_FILE_LEN: usize = 32;
 
-/// Fill 32 bytes from the OS cryptographic randomness source (`getrandom(2)` on Linux, `getentropy` on macOS).
+/// Fill 32 bytes from the OS cryptographic randomness source (`getrandom(2)` on Linux,
+/// `getentropy(2)` on macOS). Fails closed on any error or incomplete fill.
+#[allow(unsafe_code)]
 pub(crate) fn read_os_randomness() -> io::Result<[u8; 32]> {
     let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|e| io::Error::other(format!("OS randomness failed: {e}")))?;
-    Ok(bytes)
+
+    #[cfg(target_os = "linux")]
+    {
+        // Sound: standard Linux libc `getrandom(2)` signature (`ssize_t getrandom(void *, size_t, unsigned int)`).
+        unsafe extern "C" {
+            fn getrandom(buf: *mut u8, buflen: usize, flags: u32) -> isize;
+        }
+        let mut filled = 0usize;
+        while filled < bytes.len() {
+            let rem = bytes.len() - filled;
+            // Sound: `bytes[filled..]` is valid writable memory of length `rem`; `flags = 0`
+            // blocks only until the kernel CSPRNG is initialized.
+            let n = unsafe { getrandom(bytes.as_mut_ptr().add(filled), rem, 0) };
+            if n < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(err);
+            }
+            let got = usize::try_from(n).expect("checked n >= 0");
+            if got == 0 || got > rem {
+                return Err(io::Error::other("OS getrandom(2) returned invalid byte count"));
+            }
+            filled += got;
+        }
+        Ok(bytes)
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        // Sound: standard macOS libSystem `getentropy(2)` signature (`int getentropy(void *, size_t)`).
+        unsafe extern "C" {
+            fn getentropy(buf: *mut u8, buflen: usize) -> i32;
+        }
+        // Sound: `bytes` is valid writable memory of length 32 (<= 256, the macOS `getentropy` limit).
+        let rc = unsafe { getentropy(bytes.as_mut_ptr(), bytes.len()) };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(bytes)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        compile_error!("signet `std` requires Linux (`getrandom(2)`) or macOS (`getentropy(2)`); for bare-metal targets build with `default-features = false`")
+    }
 }
 
 /// Capture opaque local diversification bytes from the system monotonic clock (`Instant::hash`).
@@ -74,11 +122,33 @@ pub(crate) fn read_exact_seed(file: &mut impl Read) -> io::Result<[u8; SEED_FILE
     Ok(buf[..SEED_FILE_LEN].try_into().unwrap())
 }
 
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "riscv64")))]
+const O_NOFOLLOW: i32 = 0o0040_0000;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const O_NOFOLLOW: i32 = 0o0010_0000;
+#[cfg(target_os = "macos")]
+const O_NOFOLLOW: i32 = 0x0100;
+
+#[cfg(target_os = "linux")]
+const ELOOP: i32 = 40;
+#[cfg(target_os = "macos")]
+const ELOOP: i32 = 62;
+
 fn open_private_regular_file(path: &Path) -> io::Result<File> {
-    if fs::symlink_metadata(path)?.file_type().is_symlink() {
-        return Err(io::Error::new(ErrorKind::InvalidInput, "Signet randomness state path must not be a symlink"));
-    }
-    let file = File::open(path)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(path).map_err(|e| {
+            if e.raw_os_error() == Some(ELOOP) { io::Error::new(ErrorKind::InvalidInput, "Signet randomness state path must not be a symlink") } else { e }
+        })?
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let file = {
+        if fs::symlink_metadata(path)?.file_type().is_symlink() {
+            return Err(io::Error::new(ErrorKind::InvalidInput, "Signet randomness state path must not be a symlink"));
+        }
+        File::open(path)?
+    };
     let meta = file.metadata()?;
     if !meta.file_type().is_file() {
         return Err(io::Error::new(ErrorKind::InvalidInput, "Signet randomness state path must be a regular file"));
@@ -128,27 +198,26 @@ fn write_temp_seed(tmp: &Path, seed: &[u8; SEED_FILE_LEN], sync: bool) -> io::Re
     Ok(())
 }
 
-/// Lock-free per-process signer randomness backed by a single private 32-byte state file.
-///
-/// On [`Randomness::initialize`], Signet reads the existing 32-byte file, mixes it with OS
-/// randomness (`getrandom`), the process ID, and the monotonic clock, derives an independent
-/// successor state and in-memory keys (preserving forward secrecy on disk), and publishes the
-/// successor atomically via sibling temp file + POSIX `rename` — with no file locks, no blocking,
-/// and no torn reads.
-///
-/// After `initialize` returns, drawing per-imprint randomness computes a keyed BLAKE3 hash over an
-/// in-memory counter (no disk writes, no clock reads, and no system calls).
-///
-/// **Process cloning, `fork()`, and VM snapshots:** never reuse an inherited live `Randomness`
-/// handle after `fork()` (even in a single-threaded process) or after restoring a live VM
-/// snapshot, because cloned processes would share `(run_key, count)`. Re-initialize via
-/// [`Randomness::initialize`] in each child process (after `exec()` in multithreaded POSIX
-/// processes, and only with fresh unshared OS entropy after VM snapshot restore). Provision the
-/// state file once with [`Randomness::create`] inside a private directory owned by the signer user.
-pub struct Randomness {
+struct RatchetState {
     run_key: [u8; 32],
     keygen_key: [u8; 32],
-    count: AtomicU64,
+    count: u64,
+}
+
+/// Thread-safe (`Send + Sync`) per-process signer randomness handle backed by a private 32-byte
+/// state file (`0600` on Unix).
+///
+/// Provision the state file once with [`Randomness::create`], then call [`Randomness::initialize`]
+/// on every process startup (which reads the file, mixes in fresh OS randomness, and atomically
+/// replaces the file with a new 32-byte successor). One `Randomness` handle can be shared across
+/// threads via `Arc` or `&`.
+///
+/// On every signing call, Signet draws 32 fresh bytes from the OS CSPRNG (panicking if the OS
+/// reports an error), mixes them into a ratcheting in-memory key (overwriting the key on every
+/// draw for forward secrecy), and derives per-signature randomness. Re-initialize via
+/// [`Randomness::initialize`] in child processes after `fork()` or after restoring a VM snapshot.
+pub struct Randomness {
+    state: Mutex<RatchetState>,
 }
 
 impl fmt::Debug for Randomness {
@@ -204,27 +273,55 @@ impl Randomness {
             return Err(e);
         }
 
-        Ok(Self { run_key, keygen_key, count: AtomicU64::new(0) })
+        Ok(Self { state: Mutex::new(RatchetState { run_key, keygen_key, count: 0 }) })
     }
 
     #[cfg(test)]
     pub(crate) fn from_keys_at(run_key: [u8; 32], keygen_key: [u8; 32], start: u64) -> Self {
-        Self { run_key, keygen_key, count: AtomicU64::new(start) }
+        Self { state: Mutex::new(RatchetState { run_key, keygen_key, count: start }) }
     }
 
-    fn next_counter(&self) -> u64 {
-        self.count.try_update(Ordering::Relaxed, Ordering::Relaxed, |c| c.checked_add(1)).expect("randomness draw counter exhausted")
+    fn ratchet_draw(&self, for_keygen: bool, os_bytes: [u8; 32]) -> [u8; 32] {
+        ensure_init();
+        let mut st = self.state.lock().expect("randomness state poisoned");
+        let counter = st.count;
+        st.count = st.count.checked_add(1).expect("randomness draw counter exhausted");
+        let mut input = [0u8; 40];
+        input[..32].copy_from_slice(&os_bytes);
+        input[32..40].copy_from_slice(&counter.to_le_bytes());
+        let key = if for_keygen { &mut st.keygen_key } else { &mut st.run_key };
+        let mut out = [0u8; 64];
+        convenience::hash_xof(Mode::Keyed(key), &input).fill(&mut out);
+        key.copy_from_slice(&out[..32]);
+        out[32..64].try_into().unwrap()
     }
 
-    /// Draw a fresh 32-byte per-imprint value from memory alone.
+    pub(crate) fn draw_with_os(&self, os_result: io::Result<[u8; 32]>) -> [u8; 32] {
+        let os_bytes = os_result.expect("Signet: OS cryptographic randomness failed");
+        self.ratchet_draw(false, os_bytes)
+    }
+
+    /// Draw a fresh 32-byte per-imprint `opt_rand` by mixing fresh OS cryptographic randomness
+    /// into the fast-key-erasure ratcheting `run_key`. Panics fail-closed if the OS RNG fails
+    /// (`BLINCS_SPEC.pdf` §5 item 3).
     pub(crate) fn draw(&self) -> [u8; 32] {
-        ensure_init();
-        keyed(&self.run_key, &self.next_counter().to_le_bytes())
+        self.draw_with_os(read_os_randomness())
     }
 
-    /// Draw a domain-separated 32-byte value for [`crate::Signet::generate`].
-    pub(crate) fn draw_for_keygen(&self) -> [u8; 32] {
-        ensure_init();
-        keyed(&self.keygen_key, &self.next_counter().to_le_bytes())
+    /// Draw a domain-separated 32-byte value for [`crate::Signet::generate`], mixing fresh OS
+    /// cryptographic randomness into the ratcheting `keygen_key` and returning any OS RNG error.
+    pub(crate) fn draw_for_keygen(&self) -> io::Result<[u8; 32]> {
+        let os_bytes = read_os_randomness()?;
+        Ok(self.ratchet_draw(true, os_bytes))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn draw_for_keygen_with_os(&self, os_bytes: [u8; 32]) -> [u8; 32] {
+        self.ratchet_draw(true, os_bytes)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_key_snapshot(&self) -> [u8; 32] {
+        self.state.lock().unwrap().run_key
     }
 }
