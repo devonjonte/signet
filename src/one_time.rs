@@ -9,11 +9,11 @@ use crate::params::{
     CKPT_COUNT, CTR_W_LIMIT, FORS_A, FORS_K, FORS_T, H_L0, H_L1, H_L2, HT_LAYERS, HtCoords,
     IMPRINT_LEN, N, PublicKey, SALT_LEN, SecretKey, TOP_HIGH_H, TOP_LOW_H, WAVE_LANES,
     WIRE_CKPTS_OFF, WIRE_CTR_F_OFF, WIRE_CTR_W_OFF, WIRE_FORS_LEAVES_OFF, WIRE_MERKLE_OFF,
-    WIRE_SALT_OFF, WIRE_WOTS_OFF, WOTS_LAYER_LEN, WOTS_LEN, WOTS_PAIRS, WOTS_SIGMA, WOTS_STEPS,
+    WIRE_SALT_OFF, WIRE_WOTS_OFF, WOTS_LAYER_LEN, WOTS_LEN, WOTS_SIGMA, WOTS_STEPS,
     t_fors_leaf, t_fors_node, t_h_subset, t_h_wots, t_ht_node, t_wots_chain, t_wots_otk,
 };
 #[cfg(feature = "std")]
-use crate::params::{HOST_TOP_SLOTS, L2_LEAVES, top_heap_slot};
+use crate::params::{HOST_TOP_SLOTS, L2_LEAVES, WOTS_PAIRS, top_heap_slot};
 
 /// Compute a single WOTS public key leaf in 16 four-chain groups (exact 4-lane Helium MVE quad
 /// width, zero heap, `< 800 B` stack RAM on Cortex-M4/M33/M55).
@@ -150,17 +150,15 @@ pub(crate) fn wots_sign_single(
     ctr_w
 }
 
-/// Host 128-leaf L1D-hot WOTS leaf tile generator (`128` leaves = `4,096` PRF + `8,192` x 3 chains +
-/// `2,688` 4-ary OTK compressions).
+/// Host 64-leaf L1D-hot zero-copy WOTS leaf tile generator (`64` leaves = `2,048` PRF +
+/// `4,096` x 3 chains + `1,344` zero-copy 4-ary OTK compressions).
 #[cfg(feature = "std")]
 struct HostTileScratch {
-    prf: std::vec::Vec<[u8; 32]>,    // 128 * 32 = 4,096 pairs (128 KiB)
-    chains: std::vec::Vec<[u8; N]>,  // 128 * 64 = 8,192 elems (128 KiB)
-    chains2: std::vec::Vec<[u8; N]>, // 128 * 64 = 8,192 elems (128 KiB)
-    ctrs: std::vec::Vec<u64>,        // 8,192 counters (64 KiB)
-    blk64: std::vec::Vec<[u8; 64]>,  // 2,048 64 B blocks (128 KiB)
-    otk_mid: std::vec::Vec<[u8; N]>, // 2,048 elems (32 KiB)
-    pairs32: std::vec::Vec<[u8; 32]>,// 128 pairs (4 KiB)
+    prf: std::vec::Vec<[u8; 32]>,    // 64 * 32 = 2,048 pairs (64 KiB)
+    chains: std::vec::Vec<[u8; N]>,  // 64 * 64 = 4,096 elems (64 KiB)
+    chains2: std::vec::Vec<[u8; N]>, // 64 * 64 = 4,096 elems (64 KiB)
+    ctrs: std::vec::Vec<u64>,        // 4,096 counters (32 KiB)
+    otk_mid: std::vec::Vec<[u8; N]>, // 1,024 elems (16 KiB)
 }
 
 #[cfg(feature = "std")]
@@ -179,9 +177,7 @@ impl HostTileScratch {
             chains: std::vec![[0u8; N]; leaves * WOTS_LEN],
             chains2: std::vec![[0u8; N]; leaves * WOTS_LEN],
             ctrs: std::vec![0u64; leaves * WOTS_LEN],
-            blk64: std::vec![[0u8; 64]; leaves * 16],
             otk_mid: std::vec![[0u8; N]; leaves * 16],
-            pairs32: std::vec![[0u8; 32]; 256],
         }
     }
 
@@ -191,14 +187,12 @@ impl HostTileScratch {
         let total_pairs = count * WOTS_PAIRS;
         let total_chains = count * WOTS_LEN;
 
-        // 1. 0 B WOTS_PRF across all `count` keys in one contiguous counter sweep.
+        // 1. 0 B WOTS_PRF across all `count` keys (zero-copy view as 16 B chain inputs!).
         sk.wots_prf_range(Dispatch::Bulk, layer, gi_start, 0, &mut self.prf[..total_pairs]);
-        for p in 0..total_pairs {
-            self.chains[2 * p].copy_from_slice(&self.prf[p][..N]);
-            self.chains[2 * p + 1].copy_from_slice(&self.prf[p][N..]);
-        }
+        let (prf_elems, rem_p) = self.prf[..total_pairs].as_flattened().as_chunks::<N>();
+        assert!(rem_p.is_empty());
 
-        // 2. 3-step 16 B WOTS chains across all `count * 64` lanes (ping-pong buffers + fast c += 1).
+        // 2. 3-step 16 B WOTS chains across all `count * 64` lanes (zero initial copy + fast c += 1).
         for k in 0..count {
             let gi = gi_start + u32::try_from(k).expect("k < 64");
             let base = k * WOTS_LEN;
@@ -206,63 +200,49 @@ impl HostTileScratch {
                 self.ctrs[base + c] = t_wots_chain(layer, gi, u8::try_from(c).expect("c < 64"), 0);
             }
         }
-        for step in 0..WOTS_STEPS {
-            if step % 2 == 0 {
-                bulk.compress_many_16(&self.chains[..total_chains], &self.ctrs[..total_chains], &mut self.chains2[..total_chains]);
-            } else {
-                bulk.compress_many_16(&self.chains2[..total_chains], &self.ctrs[..total_chains], &mut self.chains[..total_chains]);
-            }
-            if step + 1 < WOTS_STEPS {
-                for ctr in &mut self.ctrs[..total_chains] {
-                    *ctr += 1;
-                }
-            }
+        bulk.compress_many_16(prf_elems, &self.ctrs[..total_chains], &mut self.chains2[..total_chains]);
+        for ctr in &mut self.ctrs[..total_chains] {
+            *ctr += 1;
         }
-        // After 3 steps (step = 0 -> chains2, step = 1 -> chains, step = 2 -> chains2), result sits in `self.chains2`.
-        // 3. 4-ary WOTS_OTK: lvl 0 (16*count), lvl 1 (4*count), lvl 2 (count).
+        bulk.compress_many_16(&self.chains2[..total_chains], &self.ctrs[..total_chains], &mut self.chains[..total_chains]);
+        for ctr in &mut self.ctrs[..total_chains] {
+            *ctr += 1;
+        }
+        bulk.compress_many_16(&self.chains[..total_chains], &self.ctrs[..total_chains], &mut self.chains2[..total_chains]);
+
+        // 3. Zero-copy 4-ary WOTS_OTK: lvl 0 (16*count), lvl 1 (4*count), lvl 2 (count).
         let n0 = count * 16;
         for k in 0..count {
-            let gi = gi_start + u32::try_from(k).expect("k < 128");
+            let gi = gi_start + u32::try_from(k).expect("k < 64");
             for q in 0..16 {
-                let dst = k * 16 + q;
-                let src = k * WOTS_LEN + q * 4;
-                self.blk64[dst][0..16].copy_from_slice(&self.chains2[src]);
-                self.blk64[dst][16..32].copy_from_slice(&self.chains2[src + 1]);
-                self.blk64[dst][32..48].copy_from_slice(&self.chains2[src + 2]);
-                self.blk64[dst][48..64].copy_from_slice(&self.chains2[src + 3]);
-                self.ctrs[dst] = t_wots_otk(layer, gi, 0, u8::try_from(q).expect("q < 16"));
+                self.ctrs[k * 16 + q] = t_wots_otk(layer, gi, 0, u8::try_from(q).expect("q < 16"));
             }
         }
-        bulk.compress_many_64(&self.blk64[..n0], &self.ctrs[..n0], &mut self.otk_mid[..n0]);
+        let (blk0, rem0) = self.chains2[..total_chains].as_flattened().as_chunks::<64>();
+        assert!(rem0.is_empty());
+        bulk.compress_many_64(blk0, &self.ctrs[..n0], &mut self.otk_mid[..n0]);
 
         let n1 = count * 4;
         for k in 0..count {
-            let gi = gi_start + u32::try_from(k).expect("k < 128");
+            let gi = gi_start + u32::try_from(k).expect("k < 64");
             for q in 0..4 {
-                let dst = k * 4 + q;
-                let src = k * 16 + q * 4;
-                self.blk64[dst][0..16].copy_from_slice(&self.otk_mid[src]);
-                self.blk64[dst][16..32].copy_from_slice(&self.otk_mid[src + 1]);
-                self.blk64[dst][32..48].copy_from_slice(&self.otk_mid[src + 2]);
-                self.blk64[dst][48..64].copy_from_slice(&self.otk_mid[src + 3]);
-                self.ctrs[dst] = t_wots_otk(layer, gi, 1, u8::try_from(q).expect("q < 4"));
+                self.ctrs[k * 4 + q] = t_wots_otk(layer, gi, 1, u8::try_from(q).expect("q < 4"));
             }
         }
-        bulk.compress_many_64(&self.blk64[..n1], &self.ctrs[..n1], &mut self.chains[..n1]);
+        let (blk1, rem1) = self.otk_mid[..n0].as_flattened().as_chunks::<64>();
+        assert!(rem1.is_empty());
+        bulk.compress_many_64(blk1, &self.ctrs[..n1], &mut self.chains[..n1]);
 
         for k in 0..count {
-            let gi = gi_start + u32::try_from(k).expect("k < 128");
-            let src = k * 4;
-            self.blk64[k][0..16].copy_from_slice(&self.chains[src]);
-            self.blk64[k][16..32].copy_from_slice(&self.chains[src + 1]);
-            self.blk64[k][32..48].copy_from_slice(&self.chains[src + 2]);
-            self.blk64[k][48..64].copy_from_slice(&self.chains[src + 3]);
+            let gi = gi_start + u32::try_from(k).expect("k < 64");
             self.ctrs[k] = t_wots_otk(layer, gi, 2, 0);
         }
-        bulk.compress_many_64(&self.blk64[..count], &self.ctrs[..count], out);
+        let (blk2, rem2) = self.chains[..n1].as_flattened().as_chunks::<64>();
+        assert!(rem2.is_empty());
+        bulk.compress_many_64(blk2, &self.ctrs[..count], out);
     }
 
-    /// Fold one binary Merkle level `cur[0..2*pairs] -> next[0..pairs]` for `(layer, tree, h, u_base)`.
+    /// Fold one binary Merkle level `cur[0..2*pairs] -> next[0..pairs]` zero-copy.
     #[allow(clippy::too_many_arguments)]
     fn fold_ht_level(
         &mut self,
@@ -277,13 +257,13 @@ impl HostTileScratch {
     ) {
         let pairs = next.len();
         assert_eq!(cur.len(), pairs * 2);
-        for i in 0..pairs {
-            self.pairs32[i][..N].copy_from_slice(&cur[2 * i]);
-            self.pairs32[i][N..].copy_from_slice(&cur[2 * i + 1]);
-            self.ctrs[i] = t_ht_node(layer, tree, h, u16::try_from(u_base + i).expect("u < 32768"));
+        let (pairs32, rem) = cur.as_flattened().as_chunks::<32>();
+        assert!(rem.is_empty());
+        for (i, slot) in self.ctrs[..pairs].iter_mut().enumerate() {
+            *slot = t_ht_node(layer, tree, h, u16::try_from(u_base + i).expect("u < 32768"));
         }
         let eng = if pairs >= 32 { bulk } else { on_core };
-        eng.compress_many_32(&self.pairs32[..pairs], &self.ctrs[..pairs], next);
+        eng.compress_many_32(pairs32, &self.ctrs[..pairs], next);
     }
 }
 
@@ -610,92 +590,97 @@ fn verify_wots_all(
     digits: &[[u8; WOTS_LEN]; HT_LAYERS],
     sig: &[u8; IMPRINT_LEN],
 ) -> [[u8; N]; HT_LAYERS] {
-    let mut chains = [[0u8; N]; HT_LAYERS * WOTS_LEN];
-    for (idx, slot) in chains.iter_mut().enumerate() {
-        let off = WIRE_WOTS_OFF + idx * N;
-        slot.copy_from_slice(&sig[off..off + N]);
+    let mut cnt = [0usize; 4];
+    for l_digits in digits {
+        for &d in l_digits {
+            cnt[usize::from(d)] += 1;
+        }
     }
-    let mut w_in = [[0u8; N]; 64];
-    let mut w_ctr = [0u64; 64];
-    let mut w_dst = [0usize; 64];
-    let mut w_out = [[0u8; N]; 64];
-    for step in 0..WOTS_STEPS {
-        let min_d = WOTS_STEPS - step;
-        let mut count = 0usize;
+    let c3 = cnt[3];
+    let c32 = c3 + cnt[2];
+    let n_nz = c32 + cnt[1];
+    let mut cur_pos = [0usize, c32, c3, 0];
+
+    let mut buf64 = [[0u8; 64]; 48];
+    let mut w_in = [[0u8; N]; HT_LAYERS * WOTS_LEN];
+    let mut w_out = [[0u8; N]; HT_LAYERS * WOTS_LEN];
+    let mut w_ctr = [0u64; HT_LAYERS * WOTS_LEN];
+    let mut w_dst = [0u16; HT_LAYERS * WOTS_LEN];
+    let (wots_chunks, rem) = sig[WIRE_WOTS_OFF..WIRE_WOTS_OFF + HT_LAYERS * WOTS_LEN * N].as_chunks::<N>();
+    assert!(rem.is_empty());
+    {
+        let flat = buf64.as_flattened_mut();
         for (l, l_digits) in digits.iter().enumerate() {
             let l_u8 = u8::try_from(l).expect("l < 3");
             let gi = coords.gi[l];
+            let base = l * WOTS_LEN;
             for (c, &d) in l_digits.iter().enumerate() {
-                if d >= min_d {
-                    let flat = l * WOTS_LEN + c;
-                    w_in[count] = chains[flat];
-                    w_ctr[count] = t_wots_chain(l_u8, gi, u8::try_from(c).expect("c < 64"), step);
-                    w_dst[count] = flat;
-                    count += 1;
-                    if count == 64 {
-                        pub_eng.compress_many_16(&w_in, &w_ctr, &mut w_out);
-                        for k in 0..64 {
-                            chains[w_dst[k]] = w_out[k];
-                        }
-                        count = 0;
-                    }
+                let g_idx = base + c;
+                if d == 0 {
+                    flat[g_idx * N..(g_idx + 1) * N].copy_from_slice(&wots_chunks[g_idx]);
+                } else {
+                    let slot = cur_pos[usize::from(d)];
+                    cur_pos[usize::from(d)] = slot + 1;
+                    w_in[slot] = wots_chunks[g_idx];
+                    w_ctr[slot] = t_wots_chain(l_u8, gi, u8::try_from(c).expect("c < 64"), WOTS_STEPS - d);
+                    w_dst[slot] = u16::try_from(g_idx).expect("g_idx < 192");
                 }
-            }
-        }
-        if count > 0 {
-            pub_eng.compress_many_16(&w_in[..count], &w_ctr[..count], &mut w_out[..count]);
-            for k in 0..count {
-                chains[w_dst[k]] = w_out[k];
             }
         }
     }
 
-    let mut otk_blk = [[0u8; 64]; 48];
-    let mut otk_ctr = [0u64; 48];
-    let mut otk_mid48 = [[0u8; N]; 48];
+    if c3 > 0 {
+        pub_eng.compress_many_16(&w_in[..c3], &w_ctr[..c3], &mut w_out[..c3]);
+        w_in[..c3].copy_from_slice(&w_out[..c3]);
+        for ctr in &mut w_ctr[..c3] {
+            *ctr += 1;
+        }
+    }
+    if c32 > 0 {
+        pub_eng.compress_many_16(&w_in[..c32], &w_ctr[..c32], &mut w_out[..c32]);
+        w_in[..c32].copy_from_slice(&w_out[..c32]);
+        for ctr in &mut w_ctr[..c32] {
+            *ctr += 1;
+        }
+    }
+    if n_nz > 0 {
+        pub_eng.compress_many_16(&w_in[..n_nz], &w_ctr[..n_nz], &mut w_out[..n_nz]);
+        let flat = buf64.as_flattened_mut();
+        for i in 0..n_nz {
+            let g_idx = usize::from(w_dst[i]);
+            flat[g_idx * N..(g_idx + 1) * N].copy_from_slice(&w_out[i]);
+        }
+    }
+
     for l in 0..HT_LAYERS {
         let l_u8 = u8::try_from(l).expect("l < 3");
         let gi = coords.gi[l];
         for q in 0..16 {
-            let dst = l * 16 + q;
-            let src = l * WOTS_LEN + q * 4;
-            otk_blk[dst][0..16].copy_from_slice(&chains[src]);
-            otk_blk[dst][16..32].copy_from_slice(&chains[src + 1]);
-            otk_blk[dst][32..48].copy_from_slice(&chains[src + 2]);
-            otk_blk[dst][48..64].copy_from_slice(&chains[src + 3]);
-            otk_ctr[dst] = t_wots_otk(l_u8, gi, 0, u8::try_from(q).expect("q < 16"));
+            w_ctr[l * 16 + q] = t_wots_otk(l_u8, gi, 0, u8::try_from(q).expect("q < 16"));
         }
     }
-    pub_eng.compress_many_64(&otk_blk, &otk_ctr, &mut otk_mid48);
+    let mut mid48 = [[0u8; N]; 48];
+    pub_eng.compress_many_64(&buf64, &w_ctr[..48], &mut mid48);
 
-    let mut otk_mid12 = [[0u8; N]; 12];
     for l in 0..HT_LAYERS {
         let l_u8 = u8::try_from(l).expect("l < 3");
         let gi = coords.gi[l];
         for q in 0..4 {
-            let dst = l * 4 + q;
-            let src = l * 16 + q * 4;
-            otk_blk[dst][0..16].copy_from_slice(&otk_mid48[src]);
-            otk_blk[dst][16..32].copy_from_slice(&otk_mid48[src + 1]);
-            otk_blk[dst][32..48].copy_from_slice(&otk_mid48[src + 2]);
-            otk_blk[dst][48..64].copy_from_slice(&otk_mid48[src + 3]);
-            otk_ctr[dst] = t_wots_otk(l_u8, gi, 1, u8::try_from(q).expect("q < 4"));
+            w_ctr[l * 4 + q] = t_wots_otk(l_u8, gi, 1, u8::try_from(q).expect("q < 4"));
         }
     }
-    pub_eng.compress_many_64(&otk_blk[..12], &otk_ctr[..12], &mut otk_mid12);
+    let (blk1, rem1) = mid48.as_flattened().as_chunks::<64>();
+    assert!(rem1.is_empty());
+    let mut mid12 = [[0u8; N]; 12];
+    pub_eng.compress_many_64(blk1, &w_ctr[..12], &mut mid12);
 
-    let mut ht_leaves = [[0u8; N]; HT_LAYERS];
-    for l in 0..HT_LAYERS {
-        let l_u8 = u8::try_from(l).expect("l < 3");
-        let gi = coords.gi[l];
-        let src = l * 4;
-        otk_blk[l][0..16].copy_from_slice(&otk_mid12[src]);
-        otk_blk[l][16..32].copy_from_slice(&otk_mid12[src + 1]);
-        otk_blk[l][32..48].copy_from_slice(&otk_mid12[src + 2]);
-        otk_blk[l][48..64].copy_from_slice(&otk_mid12[src + 3]);
-        otk_ctr[l] = t_wots_otk(l_u8, gi, 2, 0);
+    for (l, ctr) in w_ctr.iter_mut().enumerate().take(HT_LAYERS) {
+        *ctr = t_wots_otk(u8::try_from(l).expect("l < 3"), coords.gi[l], 2, 0);
     }
-    pub_eng.compress_many_64(&otk_blk[..HT_LAYERS], &otk_ctr[..HT_LAYERS], &mut ht_leaves);
+    let (blk2, rem2) = mid12.as_flattened().as_chunks::<64>();
+    assert!(rem2.is_empty());
+    let mut ht_leaves = [[0u8; N]; HT_LAYERS];
+    pub_eng.compress_many_64(blk2, &w_ctr[..HT_LAYERS], &mut ht_leaves);
     ht_leaves
 }
 

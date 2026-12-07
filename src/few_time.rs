@@ -47,8 +47,7 @@ pub(crate) struct ForsSignOutput {
 #[cfg(feature = "std")]
 struct HostForsScratch {
     prf_pairs: std::vec::Vec<[u8; 32]>,
-    leaves_buf: std::vec::Vec<[u8; N]>,
-    pairs_buf: std::vec::Vec<[u8; 32]>,
+    cur_buf: std::vec::Vec<[u8; N]>,
     next_buf: std::vec::Vec<[u8; N]>,
     ctrs: std::vec::Vec<u64>,
 }
@@ -62,8 +61,7 @@ impl HostForsScratch {
     fn new() -> Self {
         Self {
             prf_pairs: std::vec![[0u8; 32]; Self::TILE_PAIRS],
-            leaves_buf: std::vec![[0u8; N]; Self::TILE_LEAVES],
-            pairs_buf: std::vec![[0u8; 32]; Self::TILE_LEAVES / 2],
+            cur_buf: std::vec![[0u8; N]; Self::TILE_LEAVES],
             next_buf: std::vec![[0u8; N]; Self::TILE_LEAVES / 2],
             ctrs: std::vec![0u64; Self::TILE_LEAVES],
         }
@@ -76,7 +74,7 @@ std::thread_local! {
 }
 
 /// Host L1D-tiled wide-SIMD FORS signing: processes 4 trees (`2,048` leaves = `32 KiB`) per tile
-/// with thread-local scratch reuse (zero per-signature heap allocations or page faults).
+/// with thread-local zero-copy ping-pong buffers (zero per-signature heap allocations).
 #[cfg(feature = "std")]
 pub(crate) fn fors_sign_host(
     sk: &SecretKey,
@@ -115,57 +113,60 @@ fn fors_sign_host_with(
         let pair_start = u16::try_from(tile * TILE_PAIRS).expect("pair_start < 4096");
         let leaf_base = tile * TILE_LEAVES;
 
-        // 1. 0 B FORS_PRF -> 2,048 raw 16 B leaf secrets.
+        // 1. 0 B FORS_PRF -> 2,048 raw 16 B leaf secrets (zero-copy view!).
         sk.fors_prf_range(Dispatch::Bulk, j, pair_start, &mut sc.prf_pairs);
-        for (p, pair) in sc.prf_pairs.iter().enumerate() {
-            sc.leaves_buf[2 * p].copy_from_slice(&pair[..N]);
-            sc.leaves_buf[2 * p + 1].copy_from_slice(&pair[N..]);
-        }
+        let (prf_leaves, rem_p) = sc.prf_pairs.as_flattened().as_chunks::<N>();
+        assert!(rem_p.is_empty());
 
-        // Capture chosen raw leaf secrets before hashing in place.
+        // Capture chosen raw leaf secrets before hashing straight into cur_buf.
         for lt in 0..TILE_TREES {
             let m = t_start + lt;
             let local = usize::from(fors_idx[m]);
-            raw_leaves[m] = sc.leaves_buf[lt * FORS_T + local];
+            raw_leaves[m] = prf_leaves[lt * FORS_T + local];
         }
 
-        // 2. Hash all 2,048 leaves (16 B w4, sequential t_fors_leaf).
+        // 2. Hash all 2,048 leaves directly from prf_leaves -> cur_buf (zero intermediate copy!).
         for (i, slot) in sc.ctrs[..TILE_LEAVES].iter_mut().enumerate() {
             *slot = t_fors_leaf(j, u16::try_from(leaf_base + i).expect("leaf < 8192"));
         }
-        for half in 0..2 {
-            let off = half * (TILE_LEAVES / 2);
-            bulk.compress_many_16(
-                &sc.leaves_buf[off..off + TILE_LEAVES / 2],
-                &sc.ctrs[off..off + TILE_LEAVES / 2],
-                &mut sc.next_buf[..TILE_LEAVES / 2],
-            );
-            sc.leaves_buf[off..off + TILE_LEAVES / 2].copy_from_slice(&sc.next_buf[..TILE_LEAVES / 2]);
-        }
+        bulk.compress_many_16(prf_leaves, &sc.ctrs[..TILE_LEAVES], &mut sc.cur_buf[..TILE_LEAVES]);
 
-        // 3. Fold 9 Merkle heights across all 4 trees in lockstep.
+        // 3. Fold 9 Merkle heights across all 4 trees in zero-copy ping-pong lockstep!
         let mut cur_per_tree = FORS_T;
+        let mut in_cur = true;
         for (h, sib_row) in sibs.iter_mut().enumerate() {
-            for lt in 0..TILE_TREES {
-                let m = t_start + lt;
-                let sib_idx = (usize::from(fors_idx[m]) >> h) ^ 1;
-                sib_row[m] = sc.leaves_buf[lt * cur_per_tree + sib_idx];
-            }
             let next_per_tree = cur_per_tree / 2;
             let count = TILE_TREES * next_per_tree;
             let u_base = t_start * next_per_tree;
             let h_u8 = u8::try_from(h + 1).expect("h + 1 <= 9");
-            for i in 0..count {
-                sc.pairs_buf[i][..N].copy_from_slice(&sc.leaves_buf[2 * i]);
-                sc.pairs_buf[i][N..].copy_from_slice(&sc.leaves_buf[2 * i + 1]);
-                sc.ctrs[i] = t_fors_node(j, h_u8, u16::try_from(u_base + i).expect("u < 4096"));
+            for (i, slot) in sc.ctrs[..count].iter_mut().enumerate() {
+                *slot = t_fors_node(j, h_u8, u16::try_from(u_base + i).expect("u < 4096"));
             }
             let eng = if count >= 32 { &bulk } else { &on_core };
-            eng.compress_many_32(&sc.pairs_buf[..count], &sc.ctrs[..count], &mut sc.next_buf[..count]);
-            sc.leaves_buf[..count].copy_from_slice(&sc.next_buf[..count]);
+            if in_cur {
+                for lt in 0..TILE_TREES {
+                    let m = t_start + lt;
+                    let sib_idx = (usize::from(fors_idx[m]) >> h) ^ 1;
+                    sib_row[m] = sc.cur_buf[lt * cur_per_tree + sib_idx];
+                }
+                let (pairs32, rem) = sc.cur_buf[..count * 2].as_flattened().as_chunks::<32>();
+                assert!(rem.is_empty());
+                eng.compress_many_32(pairs32, &sc.ctrs[..count], &mut sc.next_buf[..count]);
+            } else {
+                for lt in 0..TILE_TREES {
+                    let m = t_start + lt;
+                    let sib_idx = (usize::from(fors_idx[m]) >> h) ^ 1;
+                    sib_row[m] = sc.next_buf[lt * cur_per_tree + sib_idx];
+                }
+                let (pairs32, rem) = sc.next_buf[..count * 2].as_flattened().as_chunks::<32>();
+                assert!(rem.is_empty());
+                eng.compress_many_32(pairs32, &sc.ctrs[..count], &mut sc.cur_buf[..count]);
+            }
             cur_per_tree = next_per_tree;
+            in_cur = !in_cur;
         }
-        roots[t_start..t_start + TILE_TREES].copy_from_slice(&sc.leaves_buf[..TILE_TREES]);
+        let final_src = if in_cur { &sc.cur_buf[..TILE_TREES] } else { &sc.next_buf[..TILE_TREES] };
+        roots[t_start..t_start + TILE_TREES].copy_from_slice(final_src);
     }
 
     let val0 = fold_h_commit(&on_core, j, &roots);

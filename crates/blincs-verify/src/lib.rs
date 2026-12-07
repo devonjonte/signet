@@ -264,8 +264,8 @@ impl SignetId {
         let mut cur_fors = [[0u8; N]; FORS_K];
         cur_fors.copy_from_slice(&p1_out[..FORS_K]);
 
-        // 3. Stream WOTS layers 0, 1, 2 sequentially in 4-element (64 B) chunks -> < 600 B RAM!
-        // Each 4-element group computes its 4 WOTS chains and immediately folds into one lvl=0 OTK node!
+        // 3. Stream WOTS layers 0, 1, 2 sequentially in 16-element (256 B = 4 OTK quad) chunks.
+        // Hits full 16-lane AVX-512/SME2, 11+5 NEON, and 4x4 Helium MVE while staying < 2.2 KiB RAM!
         let mut ht_leaves = [[0u8; N]; HT_LAYERS];
         for l in 0..HT_LAYERS {
             let l_u8 = u8::try_from(l).expect("l < 3");
@@ -274,18 +274,21 @@ impl SignetId {
                 return Err(StreamVerifyError::InvalidImprint);
             }
             let mut mid16 = [[0u8; N]; 16];
-            let mut grp_buf = [[0u8; N]; 4];
-            let mut step_in = [[0u8; N]; 4];
-            let mut step_ctr = [0u64; 4];
-            let mut step_idx = [0usize; 4];
-            let mut step_out = [[0u8; N]; 4];
-            for (q, mid_slot) in mid16.iter_mut().enumerate() {
+            let mut grp_buf = [[0u8; N]; 16];
+            let mut step_in = [[0u8; N]; 16];
+            let mut step_ctr = [0u64; 16];
+            let mut step_idx = [0usize; 16];
+            let mut step_out = [[0u8; N]; 16];
+            let mut otk_ctr = [0u64; 4];
+            for chunk in 0..4 {
+                let q_base = chunk * 4;
+                let c_base = chunk * 16;
                 read_exact(grp_buf.as_flattened_mut()).map_err(StreamVerifyError::Reader)?;
                 for step in 0..WOTS_STEPS {
                     let min_d = WOTS_STEPS - step;
                     let mut cnt = 0usize;
                     for (k, &elem) in grp_buf.iter().enumerate() {
-                        let c = q * 4 + k;
+                        let c = c_base + k;
                         if digits[c] >= min_d {
                             step_in[cnt] = elem;
                             step_ctr[cnt] = t_wots_chain(l_u8, gi[l], u8::try_from(c).expect("c < 64"), step);
@@ -300,31 +303,23 @@ impl SignetId {
                         }
                     }
                 }
-                let mut blk64 = [0u8; 64];
-                blk64[0..16].copy_from_slice(&grp_buf[0]);
-                blk64[16..32].copy_from_slice(&grp_buf[1]);
-                blk64[32..48].copy_from_slice(&grp_buf[2]);
-                blk64[48..64].copy_from_slice(&grp_buf[3]);
-                let full = *pub_th.compress_at(&blk64, t_wots_otk(l_u8, gi[l], 0, u8::try_from(q).expect("q < 16"))).as_bytes();
-                mid_slot.copy_from_slice(&full[..N]);
+                for (q_rel, c_slot) in otk_ctr.iter_mut().enumerate() {
+                    *c_slot = t_wots_otk(l_u8, gi[l], 0, u8::try_from(q_base + q_rel).expect("q < 16"));
+                }
+                let (blks4, rem) = grp_buf.as_flattened().as_chunks::<64>();
+                assert!(rem.is_empty());
+                pub_th.compress_many_at_trunc16(blks4, &otk_ctr, &mut mid16[q_base..q_base + 4]);
             }
-            let mut blk1 = [[0u8; 64]; 4];
-            let mut ctr1 = [0u64; 4];
-            for q in 0..4 {
-                blk1[q][0..16].copy_from_slice(&mid16[q * 4]);
-                blk1[q][16..32].copy_from_slice(&mid16[q * 4 + 1]);
-                blk1[q][32..48].copy_from_slice(&mid16[q * 4 + 2]);
-                blk1[q][48..64].copy_from_slice(&mid16[q * 4 + 3]);
-                ctr1[q] = t_wots_otk(l_u8, gi[l], 1, u8::try_from(q).expect("q < 4"));
+            for (q, c_slot) in otk_ctr.iter_mut().enumerate() {
+                *c_slot = t_wots_otk(l_u8, gi[l], 1, u8::try_from(q).expect("q < 4"));
             }
+            let (blk1, rem1) = mid16.as_flattened().as_chunks::<64>();
+            assert!(rem1.is_empty());
             let mut mid4 = [[0u8; N]; 4];
-            pub_th.compress_many_at_trunc16(&blk1, &ctr1, &mut mid4);
-            let mut blk2 = [0u8; 64];
-            blk2[0..16].copy_from_slice(&mid4[0]);
-            blk2[16..32].copy_from_slice(&mid4[1]);
-            blk2[32..48].copy_from_slice(&mid4[2]);
-            blk2[48..64].copy_from_slice(&mid4[3]);
-            let full = *pub_th.compress_at(&blk2, t_wots_otk(l_u8, gi[l], 2, 0)).as_bytes();
+            pub_th.compress_many_at_trunc16(blk1, &otk_ctr, &mut mid4);
+            let (blk2, rem2) = mid4.as_flattened().as_chunks::<64>();
+            assert!(rem2.is_empty());
+            let full = *pub_th.compress_at(&blk2[0], t_wots_otk(l_u8, gi[l], 2, 0)).as_bytes();
             ht_leaves[l].copy_from_slice(&full[..N]);
         }
 
@@ -577,90 +572,97 @@ fn verify_wots_slice(
     digits: &[[u8; WOTS_LEN]; HT_LAYERS],
     sig: &[u8; IMPRINT_LEN],
 ) -> [[u8; N]; HT_LAYERS] {
-    let mut chains = [[0u8; N]; HT_LAYERS * WOTS_LEN];
-    for (idx, slot) in chains.iter_mut().enumerate() {
-        let off = WIRE_WOTS_OFF + idx * N;
-        slot.copy_from_slice(&sig[off..off + N]);
+    // Bucket-sort all 192 chains once by digit (d == 3 -> [0..c3], d == 2 -> [c3..c32],
+    // d == 1 -> [c32..n_nz], d == 0 -> directly into zero-copy 4-ary OTK input buffer `buf64`).
+    let mut cnt = [0usize; 4];
+    for l_digits in digits {
+        for &d in l_digits {
+            cnt[usize::from(d)] += 1;
+        }
     }
+    let c3 = cnt[3];
+    let c32 = c3 + cnt[2];
+    let n_nz = c32 + cnt[1];
+    let mut cur_pos = [0usize, c32, c3, 0];
+
+    let mut buf64 = [[0u8; 64]; 48];
+    let mut w_in = [[0u8; N]; HT_LAYERS * WOTS_LEN];
+    let mut w_out = [[0u8; N]; HT_LAYERS * WOTS_LEN];
+    let mut w_ctr = [0u64; HT_LAYERS * WOTS_LEN];
+    let mut w_dst = [0u16; HT_LAYERS * WOTS_LEN];
+    let (wots_chunks, rem) = sig[WIRE_WOTS_OFF..WIRE_WOTS_OFF + HT_LAYERS * WOTS_LEN * N].as_chunks::<N>();
+    assert!(rem.is_empty());
     {
-        let mut w_in = [[0u8; N]; 64];
-        let mut w_ctr = [0u64; 64];
-        let mut w_dst = [0usize; 64];
-        let mut w_out = [[0u8; N]; 64];
-        for step in 0..WOTS_STEPS {
-            let min_d = WOTS_STEPS - step;
-            let mut count = 0usize;
-            for (l, l_digits) in digits.iter().enumerate() {
-                let l_u8 = u8::try_from(l).expect("l < 3");
-                for (c, &d) in l_digits.iter().enumerate() {
-                    if d >= min_d {
-                        let flat = l * WOTS_LEN + c;
-                        w_in[count] = chains[flat];
-                        w_ctr[count] = t_wots_chain(l_u8, gi[l], u8::try_from(c).expect("c < 64"), step);
-                        w_dst[count] = flat;
-                        count += 1;
-                        if count == 64 {
-                            pub_th.compress_many_at_trunc16(&w_in, &w_ctr, &mut w_out);
-                            for k in 0..64 {
-                                chains[w_dst[k]] = w_out[k];
-                            }
-                            count = 0;
-                        }
-                    }
-                }
-            }
-            if count > 0 {
-                pub_th.compress_many_at_trunc16(&w_in[..count], &w_ctr[..count], &mut w_out[..count]);
-                for k in 0..count {
-                    chains[w_dst[k]] = w_out[k];
+        let flat = buf64.as_flattened_mut();
+        for (l, l_digits) in digits.iter().enumerate() {
+            let l_u8 = u8::try_from(l).expect("l < 3");
+            let base = l * WOTS_LEN;
+            for (c, &d) in l_digits.iter().enumerate() {
+                let g_idx = base + c;
+                if d == 0 {
+                    flat[g_idx * N..(g_idx + 1) * N].copy_from_slice(&wots_chunks[g_idx]);
+                } else {
+                    let slot = cur_pos[usize::from(d)];
+                    cur_pos[usize::from(d)] = slot + 1;
+                    w_in[slot] = wots_chunks[g_idx];
+                    w_ctr[slot] = t_wots_chain(l_u8, gi[l], u8::try_from(c).expect("c < 64"), WOTS_STEPS - d);
+                    w_dst[slot] = u16::try_from(g_idx).expect("g_idx < 192");
                 }
             }
         }
     }
 
-    let mut ht_leaves = [[0u8; N]; HT_LAYERS];
-    let mut otk_blk = [[0u8; 64]; 48];
-    let mut otk_ctr = [0u64; 48];
-    let mut otk_mid48 = [[0u8; N]; 48];
+    if c3 > 0 {
+        pub_th.compress_many_at_trunc16(&w_in[..c3], &w_ctr[..c3], &mut w_out[..c3]);
+        w_in[..c3].copy_from_slice(&w_out[..c3]);
+        for ctr in &mut w_ctr[..c3] {
+            *ctr += 1;
+        }
+    }
+    if c32 > 0 {
+        pub_th.compress_many_at_trunc16(&w_in[..c32], &w_ctr[..c32], &mut w_out[..c32]);
+        w_in[..c32].copy_from_slice(&w_out[..c32]);
+        for ctr in &mut w_ctr[..c32] {
+            *ctr += 1;
+        }
+    }
+    if n_nz > 0 {
+        pub_th.compress_many_at_trunc16(&w_in[..n_nz], &w_ctr[..n_nz], &mut w_out[..n_nz]);
+        let flat = buf64.as_flattened_mut();
+        for i in 0..n_nz {
+            let g_idx = usize::from(w_dst[i]);
+            flat[g_idx * N..(g_idx + 1) * N].copy_from_slice(&w_out[i]);
+        }
+    }
+
+    // Zero-copy 4-ary WOTS_OTK: 48 -> 12 -> 3 across all 3 layers!
     for (l, &gi_l) in gi.iter().enumerate() {
         let l_u8 = u8::try_from(l).expect("l < 3");
         for q in 0..16 {
-            let dst = l * 16 + q;
-            let src = l * WOTS_LEN + q * 4;
-            otk_blk[dst][0..16].copy_from_slice(&chains[src]);
-            otk_blk[dst][16..32].copy_from_slice(&chains[src + 1]);
-            otk_blk[dst][32..48].copy_from_slice(&chains[src + 2]);
-            otk_blk[dst][48..64].copy_from_slice(&chains[src + 3]);
-            otk_ctr[dst] = t_wots_otk(l_u8, gi_l, 0, u8::try_from(q).expect("q < 16"));
+            w_ctr[l * 16 + q] = t_wots_otk(l_u8, gi_l, 0, u8::try_from(q).expect("q < 16"));
         }
     }
-    pub_th.compress_many_at_trunc16(&otk_blk, &otk_ctr, &mut otk_mid48);
+    let mut mid48 = [[0u8; N]; 48];
+    pub_th.compress_many_at_trunc16(&buf64, &w_ctr[..48], &mut mid48);
 
-    let mut otk_mid12 = [[0u8; N]; 12];
     for (l, &gi_l) in gi.iter().enumerate() {
         let l_u8 = u8::try_from(l).expect("l < 3");
         for q in 0..4 {
-            let dst = l * 4 + q;
-            let src = l * 16 + q * 4;
-            otk_blk[dst][0..16].copy_from_slice(&otk_mid48[src]);
-            otk_blk[dst][16..32].copy_from_slice(&otk_mid48[src + 1]);
-            otk_blk[dst][32..48].copy_from_slice(&otk_mid48[src + 2]);
-            otk_blk[dst][48..64].copy_from_slice(&otk_mid48[src + 3]);
-            otk_ctr[dst] = t_wots_otk(l_u8, gi_l, 1, u8::try_from(q).expect("q < 4"));
+            w_ctr[l * 4 + q] = t_wots_otk(l_u8, gi_l, 1, u8::try_from(q).expect("q < 4"));
         }
     }
-    pub_th.compress_many_at_trunc16(&otk_blk[..12], &otk_ctr[..12], &mut otk_mid12);
+    let (blk1, rem1) = mid48.as_flattened().as_chunks::<64>();
+    assert!(rem1.is_empty());
+    let mut mid12 = [[0u8; N]; 12];
+    pub_th.compress_many_at_trunc16(blk1, &w_ctr[..12], &mut mid12);
 
     for (l, &gi_l) in gi.iter().enumerate() {
-        let l_u8 = u8::try_from(l).expect("l < 3");
-        let src = l * 4;
-        otk_blk[l][0..16].copy_from_slice(&otk_mid12[src]);
-        otk_blk[l][16..32].copy_from_slice(&otk_mid12[src + 1]);
-        otk_blk[l][32..48].copy_from_slice(&otk_mid12[src + 2]);
-        otk_blk[l][48..64].copy_from_slice(&otk_mid12[src + 3]);
-        otk_ctr[l] = t_wots_otk(l_u8, gi_l, 2, 0);
+        w_ctr[l] = t_wots_otk(u8::try_from(l).expect("l < 3"), gi_l, 2, 0);
     }
-    pub_th.compress_many_at_trunc16(&otk_blk[..HT_LAYERS], &otk_ctr[..HT_LAYERS], &mut ht_leaves);
+    let (blk2, rem2) = mid12.as_flattened().as_chunks::<64>();
+    assert!(rem2.is_empty());
+    let mut ht_leaves = [[0u8; N]; HT_LAYERS];
+    pub_th.compress_many_at_trunc16(blk2, &w_ctr[..HT_LAYERS], &mut ht_leaves);
     ht_leaves
 }
 

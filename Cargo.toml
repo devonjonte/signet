@@ -58,7 +58,7 @@ blake3-servil-core = { version = "0.15", default-features = false }
 blincs-verify = { path = "crates/blincs-verify" }
 
 [patch.crates-io]
-blake3-servil-core = { git = "https://github.com/devonjonte/BLAKE3", rev = "70aaee31dbce93a6dce9fd5d191dbd9cbd66ce00" }
+blake3-servil-core = { git = "https://github.com/devonjonte/BLAKE3", rev = "aba4e7e7dfeddd0925a088c92a63d4b72ca14247" }
 
 # Tests run at release speed with debug assertions and overflow checks on.
 [profile.test]
