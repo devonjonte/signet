@@ -86,11 +86,34 @@ fn canonical_blincs_0x60_kat_vectors_verify_slice_and_streaming() {
         assert_eq!(res, Ok(()), "KAT {i} streaming verify failed");
         assert_eq!(cursor, IMPRINT_LEN);
 
-        // Negative tamper checks on every wire section
+        // Negative tamper checks on every wire section (slice + streaming)
         for off in [0usize, 32, 36, 48, 64, 80, 96, 112, 368, 1392, 2416, 3440, 5680, 5984, 6239] {
             let mut bad = sig;
             bad[off] ^= 0x01;
             assert_eq!(id.verify(&msg, &bad), Err(InvalidImprint), "KAT {i} accepted flip at {off}");
+        }
+        for (case_idx, (mutate, max_read)) in [
+            ((|b: &mut [u8; IMPRINT_LEN]| b[32] ^= 1) as fn(&mut [u8; IMPRINT_LEN]), 112usize),
+            (|b| b[36..40].copy_from_slice(&(1u32 << 21).to_le_bytes()), 112usize),
+            (|b| b[36] ^= 1, 368usize),
+            (|b| b[6239] ^= 1, IMPRINT_LEN),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut bad = sig;
+            mutate(&mut bad);
+            let mut cur = 0usize;
+            let res: Result<(), StreamVerifyError<()>> = id.verify_streaming(
+                |dst| {
+                    dst.copy_from_slice(&bad[cur..cur + dst.len()]);
+                    cur += dst.len();
+                    Ok(())
+                },
+                |k_1| Ok(*convenience::hash_with(Mode::Keyed(k_1), &msg).as_bytes()),
+            );
+            assert_eq!(res, Err(StreamVerifyError::InvalidImprint), "KAT {i} case {case_idx} streaming accepted tampered sig");
+            assert!(cur <= max_read, "KAT {i} case {case_idx} streaming read {cur} B > fail-fast limit {max_read} B");
         }
     }
 }

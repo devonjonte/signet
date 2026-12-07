@@ -316,7 +316,8 @@ fn randomness_ratchet_and_sink_overflow_reject_fail_closed() {
     assert_ne!(kg, snap0);
 
     // Sink overflow past u64::MAX must return VerifyError::StreamTooLong fail-closed.
-    let id = Signet::from_seed(&test_seed(9)).id();
+    let host = Signet::from_seed(&test_seed(9));
+    let id = host.id();
     let dummy_sig = Imprint::from_bytes(&[0u8; IMPRINT_LEN]);
     let res = id.verify_with(&dummy_sig, |sink| {
         sink.set_total_for_test(u64::MAX);
@@ -324,6 +325,34 @@ fn randomness_ratchet_and_sink_overflow_reject_fail_closed() {
         Ok::<(), ()>(())
     });
     assert_eq!(res, Err(VerifyError::StreamTooLong));
+
+    // std::io::Write on Sink must feed message bytes identically to slice verify.
+    let sig = host.imprint_with_opt_rand(&test_opt_rand(9), b"sink write test");
+    assert!(
+        id.verify_with(&sig, |sink| {
+            std::io::Write::write_all(sink, b"sink write test")
+        })
+        .is_ok()
+    );
+    assert!(id.verify_with(&sig, |sink| std::io::Write::write_all(sink, b"wrong bytes")).is_err());
+
+    // Hostile Randomness state paths (symlink, group-readable mode, existing file on create).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("blincs_rng_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = dir.join("state.bin");
+        Randomness::create(&st).unwrap();
+        assert!(Randomness::create(&st).is_err(), "create must refuse overwrite");
+        let sym = dir.join("sym.bin");
+        symlink(&st, &sym).unwrap();
+        assert!(Randomness::initialize(&sym).is_err(), "initialize must reject symlink");
+        std::fs::set_permissions(&st, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(Randomness::initialize(&st).is_err(), "initialize must reject 0o644");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
