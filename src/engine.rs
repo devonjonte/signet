@@ -100,4 +100,19 @@ impl HashEngine {
         assert!(steps <= u32::from(WOTS_STEPS));
         self.hasher.compress_chains_16_trunc16(init, base_counters, steps, out);
     }
+
+    /// Find the smallest offset `i < count` where compressing `input` at `start + i` yields
+    /// `(w0 & word0_mask) == 0 && (w1 & word1_mask) == 0`.
+    #[cfg(feature = "std")]
+    #[inline]
+    pub(crate) fn find_counter_range_at(
+        &self,
+        input: &[u8],
+        start: u64,
+        count: u32,
+        word0_mask: u32,
+        word1_mask: u32,
+    ) -> Option<u32> {
+        self.hasher.find_counter_range_at(input, start, count, word0_mask, word1_mask)
+    }
 }

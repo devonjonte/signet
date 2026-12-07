@@ -75,32 +75,52 @@ pub(crate) fn parse_subset(x0: &[u8; 32]) -> Option<SubsetChallenge> {
 /// Find the **normative smallest** `ctr_f >= 0` satisfying `H_SUBSET`'s 14-bit grinding predicate.
 pub(crate) fn find_subset_counter(kv_engine: &HashEngine, mu: &[u8; 32]) -> (u32, SubsetChallenge) {
     #[cfg(feature = "std")]
-    const BATCH: usize = 256;
-    #[cfg(not(feature = "std"))]
-    const BATCH: usize = 16;
-
-    let mut out = [[0u8; 32]; BATCH];
-    let mut base: u64 = 0;
-    while base <= u64::from(u32::MAX) {
-        let rem = (u64::from(u32::MAX) - base) + 1;
-        let take = usize::try_from(rem.min(BATCH as u64)).expect("take <= BATCH");
-        let base_u32 = u32::try_from(base).expect("base <= u32::MAX");
-        kv_engine.compress_counter_range(mu, t_h_subset(base_u32), &mut out[..take]);
-        for (i, digest) in out[..take].iter().enumerate() {
-            if let Some(ch) = parse_subset(digest) {
-                let ctr_f = base_u32 + u32::try_from(i).expect("i < BATCH");
+    {
+        // Zero-store early-exit wide SIMD search: `le16(x0[4..6]) & 0x3FFF == 0`
+        // is exact on `(w0 & 0) == 0 && (w1 & GRIND_F_MASK) == 0`.
+        const CHUNK: u64 = 1 << 20;
+        let mut base: u64 = 0;
+        while base <= u64::from(u32::MAX) {
+            let rem = (u64::from(u32::MAX) - base) + 1;
+            let take = u32::try_from(rem.min(CHUNK)).expect("take <= 2^20");
+            let base_u32 = u32::try_from(base).expect("base <= u32::MAX");
+            if let Some(off) = kv_engine.find_counter_range_at(mu, t_h_subset(base_u32), take, 0, u32::from(GRIND_F_MASK)) {
+                let ctr_f = base_u32 + off;
+                let digest = kv_engine.compress_at(mu, t_h_subset(ctr_f));
+                let ch = parse_subset(&digest).expect("find_counter_range_at matched GRIND_F_MASK");
                 return (ctr_f, ch);
             }
+            base += u64::from(take);
         }
-        base += take as u64;
+        unreachable!("H_SUBSET grinding exhausted all 2^32 counters")
     }
-    unreachable!("H_SUBSET grinding exhausted all 2^32 counters")
+
+    #[cfg(not(feature = "std"))]
+    {
+        const BATCH: usize = 16;
+        let mut out = [[0u8; 32]; BATCH];
+        let mut base: u64 = 0;
+        while base <= u64::from(u32::MAX) {
+            let rem = (u64::from(u32::MAX) - base) + 1;
+            let take = usize::try_from(rem.min(BATCH as u64)).expect("take <= BATCH");
+            let base_u32 = u32::try_from(base).expect("base <= u32::MAX");
+            kv_engine.compress_counter_range(mu, t_h_subset(base_u32), &mut out[..take]);
+            for (i, digest) in out[..take].iter().enumerate() {
+                if let Some(ch) = parse_subset(digest) {
+                    let ctr_f = base_u32 + u32::try_from(i).expect("i < BATCH");
+                    return (ctr_f, ch);
+                }
+            }
+            base += take as u64;
+        }
+        unreachable!("H_SUBSET grinding exhausted all 2^32 counters")
+    }
 }
 
 /// Find the **normative smallest** `ctr_w < 2^21` whose `H_WOTS` digest sums to `WOTS_SIGMA = 68`.
 pub(crate) fn find_wots_counter(pub_engine: &HashEngine, layer: u8, gi: u32, val: &[u8; N]) -> (u32, [u8; WOTS_LEN]) {
     #[cfg(feature = "std")]
-    const BATCH_U32: u32 = 128;
+    const BATCH_U32: u32 = 512;
     #[cfg(not(feature = "std"))]
     const BATCH_U32: u32 = 16;
     const BATCH: usize = BATCH_U32 as usize;

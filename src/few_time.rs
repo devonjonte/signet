@@ -54,8 +54,8 @@ struct HostForsScratch {
 
 #[cfg(feature = "std")]
 impl HostForsScratch {
-    const TILE_TREES: usize = 4;
-    const TILE_LEAVES: usize = Self::TILE_TREES * FORS_T; // 2,048 leaves = 32 KiB
+    const TILE_TREES: usize = FORS_K; // All 16 trees in one L2-hot wave (8,192 leaves = 128 KiB)!
+    const TILE_LEAVES: usize = Self::TILE_TREES * FORS_T; // 8,192 leaves
     const TILE_PAIRS: usize = Self::TILE_LEAVES / 2;
 
     fn new() -> Self {
