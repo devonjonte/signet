@@ -118,9 +118,9 @@ pub(crate) fn find_subset_counter(kv_engine: &HashEngine, mu: &[u8; 32]) -> (u32
 
 /// Find the **normative smallest** `ctr_w < 2^21` whose `H_WOTS` digest sums to `WOTS_SIGMA = 68`.
 pub(crate) fn find_wots_counter(pub_engine: &HashEngine, layer: u8, gi: u32, val: &[u8; N]) -> (u32, [u8; WOTS_LEN]) {
-    // 160 = lcm(32, 20, 16, 8, 4): zero remainder on AVX-512 x32/x16, AVX2 x8, and SME2 16+4 (2.5 KiB L1D-hot).
+    // 144 = lcm(18, 16, 8, 4): exact 8x18 on SME2 hybrid, 4x32+1x16 on AVX-512, 18x8 on AVX2 (2.25 KiB L1D-hot).
     #[cfg(feature = "std")]
-    const BATCH_U32: u32 = 160;
+    const BATCH_U32: u32 = 144;
     #[cfg(not(feature = "std"))]
     const BATCH_U32: u32 = 16;
     const BATCH: usize = BATCH_U32 as usize;
