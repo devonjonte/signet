@@ -8,7 +8,7 @@
 //!   stack RAM** and zero signature buffering (ideal for RAM-starved Cortex-M4/M33/M55 targets).
 
 #![no_std]
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 use blake3_servil_core::throughput::TreeHasher;
 use blake3_servil_core::{Mode, convenience, initialize};
