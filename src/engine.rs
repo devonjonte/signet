@@ -93,12 +93,29 @@ impl HashEngine {
 
     /// Advance `init.len()` 16-byte Winternitz chains by `steps` fixed iterations, incrementing each
     /// lane's 64-bit counter by `1` on each step.
+    #[cfg(feature = "std")]
     #[inline]
     pub(crate) fn compress_chains_16(&self, init: &[[u8; 16]], base_counters: &[u64], steps: u32, out: &mut [[u8; N]]) {
         assert_eq!(init.len(), out.len());
         assert_eq!(base_counters.len(), out.len());
         assert!(steps <= u32::from(WOTS_STEPS));
         self.hasher.compress_chains_16_trunc16(init, base_counters, steps, out);
+    }
+
+    /// Advance `init.len()` 16-byte chains by `steps` fixed iterations where lane `i` begins at
+    /// `start_counter + i * lane_stride` and increments its counter by `1` on each step.
+    #[inline]
+    pub(crate) fn compress_chains_16_strided(
+        &self,
+        init: &[[u8; 16]],
+        start_counter: u64,
+        lane_stride: u32,
+        steps: u32,
+        out: &mut [[u8; N]],
+    ) {
+        assert_eq!(init.len(), out.len());
+        assert!(steps <= u32::from(WOTS_STEPS));
+        self.hasher.compress_chains_16_strided_trunc16(init, start_counter, lane_stride, steps, out);
     }
 
     /// Find the smallest offset `i < count` where compressing `input` at `start + i` yields

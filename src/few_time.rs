@@ -63,7 +63,7 @@ impl HostForsScratch {
             prf_pairs: std::vec![[0u8; 32]; Self::TILE_PAIRS],
             cur_buf: std::vec![[0u8; N]; Self::TILE_LEAVES],
             next_buf: std::vec![[0u8; N]; Self::TILE_LEAVES / 2],
-            ctrs: std::vec![0u64; Self::TILE_LEAVES],
+            ctrs: std::vec![0u64; Self::TILE_LEAVES / 2],
         }
     }
 }
@@ -125,11 +125,15 @@ fn fors_sign_host_with(
             raw_leaves[m] = prf_leaves[lt * FORS_T + local];
         }
 
-        // 2. Hash all 2,048 leaves directly from prf_leaves -> cur_buf (zero intermediate copy!).
-        for (i, slot) in sc.ctrs[..TILE_LEAVES].iter_mut().enumerate() {
-            *slot = t_fors_leaf(j, u16::try_from(leaf_base + i).expect("leaf < 8192"));
-        }
-        bulk.compress_many_16(prf_leaves, &sc.ctrs[..TILE_LEAVES], &mut sc.cur_buf[..TILE_LEAVES]);
+        // 2. Hash all 8,192 leaves directly from prf_leaves -> cur_buf with stride-1 fused
+        // `tweak_chain16_strided` (ZERO counter array writes/loads, ZERO intermediate copy!).
+        bulk.compress_chains_16_strided(
+            prf_leaves,
+            t_fors_leaf(j, u16::try_from(leaf_base).expect("leaf < 8192")),
+            1,
+            1,
+            &mut sc.cur_buf[..TILE_LEAVES],
+        );
 
         // 3. Fold 9 Merkle heights across all 4 trees in zero-copy ping-pong lockstep!
         let mut cur_per_tree = FORS_T;

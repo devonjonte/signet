@@ -22,7 +22,6 @@ pub(crate) fn wots_pk_single(sk: &SecretKey, pub_eng: &HashEngine, layer: u8, gi
     let mut mid16 = [[0u8; N]; 16];
     let mut prf2 = [[0u8; 32]; 2];
     let mut init4 = [[0u8; N]; 4];
-    let mut bc4 = [0u64; 4];
     let mut pk4 = [[0u8; N]; 4];
     for (q, mid_slot) in mid16.iter_mut().enumerate() {
         let pair_base = u8::try_from(q * 2).expect("pair < 32");
@@ -31,11 +30,8 @@ pub(crate) fn wots_pk_single(sk: &SecretKey, pub_eng: &HashEngine, layer: u8, gi
         init4[1].copy_from_slice(&prf2[0][N..]);
         init4[2].copy_from_slice(&prf2[1][..N]);
         init4[3].copy_from_slice(&prf2[1][N..]);
-        for (k, bc_slot) in bc4.iter_mut().enumerate() {
-            let c = u8::try_from(q * 4 + k).expect("c < 64");
-            *bc_slot = t_wots_chain(layer, gi, c, 0);
-        }
-        pub_eng.compress_chains_16(&init4, &bc4, u32::from(WOTS_STEPS), &mut pk4);
+        let base_ctr = t_wots_chain(layer, gi, u8::try_from(q * 4).expect("c < 64"), 0);
+        pub_eng.compress_chains_16_strided(&init4, base_ctr, 4, u32::from(WOTS_STEPS), &mut pk4);
         let mut blk64 = [0u8; 64];
         blk64[0..16].copy_from_slice(&pk4[0]);
         blk64[16..32].copy_from_slice(&pk4[1]);
@@ -193,7 +189,7 @@ fn wots_sign_all_host(
 struct HostTileScratch {
     prf: std::vec::Vec<[u8; 32]>,      // 128 * 32 = 4,096 pairs (128 KiB)
     chains2: std::vec::Vec<[u8; N]>,   // 128 * 64 = 8,192 elems (128 KiB)
-    ctrs: std::vec::Vec<u64>,          // 8,192 counters (64 KiB)
+    ctrs: std::vec::Vec<u64>,          // 2,048 counters (16 KiB; OTK + HT fold)
     otk_mid: std::vec::Vec<[u8; N]>,   // 2,048 elems (32 KiB)
     otk_lvl1: std::vec::Vec<[u8; N]>,  // 512 elems (8 KiB)
 }
@@ -212,7 +208,7 @@ impl HostTileScratch {
         Self {
             prf: std::vec![[0u8; 32]; leaves * WOTS_PAIRS],
             chains2: std::vec![[0u8; N]; leaves * WOTS_LEN],
-            ctrs: std::vec![0u64; leaves * WOTS_LEN],
+            ctrs: std::vec![0u64; leaves * 16],
             otk_mid: std::vec![[0u8; N]; leaves * 16],
             otk_lvl1: std::vec![[0u8; N]; leaves * 4],
         }
@@ -246,15 +242,15 @@ impl HostTileScratch {
         let (prf_elems, rem_p) = self.prf[..total_pairs].as_flattened().as_chunks::<N>();
         assert!(rem_p.is_empty());
 
-        // 2. Single fused 3-step `tweak_chain16` across all `count * 64` lanes (ZERO inter-step RAM!).
-        for k in 0..count {
-            let gi = gi_start + u32::try_from(k).expect("k < 128");
-            let base = k * WOTS_LEN;
-            for c in 0..WOTS_LEN {
-                self.ctrs[base + c] = t_wots_chain(layer, gi, u8::try_from(c).expect("c < 64"), 0);
-            }
-        }
-        bulk.compress_chains_16(prf_elems, &self.ctrs[..total_chains], u32::from(WOTS_STEPS), &mut self.chains2[..total_chains]);
+        // 2. Single fused strided 3-step `tweak_chain16_strided` across all `count * 64` lanes
+        // (ZERO counter array writes/loads, ZERO inter-step RAM traffic!).
+        bulk.compress_chains_16_strided(
+            prf_elems,
+            t_wots_chain(layer, gi_start, 0, 0),
+            4,
+            u32::from(WOTS_STEPS),
+            &mut self.chains2[..total_chains],
+        );
 
         // 3. Zero-copy 4-ary WOTS_OTK: lvl 0 (16*count), lvl 1 (4*count), lvl 2 (count).
         let n0 = count * 16;
