@@ -83,6 +83,15 @@ impl HashEngine {
         self.hasher.compress_many_at_trunc16(inputs, counters, out);
     }
 
+    /// Compress `inputs.len()` 32-byte inputs at consecutive 64-bit counters `start..start+inputs.len()`
+    /// into 16-byte digests without materializing a counter array.
+    #[cfg(feature = "std")]
+    #[inline]
+    pub(crate) fn compress_many_32_seq(&self, inputs: &[[u8; 32]], start_counter: u64, out: &mut [[u8; N]]) {
+        assert_eq!(inputs.len(), out.len());
+        self.hasher.compress_many_32_sequential_trunc16(inputs, start_counter, out);
+    }
+
     /// Compress `inputs.len()` 64-byte inputs with per-lane 64-bit counters into 16-byte digests.
     #[inline]
     pub(crate) fn compress_many_64(&self, inputs: &[[u8; 64]], counters: &[u64], out: &mut [[u8; N]]) {

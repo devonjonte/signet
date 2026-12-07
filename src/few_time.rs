@@ -49,13 +49,13 @@ struct HostForsScratch {
     prf_pairs: std::vec::Vec<[u8; 32]>,
     cur_buf: std::vec::Vec<[u8; N]>,
     next_buf: std::vec::Vec<[u8; N]>,
-    ctrs: std::vec::Vec<u64>,
 }
 
 #[cfg(feature = "std")]
 impl HostForsScratch {
-    const TILE_TREES: usize = FORS_K; // All 16 trees in one L2-hot wave (8,192 leaves = 128 KiB)!
-    const TILE_LEAVES: usize = Self::TILE_TREES * FORS_T; // 8,192 leaves
+    // 4 trees = 2,048 leaves = 80 KiB total working set (100% L1D-hot on Apple M6, 4x smaller L2 footprint on x86).
+    const TILE_TREES: usize = 4;
+    const TILE_LEAVES: usize = Self::TILE_TREES * FORS_T; // 2,048 leaves
     const TILE_PAIRS: usize = Self::TILE_LEAVES / 2;
 
     fn new() -> Self {
@@ -63,7 +63,6 @@ impl HostForsScratch {
             prf_pairs: std::vec![[0u8; 32]; Self::TILE_PAIRS],
             cur_buf: std::vec![[0u8; N]; Self::TILE_LEAVES],
             next_buf: std::vec![[0u8; N]; Self::TILE_LEAVES / 2],
-            ctrs: std::vec![0u64; Self::TILE_LEAVES / 2],
         }
     }
 }
@@ -135,7 +134,8 @@ fn fors_sign_host_with(
             &mut sc.cur_buf[..TILE_LEAVES],
         );
 
-        // 3. Fold 9 Merkle heights across all 4 trees in zero-copy ping-pong lockstep!
+        // 3. Fold 9 Merkle heights across all 4 trees in zero-copy ping-pong lockstep using
+        // sequential-counter `tweak_seq32` (ZERO counter array writes/loads!).
         let mut cur_per_tree = FORS_T;
         let mut in_cur = true;
         for (h, sib_row) in sibs.iter_mut().enumerate() {
@@ -143,9 +143,7 @@ fn fors_sign_host_with(
             let count = TILE_TREES * next_per_tree;
             let u_base = t_start * next_per_tree;
             let h_u8 = u8::try_from(h + 1).expect("h + 1 <= 9");
-            for (i, slot) in sc.ctrs[..count].iter_mut().enumerate() {
-                *slot = t_fors_node(j, h_u8, u16::try_from(u_base + i).expect("u < 4096"));
-            }
+            let start_ctr = t_fors_node(j, h_u8, u16::try_from(u_base).expect("u < 4096"));
             let eng = if count >= 32 { &bulk } else { &on_core };
             if in_cur {
                 for lt in 0..TILE_TREES {
@@ -155,7 +153,7 @@ fn fors_sign_host_with(
                 }
                 let (pairs32, rem) = sc.cur_buf[..count * 2].as_flattened().as_chunks::<32>();
                 assert!(rem.is_empty());
-                eng.compress_many_32(pairs32, &sc.ctrs[..count], &mut sc.next_buf[..count]);
+                eng.compress_many_32_seq(pairs32, start_ctr, &mut sc.next_buf[..count]);
             } else {
                 for lt in 0..TILE_TREES {
                     let m = t_start + lt;
@@ -164,7 +162,7 @@ fn fors_sign_host_with(
                 }
                 let (pairs32, rem) = sc.next_buf[..count * 2].as_flattened().as_chunks::<32>();
                 assert!(rem.is_empty());
-                eng.compress_many_32(pairs32, &sc.ctrs[..count], &mut sc.cur_buf[..count]);
+                eng.compress_many_32_seq(pairs32, start_ctr, &mut sc.cur_buf[..count]);
             }
             cur_per_tree = next_per_tree;
             in_cur = !in_cur;

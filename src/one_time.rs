@@ -183,15 +183,16 @@ fn wots_sign_all_host(
     ctr_w
 }
 
-/// Host 128-leaf L2-hot zero-copy WOTS leaf tile generator (`128` leaves = `4,096` fused
-/// `tweak_range0` PRF + `8,192` fused 3-step `tweak_chain16` + `2,688` zero-copy 4-ary OTK).
+/// Host 32-leaf L1D-hot zero-copy WOTS leaf tile generator (`32` leaves = `78 KiB` total:
+/// `1,024` fused `tweak_range0` PRF + `2,048` fused 3-step `tweak_chain16_strided` + `672` 4-ary OTK;
+/// exact multiple of 32 across all 5 stages and 4x smaller L2 working set).
 #[cfg(feature = "std")]
 struct HostTileScratch {
-    prf: std::vec::Vec<[u8; 32]>,      // 128 * 32 = 4,096 pairs (128 KiB)
-    chains2: std::vec::Vec<[u8; N]>,   // 128 * 64 = 8,192 elems (128 KiB)
-    ctrs: std::vec::Vec<u64>,          // 2,048 counters (16 KiB; OTK + HT fold)
-    otk_mid: std::vec::Vec<[u8; N]>,   // 2,048 elems (32 KiB)
-    otk_lvl1: std::vec::Vec<[u8; N]>,  // 512 elems (8 KiB)
+    prf: std::vec::Vec<[u8; 32]>,      // 32 * 32 = 1,024 pairs (32 KiB)
+    chains2: std::vec::Vec<[u8; N]>,   // 32 * 64 = 2,048 elems (32 KiB)
+    ctrs: std::vec::Vec<u64>,          // 512 counters (4 KiB; OTK)
+    otk_mid: std::vec::Vec<[u8; N]>,   // 512 elems (8 KiB)
+    otk_lvl1: std::vec::Vec<[u8; N]>,  // 128 elems (2 KiB)
 }
 
 #[cfg(feature = "std")]
@@ -201,7 +202,8 @@ std::thread_local! {
 
 #[cfg(feature = "std")]
 impl HostTileScratch {
-    const TILE_LEAVES: usize = 128;
+    const TILE_LEAVES: usize = 32;
+    const TILE_HEIGHT: usize = 5; // 2^5 = 32 leaves
 
     fn new() -> Self {
         let leaves = Self::TILE_LEAVES;
@@ -284,7 +286,8 @@ impl HostTileScratch {
         bulk.compress_many_64(blk2, &self.ctrs[..count], out);
     }
 
-    /// Fold one binary Merkle level `cur[0..2*pairs] -> next[0..pairs]` zero-copy.
+    /// Fold one binary Merkle level `cur[0..2*pairs] -> next[0..pairs]` zero-copy with sequential
+    /// `tweak_seq32` counters (zero counter-array writes or loads!).
     #[allow(clippy::too_many_arguments)]
     fn fold_ht_level(
         &mut self,
@@ -301,11 +304,9 @@ impl HostTileScratch {
         assert_eq!(cur.len(), pairs * 2);
         let (pairs32, rem) = cur.as_flattened().as_chunks::<32>();
         assert!(rem.is_empty());
-        for (i, slot) in self.ctrs[..pairs].iter_mut().enumerate() {
-            *slot = t_ht_node(layer, tree, h, u16::try_from(u_base + i).expect("u < 32768"));
-        }
+        let start_ctr = t_ht_node(layer, tree, h, u16::try_from(u_base).expect("u < 32768"));
         let eng = if pairs >= 32 { bulk } else { on_core };
-        eng.compress_many_32(pairs32, &self.ctrs[..pairs], next);
+        eng.compress_many_32_seq(pairs32, start_ctr, next);
     }
 }
 
@@ -347,17 +348,17 @@ fn build_top_cache_with(scratch: &mut HostTileScratch, sk: &SecretKey, pub_key: 
     let mut cur = [[0u8; N]; HostTileScratch::TILE_LEAVES];
     let mut nxt = [[0u8; N]; HostTileScratch::TILE_LEAVES / 2];
 
-    // 512 tiles x 128 leaves = 65,536 leaves -> fills heights h = 1..=7 directly in `nodes`.
+    // 2,048 L1D-hot tiles x 32 leaves = 65,536 leaves -> fills heights h = 1..=5 directly in `nodes`.
     let tiles = L2_LEAVES / HostTileScratch::TILE_LEAVES;
     for tile in 0..tiles {
         let gi_start = u32::try_from(tile * HostTileScratch::TILE_LEAVES).expect("gi < 65536");
         scratch.build_leaves(sk, &bulk, Dispatch::Bulk, 2, gi_start, HostTileScratch::TILE_LEAVES, &mut cur, None);
 
         let mut width = HostTileScratch::TILE_LEAVES;
-        for h in 1..=7 {
+        for h in 1..=HostTileScratch::TILE_HEIGHT {
             let pairs = width / 2;
             let u_base = tile * pairs;
-            scratch.fold_ht_level(&bulk, &on_core, 2, 0, u8::try_from(h).expect("h <= 7"), u_base, &cur[..width], &mut nxt[..pairs]);
+            scratch.fold_ht_level(&bulk, &on_core, 2, 0, u8::try_from(h).expect("h <= 5"), u_base, &cur[..width], &mut nxt[..pairs]);
             let dst_base = top_heap_slot(h, u_base);
             nodes[dst_base..dst_base + pairs].copy_from_slice(&nxt[..pairs]);
             cur[..pairs].copy_from_slice(&nxt[..pairs]);
@@ -365,27 +366,20 @@ fn build_top_cache_with(scratch: &mut HostTileScratch, sk: &SecretKey, pub_key: 
         }
     }
 
-    // Fold remaining top heights h = 8..=16 (511 total compressions across 512 -> 1 nodes).
-    let mut pairs_buf = [[0u8; 32]; 256];
-    let mut ctrs_buf = [0u64; 256];
-    let mut out_buf = [[0u8; N]; 256];
-    for h in 8..=H_L2 {
+    // Fold remaining top heights h = 6..=16 zero-copy in place using sequential `tweak_seq32`!
+    for h in (HostTileScratch::TILE_HEIGHT + 1)..=H_L2 {
         let total_pairs = L2_LEAVES >> h;
         let child_base = top_heap_slot(h - 1, 0);
         let dst_base = top_heap_slot(h, 0);
-        let mut off = 0usize;
-        while off < total_pairs {
-            let take = (total_pairs - off).min(256);
-            for i in 0..take {
-                pairs_buf[i][..N].copy_from_slice(&nodes[child_base + 2 * (off + i)]);
-                pairs_buf[i][N..].copy_from_slice(&nodes[child_base + 2 * (off + i) + 1]);
-                ctrs_buf[i] = t_ht_node(2, 0, u8::try_from(h).expect("h <= 16"), u16::try_from(off + i).expect("u < 512"));
-            }
-            let eng = if take >= 32 { &bulk } else { &on_core };
-            eng.compress_many_32(&pairs_buf[..take], &ctrs_buf[..take], &mut out_buf[..take]);
-            nodes[dst_base + off..dst_base + off + take].copy_from_slice(&out_buf[..take]);
-            off += take;
-        }
+        let (upper, lower) = nodes.split_at_mut(child_base);
+        let (pairs32, rem) = lower[..2 * total_pairs].as_flattened().as_chunks::<32>();
+        assert!(rem.is_empty());
+        let eng = if total_pairs >= 32 { &bulk } else { &on_core };
+        eng.compress_many_32_seq(
+            pairs32,
+            t_ht_node(2, 0, u8::try_from(h).expect("h <= 16"), 0),
+            &mut upper[dst_base..dst_base + total_pairs],
+        );
     }
 
     TopCache { nodes }

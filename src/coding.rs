@@ -17,7 +17,8 @@ pub(crate) struct SubsetChallenge {
     pub(crate) fors_idx: [u16; FORS_K],
 }
 
-/// Branchless SWAR sum of all 64 base-4 (2-bit) digits in a 16-byte `H_WOTS` digest.
+/// Branchless exact sum of all 64 base-4 (2-bit) digits in a 16-byte `H_WOTS` digest:
+/// for every 2-bit digit `d = 2*b1 + b0`, `popcnt(d) + popcnt(d & 2) == d`.
 #[inline]
 pub(crate) fn wots_digit_sum(hash16: &[u8; N]) -> u16 {
     let lo = u64::from_le_bytes([
@@ -26,13 +27,11 @@ pub(crate) fn wots_digit_sum(hash16: &[u8; N]) -> u16 {
     let hi = u64::from_le_bytes([
         hash16[8], hash16[9], hash16[10], hash16[11], hash16[12], hash16[13], hash16[14], hash16[15],
     ]);
-    let sum64 = |x: u64| -> u16 {
-        let s0 = (x & 0x3333_3333_3333_3333) + ((x >> 2) & 0x3333_3333_3333_3333);
-        let s1 = (s0 & 0x0F0F_0F0F_0F0F_0F0F) + ((s0 >> 4) & 0x0F0F_0F0F_0F0F_0F0F);
-        let byte_sum = s1.wrapping_mul(0x0101_0101_0101_0101) >> 56;
-        u16::try_from(byte_sum).expect("sum of 32 base-4 digits <= 96")
-    };
-    sum64(lo) + sum64(hi)
+    let sum = lo.count_ones()
+        + hi.count_ones()
+        + (lo & 0xAAAA_AAAA_AAAA_AAAA).count_ones()
+        + (hi & 0xAAAA_AAAA_AAAA_AAAA).count_ones();
+    u16::try_from(sum).expect("sum of 64 base-4 digits <= 192")
 }
 
 /// Unpack 64 base-4 digits (`0..=3`) from a 16-byte `H_WOTS` digest and return `(digits, sum)`.
@@ -119,8 +118,9 @@ pub(crate) fn find_subset_counter(kv_engine: &HashEngine, mu: &[u8; 32]) -> (u32
 
 /// Find the **normative smallest** `ctr_w < 2^21` whose `H_WOTS` digest sums to `WOTS_SIGMA = 68`.
 pub(crate) fn find_wots_counter(pub_engine: &HashEngine, layer: u8, gi: u32, val: &[u8; N]) -> (u32, [u8; WOTS_LEN]) {
+    // 160 = lcm(32, 20, 16, 8, 4): zero remainder on AVX-512 x32/x16, AVX2 x8, and SME2 16+4 (2.5 KiB L1D-hot).
     #[cfg(feature = "std")]
-    const BATCH_U32: u32 = 256;
+    const BATCH_U32: u32 = 160;
     #[cfg(not(feature = "std"))]
     const BATCH_U32: u32 = 16;
     const BATCH: usize = BATCH_U32 as usize;

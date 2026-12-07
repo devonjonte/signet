@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "blake3-servil-core"
 version = "0.15.0+dev"
-source = "git+https://github.com/devonjonte/BLAKE3?rev=52e7efe2851caa3b2b504a81bbd7df45d37bd561#52e7efe2851caa3b2b504a81bbd7df45d37bd561"
+source = "git+https://github.com/devonjonte/BLAKE3?rev=2405ec3bb737ad5123c460961d37fbfb4a3fdac6#2405ec3bb737ad5123c460961d37fbfb4a3fdac6"
 dependencies = [
  "blake3-servil-version",
 ]
@@ -13,7 +13,7 @@ dependencies = [
 [[package]]
 name = "blake3-servil-version"
 version = "0.15.0+dev"
-source = "git+https://github.com/devonjonte/BLAKE3?rev=52e7efe2851caa3b2b504a81bbd7df45d37bd561#52e7efe2851caa3b2b504a81bbd7df45d37bd561"
+source = "git+https://github.com/devonjonte/BLAKE3?rev=2405ec3bb737ad5123c460961d37fbfb4a3fdac6#2405ec3bb737ad5123c460961d37fbfb4a3fdac6"
 
 [[package]]
 name = "blincs"
