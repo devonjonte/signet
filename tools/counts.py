@@ -6,7 +6,9 @@
 
 Ratcheted zero-tolerance counts over shipped Rust files (`src/*.rs` excluding `src/test.rs` and
 `#[cfg(test)]` items/blocks, stripping comments and string literals):
-  unsafe_blocks      `unsafe` keyword occurrences (`#![forbid(unsafe_code)]` belt + suspenders)
+  unsafe_blocks      `unsafe` keyword occurrences outside the audited OS CSPRNG wrapper in
+                     `src/randomness.rs` (0 outside `src/randomness.rs`; <= 4 documented in
+                     `src/randomness.rs`, and `crates/signet-verify` keeps `#![forbid(unsafe_code)]`)
   debug_asserts      `debug_assert*!` invocations (invariants must hold in release builds too)
   truncation_allows  `allow(...cast_possible_truncation...)` attributes
   print_macros       `print!` / `println!` / `eprint!` / `eprintln!` / `dbg!`
@@ -114,9 +116,14 @@ def non_test_code(text):
     return "\n".join(kept)
 
 
+ALLOWED_OS_RNG_UNSAFE_FILE = os.path.join("src", "randomness.rs")
+MAX_OS_RNG_UNSAFE = 4
+
+
 def measure_map(files):
     counts = {
         "unsafe_blocks": 0,
+        "os_rng_unsafe": 0,
         "debug_asserts": 0,
         "truncation_allows": 0,
         "print_macros": 0,
@@ -124,9 +131,15 @@ def measure_map(files):
         "shipped_code_lines": 0,
         "cfg_conditions": 0,
     }
-    for _rel, text in sorted(files.items()):
+    for rel, text in sorted(files.items()):
         body = non_test_code(text)
-        counts["unsafe_blocks"] += len(UNSAFE_RE.findall(body))
+        n_unsafe = len(UNSAFE_RE.findall(body))
+        if rel == ALLOWED_OS_RNG_UNSAFE_FILE:
+            counts["os_rng_unsafe"] += n_unsafe
+            if n_unsafe > MAX_OS_RNG_UNSAFE:
+                counts["unsafe_blocks"] += n_unsafe - MAX_OS_RNG_UNSAFE
+        else:
+            counts["unsafe_blocks"] += n_unsafe
         counts["debug_asserts"] += len(DEBUG_ASSERT_RE.findall(body))
         counts["truncation_allows"] += len(TRUNC_ALLOW_RE.findall(body))
         counts["print_macros"] += len(PRINT_RE.findall(body))
