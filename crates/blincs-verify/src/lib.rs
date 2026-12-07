@@ -477,182 +477,12 @@ impl SignetId {
             digits[l] = d;
         }
 
-        let mut chains = [[0u8; N]; HT_LAYERS * WOTS_LEN];
-        for (idx, slot) in chains.iter_mut().enumerate() {
-            let off = WIRE_WOTS_OFF + idx * N;
-            slot.copy_from_slice(&sig[off..off + N]);
-        }
-        {
-            let mut w_in = [[0u8; N]; 64];
-            let mut w_ctr = [0u64; 64];
-            let mut w_dst = [0usize; 64];
-            let mut w_out = [[0u8; N]; 64];
-            for step in 0..WOTS_STEPS {
-                let min_d = WOTS_STEPS - step;
-                let mut count = 0usize;
-                for (l, l_digits) in digits.iter().enumerate() {
-                    let l_u8 = u8::try_from(l).expect("l < 3");
-                    for (c, &d) in l_digits.iter().enumerate() {
-                        if d >= min_d {
-                            let flat = l * WOTS_LEN + c;
-                            w_in[count] = chains[flat];
-                            w_ctr[count] = t_wots_chain(l_u8, gi[l], u8::try_from(c).expect("c < 64"), step);
-                            w_dst[count] = flat;
-                            count += 1;
-                            if count == 64 {
-                                pub_th.compress_many_at_trunc16(&w_in, &w_ctr, &mut w_out);
-                                for k in 0..64 {
-                                    chains[w_dst[k]] = w_out[k];
-                                }
-                                count = 0;
-                            }
-                        }
-                    }
-                }
-                if count > 0 {
-                    pub_th.compress_many_at_trunc16(&w_in[..count], &w_ctr[..count], &mut w_out[..count]);
-                    for k in 0..count {
-                        chains[w_dst[k]] = w_out[k];
-                    }
-                }
-            }
-        }
-
-        let mut ht_leaves = [[0u8; N]; HT_LAYERS];
-        {
-            let mut otk_blk = [[0u8; 64]; 48];
-            let mut otk_ctr = [0u64; 48];
-            let mut otk_mid48 = [[0u8; N]; 48];
-            for (l, &gi_l) in gi.iter().enumerate() {
-                let l_u8 = u8::try_from(l).expect("l < 3");
-                for q in 0..16 {
-                    let dst = l * 16 + q;
-                    let src = l * WOTS_LEN + q * 4;
-                    otk_blk[dst][0..16].copy_from_slice(&chains[src]);
-                    otk_blk[dst][16..32].copy_from_slice(&chains[src + 1]);
-                    otk_blk[dst][32..48].copy_from_slice(&chains[src + 2]);
-                    otk_blk[dst][48..64].copy_from_slice(&chains[src + 3]);
-                    otk_ctr[dst] = t_wots_otk(l_u8, gi_l, 0, u8::try_from(q).expect("q < 16"));
-                }
-            }
-            pub_th.compress_many_at_trunc16(&otk_blk, &otk_ctr, &mut otk_mid48);
-
-            let mut otk_mid12 = [[0u8; N]; 12];
-            for (l, &gi_l) in gi.iter().enumerate() {
-                let l_u8 = u8::try_from(l).expect("l < 3");
-                for q in 0..4 {
-                    let dst = l * 4 + q;
-                    let src = l * 16 + q * 4;
-                    otk_blk[dst][0..16].copy_from_slice(&otk_mid48[src]);
-                    otk_blk[dst][16..32].copy_from_slice(&otk_mid48[src + 1]);
-                    otk_blk[dst][32..48].copy_from_slice(&otk_mid48[src + 2]);
-                    otk_blk[dst][48..64].copy_from_slice(&otk_mid48[src + 3]);
-                    otk_ctr[dst] = t_wots_otk(l_u8, gi_l, 1, u8::try_from(q).expect("q < 4"));
-                }
-            }
-            pub_th.compress_many_at_trunc16(&otk_blk[..12], &otk_ctr[..12], &mut otk_mid12);
-
-            for (l, &gi_l) in gi.iter().enumerate() {
-                let l_u8 = u8::try_from(l).expect("l < 3");
-                let src = l * 4;
-                otk_blk[l][0..16].copy_from_slice(&otk_mid12[src]);
-                otk_blk[l][16..32].copy_from_slice(&otk_mid12[src + 1]);
-                otk_blk[l][32..48].copy_from_slice(&otk_mid12[src + 2]);
-                otk_blk[l][48..64].copy_from_slice(&otk_mid12[src + 3]);
-                otk_ctr[l] = t_wots_otk(l_u8, gi_l, 2, 0);
-            }
-            pub_th.compress_many_at_trunc16(&otk_blk[..HT_LAYERS], &otk_ctr[..HT_LAYERS], &mut ht_leaves);
-        }
-
         let mut cur_fors = [[0u8; N]; FORS_K];
         cur_fors.copy_from_slice(&p1_out[..FORS_K]);
-        let mut cur_l0 = ht_leaves[0];
-        let mut cur_l1 = ht_leaves[1];
-        let mut cur_l2_lo = ht_leaves[2];
-        let mut cur_l2_hi = ckpts[3];
-        let mut m_in = [[0u8; 32]; 20];
-        let mut m_ctr = [0u64; 20];
-        let mut m_out = [[0u8; N]; 20];
-        let mut sib_pos = WIRE_MERKLE_OFF;
 
-        for (w, &expected_lanes) in WAVE_LANES.iter().enumerate() {
-            let h_u8 = u8::try_from(w + 1).expect("w + 1 <= 9");
-            let mut lane = 0usize;
-            for (m, cur_m) in cur_fors.iter().enumerate() {
-                let sib = &sig[sib_pos..sib_pos + N];
-                sib_pos += N;
-                let node_idx = usize::from(fors_idx[m]) >> w;
-                order_pair_slice(&mut m_in[lane], cur_m, sib, (node_idx & 1) != 0);
-                let u_global = (m << (FORS_A - 1 - w)) + (node_idx >> 1);
-                m_ctr[lane] = t_fors_node(j, h_u8, u16::try_from(u_global).expect("u < 4096"));
-                lane += 1;
-            }
-            let l0_lane = if w < H_L0 {
-                let sib = &sig[sib_pos..sib_pos + N];
-                sib_pos += N;
-                let idx = usize::from(leaf[0]) >> w;
-                order_pair_slice(&mut m_in[lane], &cur_l0, sib, (idx & 1) != 0);
-                m_ctr[lane] = t_ht_node(0, tree[0], h_u8, u16::try_from(idx >> 1).expect("u < 64"));
-                let at = lane;
-                lane += 1;
-                Some(at)
-            } else {
-                None
-            };
-            let l1_lane = if w < H_L1 {
-                let sib = &sig[sib_pos..sib_pos + N];
-                sib_pos += N;
-                let idx = usize::from(leaf[1]) >> w;
-                order_pair_slice(&mut m_in[lane], &cur_l1, sib, (idx & 1) != 0);
-                m_ctr[lane] = t_ht_node(1, tree[1], h_u8, u16::try_from(idx >> 1).expect("u < 128"));
-                let at = lane;
-                lane += 1;
-                Some(at)
-            } else {
-                None
-            };
-            let l2_lo_lane = if w < TOP_LOW_H {
-                let sib = &sig[sib_pos..sib_pos + N];
-                sib_pos += N;
-                let idx = usize::from(leaf[2]) >> w;
-                order_pair_slice(&mut m_in[lane], &cur_l2_lo, sib, (idx & 1) != 0);
-                m_ctr[lane] = t_ht_node(2, 0, h_u8, u16::try_from(idx >> 1).expect("u < 32768"));
-                let at = lane;
-                lane += 1;
-                Some(at)
-            } else {
-                None
-            };
-            let l2_hi_lane = if w < TOP_HIGH_H {
-                let sib = &sig[sib_pos..sib_pos + N];
-                sib_pos += N;
-                let hi_h = TOP_LOW_H + w;
-                let idx = usize::from(leaf[2]) >> hi_h;
-                order_pair_slice(&mut m_in[lane], &cur_l2_hi, sib, (idx & 1) != 0);
-                m_ctr[lane] = t_ht_node(2, 0, u8::try_from(hi_h + 1).expect("h <= 16"), u16::try_from(idx >> 1).expect("u < 128"));
-                let at = lane;
-                lane += 1;
-                Some(at)
-            } else {
-                None
-            };
-            assert_eq!(lane, expected_lanes);
-            pub_th.compress_many_at_trunc16(&m_in[..lane], &m_ctr[..lane], &mut m_out[..lane]);
-            cur_fors.copy_from_slice(&m_out[..FORS_K]);
-            if let Some(at) = l0_lane {
-                cur_l0 = m_out[at];
-            }
-            if let Some(at) = l1_lane {
-                cur_l1 = m_out[at];
-            }
-            if let Some(at) = l2_lo_lane {
-                cur_l2_lo = m_out[at];
-            }
-            if let Some(at) = l2_hi_lane {
-                cur_l2_hi = m_out[at];
-            }
-        }
-        assert_eq!(sib_pos, IMPRINT_LEN);
+        let ht_leaves = verify_wots_slice(&pub_th, &gi, &digits, sig);
+        let [cur_l0, cur_l1, cur_l2_lo, cur_l2_hi] =
+            verify_merkle_waves_slice(&pub_th, j, &tree, &leaf, &fors_idx, &mut cur_fors, &ht_leaves, &ckpts[3], sig);
 
         let computed_val0 = fold_h_commit(&pub_th, j, &cur_fors);
         let mut diff = 0u8;
@@ -665,6 +495,276 @@ impl SignetId {
         }
         diff == 0
     }
+}
+
+#[cfg(target_arch = "arm")]
+#[inline(never)]
+fn verify_wots_slice(
+    pub_th: &TreeHasher,
+    gi: &[u32; HT_LAYERS],
+    digits: &[[u8; WOTS_LEN]; HT_LAYERS],
+    sig: &[u8; IMPRINT_LEN],
+) -> [[u8; N]; HT_LAYERS] {
+    let mut ht_leaves = [[0u8; N]; HT_LAYERS];
+    for (l, leaf_out) in ht_leaves.iter_mut().enumerate() {
+        let l_u8 = u8::try_from(l).expect("l < 3");
+        let l_off = WIRE_WOTS_OFF + l * WOTS_LEN * N;
+        let mut mid16 = [[0u8; N]; 16];
+        let mut grp = [[0u8; N]; 4];
+        let mut s_in = [[0u8; N]; 4];
+        let mut s_ctr = [0u64; 4];
+        let mut s_idx = [0usize; 4];
+        let mut s_out = [[0u8; N]; 4];
+        for (q, mid_slot) in mid16.iter_mut().enumerate() {
+            let base = l_off + q * 4 * N;
+            for (k, g) in grp.iter_mut().enumerate() {
+                g.copy_from_slice(&sig[base + k * N..base + (k + 1) * N]);
+            }
+            for step in 0..WOTS_STEPS {
+                let min_d = WOTS_STEPS - step;
+                let mut cnt = 0usize;
+                for (k, &elem) in grp.iter().enumerate() {
+                    let c = q * 4 + k;
+                    if digits[l][c] >= min_d {
+                        s_in[cnt] = elem;
+                        s_ctr[cnt] = t_wots_chain(l_u8, gi[l], u8::try_from(c).expect("c < 64"), step);
+                        s_idx[cnt] = k;
+                        cnt += 1;
+                    }
+                }
+                if cnt > 0 {
+                    pub_th.compress_many_at_trunc16(&s_in[..cnt], &s_ctr[..cnt], &mut s_out[..cnt]);
+                    for i in 0..cnt {
+                        grp[s_idx[i]] = s_out[i];
+                    }
+                }
+            }
+            let mut blk64 = [0u8; 64];
+            blk64[0..16].copy_from_slice(&grp[0]);
+            blk64[16..32].copy_from_slice(&grp[1]);
+            blk64[32..48].copy_from_slice(&grp[2]);
+            blk64[48..64].copy_from_slice(&grp[3]);
+            let full = *pub_th.compress_at(&blk64, t_wots_otk(l_u8, gi[l], 0, u8::try_from(q).expect("q < 16"))).as_bytes();
+            mid_slot.copy_from_slice(&full[..N]);
+        }
+        let mut blk1 = [[0u8; 64]; 4];
+        let mut ctr1 = [0u64; 4];
+        for q in 0..4 {
+            blk1[q][0..16].copy_from_slice(&mid16[q * 4]);
+            blk1[q][16..32].copy_from_slice(&mid16[q * 4 + 1]);
+            blk1[q][32..48].copy_from_slice(&mid16[q * 4 + 2]);
+            blk1[q][48..64].copy_from_slice(&mid16[q * 4 + 3]);
+            ctr1[q] = t_wots_otk(l_u8, gi[l], 1, u8::try_from(q).expect("q < 4"));
+        }
+        let mut mid4 = [[0u8; N]; 4];
+        pub_th.compress_many_at_trunc16(&blk1, &ctr1, &mut mid4);
+        let mut blk2 = [0u8; 64];
+        blk2[0..16].copy_from_slice(&mid4[0]);
+        blk2[16..32].copy_from_slice(&mid4[1]);
+        blk2[32..48].copy_from_slice(&mid4[2]);
+        blk2[48..64].copy_from_slice(&mid4[3]);
+        let full = *pub_th.compress_at(&blk2, t_wots_otk(l_u8, gi[l], 2, 0)).as_bytes();
+        leaf_out.copy_from_slice(&full[..N]);
+    }
+    ht_leaves
+}
+
+#[cfg(not(target_arch = "arm"))]
+#[inline(never)]
+fn verify_wots_slice(
+    pub_th: &TreeHasher,
+    gi: &[u32; HT_LAYERS],
+    digits: &[[u8; WOTS_LEN]; HT_LAYERS],
+    sig: &[u8; IMPRINT_LEN],
+) -> [[u8; N]; HT_LAYERS] {
+    let mut chains = [[0u8; N]; HT_LAYERS * WOTS_LEN];
+    for (idx, slot) in chains.iter_mut().enumerate() {
+        let off = WIRE_WOTS_OFF + idx * N;
+        slot.copy_from_slice(&sig[off..off + N]);
+    }
+    {
+        let mut w_in = [[0u8; N]; 64];
+        let mut w_ctr = [0u64; 64];
+        let mut w_dst = [0usize; 64];
+        let mut w_out = [[0u8; N]; 64];
+        for step in 0..WOTS_STEPS {
+            let min_d = WOTS_STEPS - step;
+            let mut count = 0usize;
+            for (l, l_digits) in digits.iter().enumerate() {
+                let l_u8 = u8::try_from(l).expect("l < 3");
+                for (c, &d) in l_digits.iter().enumerate() {
+                    if d >= min_d {
+                        let flat = l * WOTS_LEN + c;
+                        w_in[count] = chains[flat];
+                        w_ctr[count] = t_wots_chain(l_u8, gi[l], u8::try_from(c).expect("c < 64"), step);
+                        w_dst[count] = flat;
+                        count += 1;
+                        if count == 64 {
+                            pub_th.compress_many_at_trunc16(&w_in, &w_ctr, &mut w_out);
+                            for k in 0..64 {
+                                chains[w_dst[k]] = w_out[k];
+                            }
+                            count = 0;
+                        }
+                    }
+                }
+            }
+            if count > 0 {
+                pub_th.compress_many_at_trunc16(&w_in[..count], &w_ctr[..count], &mut w_out[..count]);
+                for k in 0..count {
+                    chains[w_dst[k]] = w_out[k];
+                }
+            }
+        }
+    }
+
+    let mut ht_leaves = [[0u8; N]; HT_LAYERS];
+    let mut otk_blk = [[0u8; 64]; 48];
+    let mut otk_ctr = [0u64; 48];
+    let mut otk_mid48 = [[0u8; N]; 48];
+    for (l, &gi_l) in gi.iter().enumerate() {
+        let l_u8 = u8::try_from(l).expect("l < 3");
+        for q in 0..16 {
+            let dst = l * 16 + q;
+            let src = l * WOTS_LEN + q * 4;
+            otk_blk[dst][0..16].copy_from_slice(&chains[src]);
+            otk_blk[dst][16..32].copy_from_slice(&chains[src + 1]);
+            otk_blk[dst][32..48].copy_from_slice(&chains[src + 2]);
+            otk_blk[dst][48..64].copy_from_slice(&chains[src + 3]);
+            otk_ctr[dst] = t_wots_otk(l_u8, gi_l, 0, u8::try_from(q).expect("q < 16"));
+        }
+    }
+    pub_th.compress_many_at_trunc16(&otk_blk, &otk_ctr, &mut otk_mid48);
+
+    let mut otk_mid12 = [[0u8; N]; 12];
+    for (l, &gi_l) in gi.iter().enumerate() {
+        let l_u8 = u8::try_from(l).expect("l < 3");
+        for q in 0..4 {
+            let dst = l * 4 + q;
+            let src = l * 16 + q * 4;
+            otk_blk[dst][0..16].copy_from_slice(&otk_mid48[src]);
+            otk_blk[dst][16..32].copy_from_slice(&otk_mid48[src + 1]);
+            otk_blk[dst][32..48].copy_from_slice(&otk_mid48[src + 2]);
+            otk_blk[dst][48..64].copy_from_slice(&otk_mid48[src + 3]);
+            otk_ctr[dst] = t_wots_otk(l_u8, gi_l, 1, u8::try_from(q).expect("q < 4"));
+        }
+    }
+    pub_th.compress_many_at_trunc16(&otk_blk[..12], &otk_ctr[..12], &mut otk_mid12);
+
+    for (l, &gi_l) in gi.iter().enumerate() {
+        let l_u8 = u8::try_from(l).expect("l < 3");
+        let src = l * 4;
+        otk_blk[l][0..16].copy_from_slice(&otk_mid12[src]);
+        otk_blk[l][16..32].copy_from_slice(&otk_mid12[src + 1]);
+        otk_blk[l][32..48].copy_from_slice(&otk_mid12[src + 2]);
+        otk_blk[l][48..64].copy_from_slice(&otk_mid12[src + 3]);
+        otk_ctr[l] = t_wots_otk(l_u8, gi_l, 2, 0);
+    }
+    pub_th.compress_many_at_trunc16(&otk_blk[..HT_LAYERS], &otk_ctr[..HT_LAYERS], &mut ht_leaves);
+    ht_leaves
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn verify_merkle_waves_slice(
+    pub_th: &TreeHasher,
+    j: u32,
+    tree: &[u32; HT_LAYERS],
+    leaf: &[u16; HT_LAYERS],
+    fors_idx: &[u16; FORS_K],
+    cur_fors: &mut [[u8; N]; FORS_K],
+    ht_leaves: &[[u8; N]; HT_LAYERS],
+    top_mid: &[u8; N],
+    sig: &[u8; IMPRINT_LEN],
+) -> [[u8; N]; 4] {
+    let mut cur_l0 = ht_leaves[0];
+    let mut cur_l1 = ht_leaves[1];
+    let mut cur_l2_lo = ht_leaves[2];
+    let mut cur_l2_hi = *top_mid;
+    let mut m_in = [[0u8; 32]; 20];
+    let mut m_ctr = [0u64; 20];
+    let mut m_out = [[0u8; N]; 20];
+    let mut sib_pos = WIRE_MERKLE_OFF;
+
+    for (w, &expected_lanes) in WAVE_LANES.iter().enumerate() {
+        let h_u8 = u8::try_from(w + 1).expect("w + 1 <= 9");
+        let mut lane = 0usize;
+        for (m, cur_m) in cur_fors.iter().enumerate() {
+            let sib = &sig[sib_pos..sib_pos + N];
+            sib_pos += N;
+            let node_idx = usize::from(fors_idx[m]) >> w;
+            order_pair_slice(&mut m_in[lane], cur_m, sib, (node_idx & 1) != 0);
+            let u_global = (m << (FORS_A - 1 - w)) + (node_idx >> 1);
+            m_ctr[lane] = t_fors_node(j, h_u8, u16::try_from(u_global).expect("u < 4096"));
+            lane += 1;
+        }
+        let l0_lane = if w < H_L0 {
+            let sib = &sig[sib_pos..sib_pos + N];
+            sib_pos += N;
+            let idx = usize::from(leaf[0]) >> w;
+            order_pair_slice(&mut m_in[lane], &cur_l0, sib, (idx & 1) != 0);
+            m_ctr[lane] = t_ht_node(0, tree[0], h_u8, u16::try_from(idx >> 1).expect("u < 64"));
+            let at = lane;
+            lane += 1;
+            Some(at)
+        } else {
+            None
+        };
+        let l1_lane = if w < H_L1 {
+            let sib = &sig[sib_pos..sib_pos + N];
+            sib_pos += N;
+            let idx = usize::from(leaf[1]) >> w;
+            order_pair_slice(&mut m_in[lane], &cur_l1, sib, (idx & 1) != 0);
+            m_ctr[lane] = t_ht_node(1, tree[1], h_u8, u16::try_from(idx >> 1).expect("u < 128"));
+            let at = lane;
+            lane += 1;
+            Some(at)
+        } else {
+            None
+        };
+        let l2_lo_lane = if w < TOP_LOW_H {
+            let sib = &sig[sib_pos..sib_pos + N];
+            sib_pos += N;
+            let idx = usize::from(leaf[2]) >> w;
+            order_pair_slice(&mut m_in[lane], &cur_l2_lo, sib, (idx & 1) != 0);
+            m_ctr[lane] = t_ht_node(2, 0, h_u8, u16::try_from(idx >> 1).expect("u < 32768"));
+            let at = lane;
+            lane += 1;
+            Some(at)
+        } else {
+            None
+        };
+        let l2_hi_lane = if w < TOP_HIGH_H {
+            let sib = &sig[sib_pos..sib_pos + N];
+            sib_pos += N;
+            let hi_h = TOP_LOW_H + w;
+            let idx = usize::from(leaf[2]) >> hi_h;
+            order_pair_slice(&mut m_in[lane], &cur_l2_hi, sib, (idx & 1) != 0);
+            m_ctr[lane] = t_ht_node(2, 0, u8::try_from(hi_h + 1).expect("h <= 16"), u16::try_from(idx >> 1).expect("u < 128"));
+            let at = lane;
+            lane += 1;
+            Some(at)
+        } else {
+            None
+        };
+        assert_eq!(lane, expected_lanes);
+        pub_th.compress_many_at_trunc16(&m_in[..lane], &m_ctr[..lane], &mut m_out[..lane]);
+        cur_fors.copy_from_slice(&m_out[..FORS_K]);
+        if let Some(at) = l0_lane {
+            cur_l0 = m_out[at];
+        }
+        if let Some(at) = l1_lane {
+            cur_l1 = m_out[at];
+        }
+        if let Some(at) = l2_lo_lane {
+            cur_l2_lo = m_out[at];
+        }
+        if let Some(at) = l2_hi_lane {
+            cur_l2_hi = m_out[at];
+        }
+    }
+    assert_eq!(sib_pos, IMPRINT_LEN);
+    [cur_l0, cur_l1, cur_l2_lo, cur_l2_hi]
 }
 
 impl PartialEq for SignetId {

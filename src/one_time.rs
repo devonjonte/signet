@@ -15,22 +15,34 @@ use crate::params::{
 #[cfg(feature = "std")]
 use crate::params::{HOST_TOP_SLOTS, L2_LEAVES, top_heap_slot};
 
-/// Fold one 64-element WOTS public key (`64 x 16 B`) into its 16-byte Merkle leaf via
-/// three 4-ary `64 B` single-block levels (`lvl=0: 16`, `lvl=1: 4`, `lvl=2: 1`).
-#[inline]
-pub(crate) fn fold_wots_otk_single(pub_eng: &HashEngine, layer: u8, gi: u32, pk64: &[[u8; N]; WOTS_LEN]) -> [u8; N] {
-    let mut blk0 = [[0u8; 64]; 16];
-    let mut ctr0 = [0u64; 16];
-    for q in 0..16 {
-        let base = q * 4;
-        blk0[q][0..16].copy_from_slice(&pk64[base]);
-        blk0[q][16..32].copy_from_slice(&pk64[base + 1]);
-        blk0[q][32..48].copy_from_slice(&pk64[base + 2]);
-        blk0[q][48..64].copy_from_slice(&pk64[base + 3]);
-        ctr0[q] = t_wots_otk(layer, gi, 0, u8::try_from(q).expect("q < 16"));
-    }
+/// Compute a single WOTS public key leaf in 16 four-chain groups (exact 4-lane Helium MVE quad
+/// width, zero heap, `< 800 B` stack RAM on Cortex-M4/M33/M55).
+#[inline(never)]
+pub(crate) fn wots_pk_single(sk: &SecretKey, pub_eng: &HashEngine, layer: u8, gi: u32) -> [u8; N] {
     let mut mid16 = [[0u8; N]; 16];
-    pub_eng.compress_many_64(&blk0, &ctr0, &mut mid16);
+    let mut prf2 = [[0u8; 32]; 2];
+    let mut init4 = [[0u8; N]; 4];
+    let mut bc4 = [0u64; 4];
+    let mut pk4 = [[0u8; N]; 4];
+    for (q, mid_slot) in mid16.iter_mut().enumerate() {
+        let pair_base = u8::try_from(q * 2).expect("pair < 32");
+        sk.wots_prf_range(Dispatch::OnCore, layer, gi, pair_base, &mut prf2);
+        init4[0].copy_from_slice(&prf2[0][..N]);
+        init4[1].copy_from_slice(&prf2[0][N..]);
+        init4[2].copy_from_slice(&prf2[1][..N]);
+        init4[3].copy_from_slice(&prf2[1][N..]);
+        for (k, bc_slot) in bc4.iter_mut().enumerate() {
+            let c = u8::try_from(q * 4 + k).expect("c < 64");
+            *bc_slot = t_wots_chain(layer, gi, c, 0);
+        }
+        pub_eng.compress_chains_16(&init4, &bc4, u32::from(WOTS_STEPS), &mut pk4);
+        let mut blk64 = [0u8; 64];
+        blk64[0..16].copy_from_slice(&pk4[0]);
+        blk64[16..32].copy_from_slice(&pk4[1]);
+        blk64[32..48].copy_from_slice(&pk4[2]);
+        blk64[48..64].copy_from_slice(&pk4[3]);
+        *mid_slot = pub_eng.compress_at_n(&blk64, t_wots_otk(layer, gi, 0, u8::try_from(q).expect("q < 16")));
+    }
 
     let mut blk1 = [[0u8; 64]; 4];
     let mut ctr1 = [0u64; 4];
@@ -53,26 +65,9 @@ pub(crate) fn fold_wots_otk_single(pub_eng: &HashEngine, layer: u8, gi: u32, pk6
     pub_eng.compress_at_n(&blk2, t_wots_otk(layer, gi, 2, 0))
 }
 
-/// Compute a single WOTS public key leaf (zero heap, `< 2.5 KiB` stack — used by `CompactSignet`
-/// and host `L2` sibling-leaf computation).
-pub(crate) fn wots_pk_single(sk: &SecretKey, pub_eng: &HashEngine, layer: u8, gi: u32) -> [u8; N] {
-    let mut prf = [[0u8; 32]; WOTS_PAIRS];
-    sk.wots_prf_range(Dispatch::OnCore, layer, gi, 0, &mut prf);
-    let mut init = [[0u8; N]; WOTS_LEN];
-    let mut base_ctrs = [0u64; WOTS_LEN];
-    for p in 0..WOTS_PAIRS {
-        init[2 * p].copy_from_slice(&prf[p][..N]);
-        init[2 * p + 1].copy_from_slice(&prf[p][N..]);
-        base_ctrs[2 * p] = t_wots_chain(layer, gi, u8::try_from(2 * p).expect("c < 64"), 0);
-        base_ctrs[2 * p + 1] = t_wots_chain(layer, gi, u8::try_from(2 * p + 1).expect("c < 64"), 0);
-    }
-    let mut pk64 = [[0u8; N]; WOTS_LEN];
-    pub_eng.compress_chains_16(&init, &base_ctrs, u32::from(WOTS_STEPS), &mut pk64);
-    fold_wots_otk_single(pub_eng, layer, gi, &pk64)
-}
-
 /// Sign a 16-byte `val` with WOTS key `(layer, gi)` using the normative smallest valid `ctr_w < 2^21`.
 /// Writes the 64x16 B WOTS signature into `sig_out` and returns `ctr_w`.
+#[inline(never)]
 pub(crate) fn wots_sign_single(
     sk: &SecretKey,
     pub_eng: &HashEngine,
@@ -83,34 +78,72 @@ pub(crate) fn wots_sign_single(
 ) -> u32 {
     let (ctr_w, digits) = find_wots_counter(pub_eng, layer, gi, val);
 
-    let mut prf = [[0u8; 32]; WOTS_PAIRS];
-    sk.wots_prf_range(Dispatch::OnCore, layer, gi, 0, &mut prf);
-    for p in 0..WOTS_PAIRS {
-        sig_out[2 * p].copy_from_slice(&prf[p][..N]);
-        sig_out[2 * p + 1].copy_from_slice(&prf[p][N..]);
+    #[cfg(not(feature = "std"))]
+    {
+        // Embedded #![no_std]: 4-chain streaming groups (< 700 B stack, 4-lane Helium MVE).
+        let mut prf2 = [[0u8; 32]; 2];
+        let mut grp = [[0u8; N]; 4];
+        let mut in_buf = [[0u8; N]; 4];
+        let mut ctr_buf = [0u64; 4];
+        let mut idx_buf = [0usize; 4];
+        let mut out_buf = [[0u8; N]; 4];
+        for q in 0..16 {
+            sk.wots_prf_range(Dispatch::OnCore, layer, gi, u8::try_from(q * 2).expect("pair < 32"), &mut prf2);
+            grp[0].copy_from_slice(&prf2[0][..N]);
+            grp[1].copy_from_slice(&prf2[0][N..]);
+            grp[2].copy_from_slice(&prf2[1][..N]);
+            grp[3].copy_from_slice(&prf2[1][N..]);
+            for step in 0..WOTS_STEPS {
+                let max_d = (WOTS_STEPS - 1) - step;
+                let mut count = 0usize;
+                for (k, &elem) in grp.iter().enumerate() {
+                    let c = q * 4 + k;
+                    if digits[c] <= max_d {
+                        in_buf[count] = elem;
+                        ctr_buf[count] = t_wots_chain(layer, gi, u8::try_from(c).expect("c < 64"), step);
+                        idx_buf[count] = k;
+                        count += 1;
+                    }
+                }
+                if count > 0 {
+                    pub_eng.compress_many_16(&in_buf[..count], &ctr_buf[..count], &mut out_buf[..count]);
+                    for i in 0..count {
+                        grp[idx_buf[i]] = out_buf[i];
+                    }
+                }
+            }
+            sig_out[q * 4..q * 4 + 4].copy_from_slice(&grp);
+        }
     }
 
-    // Advance chain `c` by `3 - digits[c]` steps in 3 flat SIMD waves:
-    // step 0: digits[c] <= 2; step 1: digits[c] <= 1; step 2: digits[c] == 0.
-    let mut in_buf = [[0u8; N]; WOTS_LEN];
-    let mut ctr_buf = [0u64; WOTS_LEN];
-    let mut idx_buf = [0usize; WOTS_LEN];
-    let mut out_buf = [[0u8; N]; WOTS_LEN];
-    for step in 0..WOTS_STEPS {
-        let max_d = (WOTS_STEPS - 1) - step; // 2, 1, 0
-        let mut count = 0usize;
-        for c in 0..WOTS_LEN {
-            if digits[c] <= max_d {
-                in_buf[count] = sig_out[c];
-                ctr_buf[count] = t_wots_chain(layer, gi, u8::try_from(c).expect("c < 64"), step);
-                idx_buf[count] = c;
-                count += 1;
-            }
+    #[cfg(feature = "std")]
+    {
+        let mut prf = [[0u8; 32]; WOTS_PAIRS];
+        sk.wots_prf_range(Dispatch::OnCore, layer, gi, 0, &mut prf);
+        for p in 0..WOTS_PAIRS {
+            sig_out[2 * p].copy_from_slice(&prf[p][..N]);
+            sig_out[2 * p + 1].copy_from_slice(&prf[p][N..]);
         }
-        if count > 0 {
-            pub_eng.compress_many_16(&in_buf[..count], &ctr_buf[..count], &mut out_buf[..count]);
-            for k in 0..count {
-                sig_out[idx_buf[k]] = out_buf[k];
+        let mut in_buf = [[0u8; N]; WOTS_LEN];
+        let mut ctr_buf = [0u64; WOTS_LEN];
+        let mut idx_buf = [0usize; WOTS_LEN];
+        let mut out_buf = [[0u8; N]; WOTS_LEN];
+        for step in 0..WOTS_STEPS {
+            let max_d = (WOTS_STEPS - 1) - step;
+            let mut count = 0usize;
+            for c in 0..WOTS_LEN {
+                if digits[c] <= max_d {
+                    in_buf[count] = sig_out[c];
+                    ctr_buf[count] = t_wots_chain(layer, gi, u8::try_from(c).expect("c < 64"), step);
+                    idx_buf[count] = c;
+                    count += 1;
+                }
+            }
+            if count > 0 {
+                pub_eng.compress_many_16(&in_buf[..count], &ctr_buf[..count], &mut out_buf[..count]);
+                for k in 0..count {
+                    sig_out[idx_buf[k]] = out_buf[k];
+                }
             }
         }
     }
@@ -498,83 +531,96 @@ pub(crate) fn pack_wave_major_wire(
     assert_eq!(pos, IMPRINT_LEN);
 }
 
-/// Constant-time verification of a `6,240 B` `BLINCS-128` (`PID = 0x60`) signature given the
-/// precomputed message hash `mu = BLAKE3_keyed(K_1, msg)`.
-///
-/// Zero heap allocations, zero `unsafe`, zero lookup tables, `< 3.5 KiB` stack frame.
-pub(crate) fn verify_core(pk: &PublicKey, mu: &[u8; 32], sig: &[u8; IMPRINT_LEN]) -> bool {
-    let kv_eng = pk.kv_engine(Dispatch::OnCore);
-    let pub_eng = pk.engine(Dispatch::OnCore);
-
-    // Phase 0: H_SUBSET (0x3) + SUF-CMA canonicality check on ctr_w[0..3] < 2^21.
-    let ctr_f = u32::from_le_bytes([
-        sig[WIRE_CTR_F_OFF],
-        sig[WIRE_CTR_F_OFF + 1],
-        sig[WIRE_CTR_F_OFF + 2],
-        sig[WIRE_CTR_F_OFF + 3],
-    ]);
-    let x0 = kv_eng.compress_at(mu, t_h_subset(ctr_f));
-    let Some(subset) = parse_subset(&x0) else {
-        return false;
-    };
-    let coords = HtCoords::from_j(subset.j);
-
-    let mut ctr_w = [0u32; HT_LAYERS];
-    for (l, slot) in ctr_w.iter_mut().enumerate() {
-        let off = WIRE_CTR_W_OFF + l * 4;
-        *slot = u32::from_le_bytes([sig[off], sig[off + 1], sig[off + 2], sig[off + 3]]);
-        if *slot >= CTR_W_LIMIT {
-            return false;
+#[cfg(target_arch = "arm")]
+#[inline(never)]
+fn verify_wots_all(
+    pub_eng: &HashEngine,
+    coords: &HtCoords,
+    digits: &[[u8; WOTS_LEN]; HT_LAYERS],
+    sig: &[u8; IMPRINT_LEN],
+) -> [[u8; N]; HT_LAYERS] {
+    let mut ht_leaves = [[0u8; N]; HT_LAYERS];
+    for (l, leaf_out) in ht_leaves.iter_mut().enumerate() {
+        let l_u8 = u8::try_from(l).expect("l < 3");
+        let gi = coords.gi[l];
+        let l_off = WIRE_WOTS_OFF + l * WOTS_LAYER_LEN;
+        let mut mid16 = [[0u8; N]; 16];
+        let mut grp = [[0u8; N]; 4];
+        let mut s_in = [[0u8; N]; 4];
+        let mut s_ctr = [0u64; 4];
+        let mut s_idx = [0usize; 4];
+        let mut s_out = [[0u8; N]; 4];
+        for (q, mid_slot) in mid16.iter_mut().enumerate() {
+            let base = l_off + q * 4 * N;
+            for (k, g) in grp.iter_mut().enumerate() {
+                g.copy_from_slice(&sig[base + k * N..base + (k + 1) * N]);
+            }
+            for step in 0..WOTS_STEPS {
+                let min_d = WOTS_STEPS - step;
+                let mut cnt = 0usize;
+                for (k, &elem) in grp.iter().enumerate() {
+                    let c = q * 4 + k;
+                    if digits[l][c] >= min_d {
+                        s_in[cnt] = elem;
+                        s_ctr[cnt] = t_wots_chain(l_u8, gi, u8::try_from(c).expect("c < 64"), step);
+                        s_idx[cnt] = k;
+                        cnt += 1;
+                    }
+                }
+                if cnt > 0 {
+                    pub_eng.compress_many_16(&s_in[..cnt], &s_ctr[..cnt], &mut s_out[..cnt]);
+                    for i in 0..cnt {
+                        grp[s_idx[i]] = s_out[i];
+                    }
+                }
+            }
+            let mut blk64 = [0u8; 64];
+            blk64[0..16].copy_from_slice(&grp[0]);
+            blk64[16..32].copy_from_slice(&grp[1]);
+            blk64[32..48].copy_from_slice(&grp[2]);
+            blk64[48..64].copy_from_slice(&grp[3]);
+            *mid_slot = pub_eng.compress_at_n(&blk64, t_wots_otk(l_u8, gi, 0, u8::try_from(q).expect("q < 16")));
         }
-    }
-
-    let mut ckpts = [[0u8; N]; CKPT_COUNT];
-    for (c, slot) in ckpts.iter_mut().enumerate() {
-        let off = WIRE_CKPTS_OFF + c * N;
-        slot.copy_from_slice(&sig[off..off + N]);
-    }
-
-    // Phase 1 (19 lanes, 16 B w4): 16 FORS leaves (0x5) + 3 H_WOTS (0xC) in ONE batch!
-    let mut p1_in = [[0u8; N]; 19];
-    let mut p1_ctr = [0u64; 19];
-    for m in 0..FORS_K {
-        let off = WIRE_FORS_LEAVES_OFF + m * N;
-        p1_in[m].copy_from_slice(&sig[off..off + N]);
-        let leaf = u16::try_from(m * FORS_T + usize::from(subset.fors_idx[m])).expect("leaf < 8192");
-        p1_ctr[m] = t_fors_leaf(coords.j, leaf);
-    }
-    for l in 0..HT_LAYERS {
-        p1_in[FORS_K + l] = ckpts[l];
-        p1_ctr[FORS_K + l] = t_h_wots(u8::try_from(l).expect("l < 3"), coords.gi[l], ctr_w[l]);
-    }
-    let mut p1_out = [[0u8; N]; 19];
-    pub_eng.compress_many_16(&p1_in, &p1_ctr, &mut p1_out);
-
-    // Decode all 3 WOTS+C digests and enforce exact constant sum == 68.
-    let mut digits = [[0u8; WOTS_LEN]; HT_LAYERS];
-    for l in 0..HT_LAYERS {
-        let (d, sum) = decode_wots_digits(&p1_out[FORS_K + l]);
-        if sum != WOTS_SIGMA {
-            return false;
+        let mut blk1 = [[0u8; 64]; 4];
+        let mut ctr1 = [0u64; 4];
+        for q in 0..4 {
+            blk1[q][0..16].copy_from_slice(&mid16[q * 4]);
+            blk1[q][16..32].copy_from_slice(&mid16[q * 4 + 1]);
+            blk1[q][32..48].copy_from_slice(&mid16[q * 4 + 2]);
+            blk1[q][48..64].copy_from_slice(&mid16[q * 4 + 3]);
+            ctr1[q] = t_wots_otk(l_u8, gi, 1, u8::try_from(q).expect("q < 4"));
         }
-        digits[l] = d;
+        let mut mid4 = [[0u8; N]; 4];
+        pub_eng.compress_many_64(&blk1, &ctr1, &mut mid4);
+        let mut blk2 = [0u8; 64];
+        blk2[0..16].copy_from_slice(&mid4[0]);
+        blk2[16..32].copy_from_slice(&mid4[1]);
+        blk2[32..48].copy_from_slice(&mid4[2]);
+        blk2[48..64].copy_from_slice(&mid4[3]);
+        *leaf_out = pub_eng.compress_at_n(&blk2, t_wots_otk(l_u8, gi, 2, 0));
     }
+    ht_leaves
+}
 
-    // Phase 2 (3 flat waves, 16 B w4): advance WOTS chains across all 3 layers simultaneously!
-    // Load all 3 x 64 = 192 chain elements (3,072 B) once into stack working array.
+#[cfg(not(target_arch = "arm"))]
+#[inline(never)]
+fn verify_wots_all(
+    pub_eng: &HashEngine,
+    coords: &HtCoords,
+    digits: &[[u8; WOTS_LEN]; HT_LAYERS],
+    sig: &[u8; IMPRINT_LEN],
+) -> [[u8; N]; HT_LAYERS] {
     let mut chains = [[0u8; N]; HT_LAYERS * WOTS_LEN];
     for (idx, slot) in chains.iter_mut().enumerate() {
         let off = WIRE_WOTS_OFF + idx * N;
         slot.copy_from_slice(&sig[off..off + N]);
     }
-    // Wave 0 (step=0): digits == 3; Wave 1 (step=1): digits >= 2; Wave 2 (step=2): digits >= 1.
-    // Max active lanes in any single wave <= 192; process in 64-lane chunks to keep stack tiny!
     let mut w_in = [[0u8; N]; 64];
     let mut w_ctr = [0u64; 64];
     let mut w_dst = [0usize; 64];
     let mut w_out = [[0u8; N]; 64];
     for step in 0..WOTS_STEPS {
-        let min_d = WOTS_STEPS - step; // 3, 2, 1
+        let min_d = WOTS_STEPS - step;
         let mut count = 0usize;
         for (l, l_digits) in digits.iter().enumerate() {
             let l_u8 = u8::try_from(l).expect("l < 3");
@@ -604,7 +650,6 @@ pub(crate) fn verify_core(pk: &PublicKey, mu: &[u8; 32], sig: &[u8; IMPRINT_LEN]
         }
     }
 
-    // Phase 3 (4-ary WOTS_OTK, 64 B w16): 48 -> 12 -> 3 across all 3 layers in lockstep!
     let mut otk_blk = [[0u8; 64]; 48];
     let mut otk_ctr = [0u64; 48];
     let mut otk_mid48 = [[0u8; N]; 48];
@@ -651,14 +696,24 @@ pub(crate) fn verify_core(pk: &PublicKey, mu: &[u8; 32], sig: &[u8; IMPRINT_LEN]
         otk_ctr[l] = t_wots_otk(l_u8, gi, 2, 0);
     }
     pub_eng.compress_many_64(&otk_blk[..HT_LAYERS], &otk_ctr[..HT_LAYERS], &mut ht_leaves);
+    ht_leaves
+}
 
-    // Phase 4 (9 lockstep wave-major Merkle waves, 32 B w8): [20 x 7, 19, 16] lanes!
-    let mut cur_fors = [[0u8; N]; FORS_K];
-    cur_fors.copy_from_slice(&p1_out[..FORS_K]);
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn verify_merkle_waves(
+    pub_eng: &HashEngine,
+    coords: &HtCoords,
+    fors_idx: &[u16; FORS_K],
+    cur_fors: &mut [[u8; N]; FORS_K],
+    ht_leaves: &[[u8; N]; HT_LAYERS],
+    top_mid: &[u8; N],
+    sig: &[u8; IMPRINT_LEN],
+) -> [[u8; N]; 4] {
     let mut cur_l0 = ht_leaves[0];
     let mut cur_l1 = ht_leaves[1];
     let mut cur_l2_lo = ht_leaves[2];
-    let mut cur_l2_hi = ckpts[3]; // top_mid checkpoint starts L2_hi climb at h = 8 -> 16!
+    let mut cur_l2_hi = *top_mid;
 
     let mut m_in = [[0u8; 32]; 20];
     let mut m_ctr = [0u64; 20];
@@ -674,10 +729,9 @@ pub(crate) fn verify_core(pk: &PublicKey, mu: &[u8; 32], sig: &[u8; IMPRINT_LEN]
     for (w, &expected_lanes) in WAVE_LANES.iter().enumerate() {
         let mut lane = 0usize;
         let h_u8 = u8::try_from(w + 1).expect("w + 1 <= 9");
-        // 16 FORS lanes.
         for (m, cur_m) in cur_fors.iter().enumerate() {
             let sib = next_sib(&mut sib_pos);
-            let node_idx = usize::from(subset.fors_idx[m]) >> w;
+            let node_idx = usize::from(fors_idx[m]) >> w;
             if (node_idx & 1) == 0 {
                 m_in[lane][..N].copy_from_slice(cur_m);
                 m_in[lane][N..].copy_from_slice(sib);
@@ -776,6 +830,80 @@ pub(crate) fn verify_core(pk: &PublicKey, mu: &[u8; 32], sig: &[u8; IMPRINT_LEN]
         }
     }
     assert_eq!(sib_pos, IMPRINT_LEN);
+    [cur_l0, cur_l1, cur_l2_lo, cur_l2_hi]
+}
+
+/// Constant-time verification of a `6,240 B` `BLINCS-128` (`PID = 0x60`) signature given the
+/// precomputed message hash `mu = BLAKE3_keyed(K_1, msg)`.
+///
+/// Zero heap allocations, zero `unsafe`, zero lookup tables; non-overlapping phase stack frames
+/// keep peak embedded Cortex-M stack under `2.5 KiB`.
+pub(crate) fn verify_core(pk: &PublicKey, mu: &[u8; 32], sig: &[u8; IMPRINT_LEN]) -> bool {
+    let kv_eng = pk.kv_engine(Dispatch::OnCore);
+    let pub_eng = pk.engine(Dispatch::OnCore);
+
+    // Phase 0: H_SUBSET (0x3) + SUF-CMA canonicality check on ctr_w[0..3] < 2^21.
+    let ctr_f = u32::from_le_bytes([
+        sig[WIRE_CTR_F_OFF],
+        sig[WIRE_CTR_F_OFF + 1],
+        sig[WIRE_CTR_F_OFF + 2],
+        sig[WIRE_CTR_F_OFF + 3],
+    ]);
+    let x0 = kv_eng.compress_at(mu, t_h_subset(ctr_f));
+    let Some(subset) = parse_subset(&x0) else {
+        return false;
+    };
+    let coords = HtCoords::from_j(subset.j);
+
+    let mut ctr_w = [0u32; HT_LAYERS];
+    for (l, slot) in ctr_w.iter_mut().enumerate() {
+        let off = WIRE_CTR_W_OFF + l * 4;
+        *slot = u32::from_le_bytes([sig[off], sig[off + 1], sig[off + 2], sig[off + 3]]);
+        if *slot >= CTR_W_LIMIT {
+            return false;
+        }
+    }
+
+    let mut ckpts = [[0u8; N]; CKPT_COUNT];
+    for (c, slot) in ckpts.iter_mut().enumerate() {
+        let off = WIRE_CKPTS_OFF + c * N;
+        slot.copy_from_slice(&sig[off..off + N]);
+    }
+
+    // Phase 1 (19 lanes, 16 B w4): 16 FORS leaves (0x5) + 3 H_WOTS (0xC) in ONE batch!
+    let mut p1_in = [[0u8; N]; 19];
+    let mut p1_ctr = [0u64; 19];
+    for m in 0..FORS_K {
+        let off = WIRE_FORS_LEAVES_OFF + m * N;
+        p1_in[m].copy_from_slice(&sig[off..off + N]);
+        let leaf = u16::try_from(m * FORS_T + usize::from(subset.fors_idx[m])).expect("leaf < 8192");
+        p1_ctr[m] = t_fors_leaf(coords.j, leaf);
+    }
+    for l in 0..HT_LAYERS {
+        p1_in[FORS_K + l] = ckpts[l];
+        p1_ctr[FORS_K + l] = t_h_wots(u8::try_from(l).expect("l < 3"), coords.gi[l], ctr_w[l]);
+    }
+    let mut p1_out = [[0u8; N]; 19];
+    pub_eng.compress_many_16(&p1_in, &p1_ctr, &mut p1_out);
+
+    let mut digits = [[0u8; WOTS_LEN]; HT_LAYERS];
+    for l in 0..HT_LAYERS {
+        let (d, sum) = decode_wots_digits(&p1_out[FORS_K + l]);
+        if sum != WOTS_SIGMA {
+            return false;
+        }
+        digits[l] = d;
+    }
+
+    let mut cur_fors = [[0u8; N]; FORS_K];
+    cur_fors.copy_from_slice(&p1_out[..FORS_K]);
+
+    // Phase 2+3: WOTS+C chains + 4-ary WOTS_OTK (4-chain streaming on ARM, wide SIMD on host).
+    let ht_leaves = verify_wots_all(&pub_eng, &coords, &digits, sig);
+
+    // Phase 4: 9 lockstep wave-major Merkle waves [20 x 7, 19, 16].
+    let [cur_l0, cur_l1, cur_l2_lo, cur_l2_hi] =
+        verify_merkle_waves(&pub_eng, &coords, &subset.fors_idx, &mut cur_fors, &ht_leaves, &ckpts[3], sig);
 
     // Phase 5: 4-ary h_commit (16 -> 4 -> 1).
     let computed_val0 = fold_h_commit(&pub_eng, coords.j, &cur_fors);
