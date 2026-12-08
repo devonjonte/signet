@@ -1,14 +1,14 @@
-//! Zero-table `WOTS+C` (`w = 4, L = 64, σ = 68`) and `H_SUBSET` (`gf = 14`) codecs
-//! for `BLINCS-128` (`PID = 0x60`).
+//! Zero-table `WOTS+C` (`w = 4, L = 64, σ = 72`) and `H_SUBSET` (`gf = 8`) codecs
+//! for `BLINCS-128` (`PID = 0x62`).
 //!
 //! Both grinding functions mandate selecting the **normative smallest valid counter >= 0**
 //! (even when scanning in wide SIMD batches) to preserve upper-layer WOTS safety and
 //! deterministic reproducibility across implementations.
 
 use crate::engine::HashEngine;
-use crate::params::{CTR_W_LIMIT, FORS_K, FORS_MASK, GRIND_F_MASK, HYPER_MASK, N, WOTS_LEN, WOTS_SIGMA, t_h_subset, t_h_wots};
+use crate::params::{CTR_W_LIMIT, FORS_A, FORS_K, FORS_MASK, GRIND_F_MASK, HYPER_MASK, N, WOTS_LEN, WOTS_SIGMA, t_h_subset, t_h_wots};
 
-/// Decoded `H_SUBSET` challenge: 31-bit hypertree/FORS index `j` and `k = 16` 9-bit FORS leaf indices.
+/// Decoded `H_SUBSET` challenge: 28-bit hypertree/FORS index `j` and `k = 16` 11-bit FORS leaf indices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SubsetChallenge {
     pub(crate) j: u32,
@@ -44,35 +44,40 @@ pub(crate) fn decode_wots_digits(hash16: &[u8; N]) -> ([u8; WOTS_LEN], u16) {
     (digits, sum)
 }
 
-/// Parse `H_SUBSET` output (`32 B`) if the 14-bit grinding predicate `le16(x0[4..6]) & 0x3FFF == 0` holds.
+/// Parse `H_SUBSET` output (`32 B`) if the 8-bit grinding predicate `x0[4] == 0` holds.
+/// Bit layout: `j` (28 b) in `le32(x0[0..4]) & (2^28 - 1)`, `gf` (8 b) in `x0[4]`,
+/// and `16 × 11 = 176` exact bits in `x0[10..32]` (`22` bytes).
 #[inline]
 pub(crate) fn parse_subset(x0: &[u8; 32]) -> Option<SubsetChallenge> {
-    let gf = u16::from_le_bytes([x0[4], x0[5]]) & GRIND_F_MASK;
+    let gf = u16::from(x0[4]) & GRIND_F_MASK;
     if gf != 0 {
         return None;
     }
     let j = u32::from_le_bytes([x0[0], x0[1], x0[2], x0[3]]) & HYPER_MASK;
     let mut fors_idx = [0u16; FORS_K];
     for (m, slot) in fors_idx.iter_mut().enumerate() {
-        let bit = m * 9;
-        let byte = 8 + (bit >> 3);
+        let bit = m * FORS_A;
+        let byte = 10 + (bit >> 3);
         let shift = bit & 7;
-        *slot = (u16::from_le_bytes([x0[byte], x0[byte + 1]]) >> shift) & FORS_MASK;
+        let w0 = u32::from(x0[byte]);
+        let w1 = if byte + 1 < 32 { u32::from(x0[byte + 1]) } else { 0 };
+        let w2 = if byte + 2 < 32 { u32::from(x0[byte + 2]) } else { 0 };
+        let val = ((w0 | (w1 << 8) | (w2 << 16)) >> shift) & u32::from(FORS_MASK);
+        *slot = u16::try_from(val).expect("val <= FORS_MASK");
     }
     Some(SubsetChallenge { j, fors_idx })
 }
 
-/// Find the **normative smallest** `ctr_f >= 0` satisfying `H_SUBSET`'s 14-bit grinding predicate.
+/// Find the **normative smallest** `ctr_f >= 0` satisfying `H_SUBSET`'s 8-bit grinding predicate.
 pub(crate) fn find_subset_counter(kv_engine: &HashEngine, mu: &[u8; 32]) -> (u32, SubsetChallenge) {
     #[cfg(feature = "std")]
     {
-        // Zero-store early-exit wide SIMD search: `le16(x0[4..6]) & 0x3FFF == 0`
-        // is exact on `(w0 & 0) == 0 && (w1 & GRIND_F_MASK) == 0`.
-        const CHUNK: u64 = 1 << 20;
+        // Zero-store early-exit wide SIMD search: `x0[4] == 0` is exact on `(w0 & 0) == 0 && (w1 & 0xFF) == 0`.
+        const CHUNK: u64 = 1 << 16;
         let mut base: u64 = 0;
         while base <= u64::from(u32::MAX) {
             let rem = (u64::from(u32::MAX) - base) + 1;
-            let take = u32::try_from(rem.min(CHUNK)).expect("take <= 2^20");
+            let take = u32::try_from(rem.min(CHUNK)).expect("take <= 2^16");
             let base_u32 = u32::try_from(base).expect("base <= u32::MAX");
             if let Some(off) = kv_engine.find_counter_range_at(mu, t_h_subset(base_u32), take, 0, u32::from(GRIND_F_MASK)) {
                 let ctr_f = base_u32 + off;
@@ -107,9 +112,9 @@ pub(crate) fn find_subset_counter(kv_engine: &HashEngine, mu: &[u8; 32]) -> (u32
     }
 }
 
-/// Find the **normative smallest** `ctr_w < 2^21` whose `H_WOTS` digest sums to `WOTS_SIGMA = 68`.
+/// Find the **normative smallest** `ctr_w < 2^21` whose `H_WOTS` digest sums to `WOTS_SIGMA = 72`.
 pub(crate) fn find_wots_counter(pub_engine: &HashEngine, layer: u8, gi: u32, val: &[u8; N]) -> (u32, [u8; WOTS_LEN]) {
-    // 256 = 8x32 AVX-512 = 16x16 SME2 = 32x8 AVX2 (4 KiB L1D-hot; halves kernel prologues over E[ctr_w]=3124).
+    // 256 = 8x32 AVX-512 = 8x32 SME2 = 32x8 AVX2 (4 KiB L1D-hot over E[ctr_w] = 829.24).
     #[cfg(feature = "std")]
     const BATCH_U32: u32 = 256;
     #[cfg(not(feature = "std"))]

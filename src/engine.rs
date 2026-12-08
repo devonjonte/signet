@@ -1,4 +1,4 @@
-//! Internal `BLINCS-128` (`PID = 0x60`) hashing engine wrapping `blake3-servil-core`'s
+//! Internal `BLINCS-128` (`PID = 0x62`) hashing engine wrapping `blake3-servil-core`'s
 //! Z3-proved 64-bit counter-tweak single-block primitives behind one narrow boundary.
 
 use crate::params::{N, WOTS_STEPS};
@@ -56,6 +56,7 @@ impl HashEngine {
     }
 
     /// Compress one fixed single-block (`<= 64 B`) input across consecutive counters `start..start+out.len()`.
+    #[cfg(not(feature = "std"))]
     #[inline]
     pub(crate) fn compress_counter_range(&self, input: &[u8], start: u64, out: &mut [[u8; 32]]) {
         self.hasher.compress_counter_range(input, start, out);
@@ -85,6 +86,7 @@ impl HashEngine {
 
     /// Compress `inputs.len()` 32-byte inputs at consecutive 64-bit counters `start..start+inputs.len()`
     /// into 16-byte digests without materializing a counter array.
+    #[cfg(feature = "std")]
     #[inline]
     pub(crate) fn compress_many_32_seq(&self, inputs: &[[u8; 32]], start_counter: u64, out: &mut [[u8; N]]) {
         assert_eq!(inputs.len(), out.len());

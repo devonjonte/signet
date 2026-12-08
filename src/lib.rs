@@ -1,23 +1,23 @@
-//! BLINCS — stateless post-quantum digital signatures in Rust (`BLINCS-128`, `PID = 0x60`).
+//! BLINCS — stateless post-quantum digital signatures in Rust (`BLINCS-128`, `PID = 0x62`).
 //!
 //! **Pre-1.0 experimental software (unsupported):** wire formats and APIs may change before 1.0,
 //! and no independent human cryptographic audit has been performed. See `SECURITY.md` for details.
 //!
-//! - **Sizes:** 32-byte verifying key ([`SignetId`]), 6,240-byte signature ([`Imprint`]), 32-byte
-//!   persisted seed (`Signet::seed`).
+//! - **Sizes:** 32-byte verifying key ([`SignetId`] = `K_V`), 6,728-byte signature ([`Imprint`],
+//!   carrying the 24-byte `pk_seed` bound via `K_V`), 32-byte persisted seed (`Signet::seed`).
 //! - **Standard BLAKE3:** every structured domain (`0x1..0xD`) uses a single `<= 64 B` BLAKE3
 //!   compression at counter `t < 2^58`, bit-for-bit identical to standard unmodified BLAKE3 keyed
-//!   XOF sought to byte offset `64 * t`.
-//! - **Signing budget:** `>= 128` bits classical security at $q = 10^9$ signatures (`131.8` bits
-//!   at $U = 1$), degrading gracefully to `>= 64` bits at $q = 10^{11}$ (`67.5` bits); no counters
-//!   or mutable signing state required.
+//!   XOF sought to byte offset `64 * t` (64-byte XOF blocks for secret PRF domains `0x4`/`0x8`).
+//! - **Signing budget:** `>= 128` bits exact-rational security at $q_s = 10^9$ signatures across
+//!   $U = 10^{15}$ concurrent users (`128.65` bits at $U = 10^{15}$, `135.51` bits at $U = 1$);
+//!   no counters or mutable signing state required.
 //! - **Threading & memory:** `Signet` and `Randomness` are `Send + Sync` and run strictly on the
 //!   calling thread (zero background threads). Secret material is not zeroized on drop; it stays
 //!   in process memory until exit.
 //! - **Embedded `#![no_std]`:** disable default features (`default-features = false`) for
-//!   [`CompactSignet`] (`2.1–3.5 KiB` KeyGen / `6.5–7.4 KiB` Sign total peak stack, `16 KiB` Flash
-//!   top-tree cache), or use standalone `blincs-verify` for verify-only code (`0 B` lookup tables,
-//!   `3.3 KiB` Cortex-M33 / `4.4 KiB` Cortex-M55 MVE total peak streaming stack).
+//!   [`CompactSignet`] (`4 KiB` Flash top-tree cache `h = 7..=14`), or use standalone
+//!   `blincs-verify` for verify-only code (`0 B` lookup tables, `#![forbid(unsafe_code)]`,
+//!   single-pass forward-streaming verification).
 //!
 //! Applications needing domain separation across protocols prepend their own protocol tag to the
 //! message bytes. Enable Cargo feature **`glitch-hardening`** (off by default) on physically
@@ -75,16 +75,15 @@ use content::{hash_message_slice, hash_message_with};
 use core::array::TryFromSliceError;
 use core::error::Error;
 use core::fmt;
-#[cfg(feature = "std")]
-use engine::Dispatch;
+use engine::{Dispatch, HashEngine};
 #[cfg(feature = "std")]
 use few_time::fors_sign_host;
 use one_time::verify_core;
 #[cfg(feature = "std")]
 use one_time::{TopCache, build_top_cache, pack_wave_major_wire, sign_hypertree_host};
 #[cfg(feature = "std")]
-use params::{CTX_GENERATE_SIGNET, CTX_PUBLIC_SEED, HtCoords, SecretKey, derive_key, expand_pub_key, first_n};
-use params::{N, PublicKey, SALT_LEN, WIRE_SALT_OFF, ct_eq_32, ensure_init};
+use params::{CTX_GENERATE_SIGNET, CTX_PUBLIC_SEED, HtCoords, PublicKey, SecretKey, derive_key, expand_pub_key, first_pk_seed};
+use params::{SALT_LEN, WIRE_SALT_OFF, ct_eq_32, ensure_init, t_k_1};
 #[cfg(feature = "std")]
 use std::io;
 
@@ -160,18 +159,18 @@ impl<E: Error + 'static> Error for ImprintError<E> {
     }
 }
 
-/// A 6,240-byte `BLINCS-128` (`PID = 0x60`) stateless signature.
+/// A 6,728-byte `BLINCS-128` (`PID = 0x62`) stateless signature.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Imprint([u8; IMPRINT_LEN]);
 
 impl Imprint {
-    /// Construct an `Imprint` from its exact 6,240-byte wire encoding.
+    /// Construct an `Imprint` from its exact 6,728-byte wire encoding.
     #[inline]
     pub fn from_bytes(bytes: &[u8; IMPRINT_LEN]) -> Self {
         Self(*bytes)
     }
 
-    /// View the exact 6,240-byte wire encoding.
+    /// View the exact 6,728-byte wire encoding.
     #[inline]
     pub fn as_bytes(&self) -> &[u8; IMPRINT_LEN] {
         &self.0
@@ -201,36 +200,21 @@ impl fmt::Debug for Imprint {
     }
 }
 
-/// A 32-byte `BLINCS-128` (`PID = 0x60`) verifying key (`pk_seed(16) || root(16)`).
+/// A 32-byte `BLINCS-128` (`PID = 0x62`) verifying key (`vk = K_V`).
 #[derive(Clone, Copy)]
 pub struct SignetId {
     bytes: [u8; SIGNET_ID_LEN],
-    pk: PublicKey,
 }
 
 impl SignetId {
+    /// Construct a `SignetId` from its 32-byte canonical wire encoding (`vk = K_V`).
     #[inline]
-    pub(crate) fn from_pk(pk: PublicKey) -> Self {
-        Self { bytes: pk.vk_bytes(), pk }
-    }
-
-    #[inline]
-    pub(crate) fn pk(&self) -> &PublicKey {
-        &self.pk
-    }
-
-    /// Construct a `SignetId` from its 32-byte canonical wire encoding (`pk_seed || root`).
     pub fn from_bytes(bytes: &[u8; SIGNET_ID_LEN]) -> Self {
         ensure_init();
-        let mut pk_seed = [0u8; N];
-        let mut root = [0u8; N];
-        pk_seed.copy_from_slice(&bytes[..N]);
-        root.copy_from_slice(&bytes[N..]);
-        let pk = PublicKey::new(pk_seed, root);
-        Self { bytes: *bytes, pk }
+        Self { bytes: *bytes }
     }
 
-    /// View the 32-byte canonical wire encoding (`pk_seed || root`).
+    /// View the 32-byte canonical wire encoding (`vk = K_V`).
     #[inline]
     pub fn as_bytes(&self) -> &[u8; SIGNET_ID_LEN] {
         &self.bytes
@@ -242,24 +226,26 @@ impl SignetId {
         self.verify_bytes(message, &imprint.0)
     }
 
-    /// Verify a raw 6,240-byte wire signature over an in-memory `message`.
+    /// Verify a raw 6,728-byte wire signature over an in-memory `message`.
     pub fn verify_bytes(&self, message: &[u8], sig: &[u8; IMPRINT_LEN]) -> Result<(), InvalidImprint> {
+        let kv_eng = HashEngine::new(self.bytes, Dispatch::OnCore);
         let mut r = [0u8; SALT_LEN];
         r.copy_from_slice(&sig[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN]);
-        let k_1 = self.pk.derive_k1(&r);
+        let k_1 = kv_eng.compress_at(&r, t_k_1());
         let mu = hash_message_slice(&k_1, message);
-        if verify_core(&self.pk, &mu, sig) { Ok(()) } else { Err(InvalidImprint) }
+        if verify_core(&kv_eng, &self.bytes, &mu, sig) { Ok(()) } else { Err(InvalidImprint) }
     }
 
     /// Verify an [`Imprint`] over a streamed message in a single forward pass.
     pub fn verify_with<E>(&self, imprint: &Imprint, feed: impl for<'s> FnMut(&mut Sink<'s>) -> Result<(), E>) -> Result<(), VerifyError<E>> {
+        let kv_eng = HashEngine::new(self.bytes, Dispatch::OnCore);
         let mut r = [0u8; SALT_LEN];
         r.copy_from_slice(&imprint.0[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN]);
-        let k_1 = self.pk.derive_k1(&r);
+        let k_1 = kv_eng.compress_at(&r, t_k_1());
         let Some((mu, _)) = hash_message_with(&k_1, feed).map_err(VerifyError::Producer)? else {
             return Err(VerifyError::StreamTooLong);
         };
-        if verify_core(&self.pk, &mu, &imprint.0) { Ok(()) } else { Err(VerifyError::InvalidImprint) }
+        if verify_core(&kv_eng, &self.bytes, &mu, &imprint.0) { Ok(()) } else { Err(VerifyError::InvalidImprint) }
     }
 }
 
@@ -294,8 +280,8 @@ impl fmt::Debug for SignetId {
     }
 }
 
-/// Host `BLINCS-128` (`PID = 0x60`) signing key holding the 32-byte seed and 1.0 MiB cached
-/// top-layer Merkle tree (`h = 1..=16`).
+/// Host `BLINCS-128` (`PID = 0x62`) signing key holding the 32-byte seed and `512 KiB` cached
+/// top-layer Merkle tree (`h = 0..=14`).
 #[cfg(feature = "std")]
 #[derive(Clone)]
 pub struct Signet {
@@ -315,15 +301,15 @@ impl Signet {
         Ok(Self::from_seed(&seed))
     }
 
-    /// Deterministically derive a `Signet` (and build its 1.0 MiB L2 cache) from a 32-byte seed.
+    /// Deterministically derive a `Signet` (and build its `512 KiB` L2 cache) from a 32-byte seed.
     pub fn from_seed(seed: &[u8; SEED_LEN]) -> Self {
         ensure_init();
         let sk = SecretKey::from_seed(seed);
-        let pk_seed = first_n(&derive_key(CTX_PUBLIC_SEED, seed));
+        let pk_seed = first_pk_seed(&derive_key(CTX_PUBLIC_SEED, seed));
         let pub_key = expand_pub_key(&pk_seed);
         let top_cache = build_top_cache(&sk, pub_key);
         let root = top_cache.root();
-        let pk = PublicKey::new(pk_seed, root);
+        let pk = PublicKey::from_root(pk_seed, root);
         Self { seed: *seed, sk, pk, top_cache }
     }
 
@@ -333,10 +319,10 @@ impl Signet {
         &self.seed
     }
 
-    /// The 32-byte verifying key (`SignetId`).
+    /// The 32-byte verifying key (`SignetId = K_V`).
     #[inline]
     pub fn id(&self) -> SignetId {
-        SignetId::from_pk(self.pk)
+        SignetId::from_bytes(&self.pk.vk_bytes())
     }
 
     /// Sign an in-memory `message` with hedged randomness from `randomness`.
@@ -391,7 +377,8 @@ impl Signet {
             }
             assert_eq!(core::hint::black_box(diff), 0, "BLINCS glitch-hardening: two signing passes disagreed");
         }
-        assert!(verify_core(&self.pk, mu, &out), "BLINCS pre-release self-verify failed");
+        let kv_eng = self.pk.kv_engine(Dispatch::OnCore);
+        assert!(verify_core(&kv_eng, &self.pk.vk_bytes(), mu, &out), "BLINCS pre-release self-verify failed");
         Imprint(out)
     }
 
@@ -404,7 +391,20 @@ impl Signet {
         let fors = fors_sign_host(&self.sk, &self.pk, coords.j, &subset.fors_idx);
         let ht = sign_hypertree_host(&self.sk, &self.pk, &self.top_cache, coords, &fors.val0);
 
-        pack_wave_major_wire(r, ctr_f, &ht.ctr_w, &ht.ckpts, &fors.raw_leaves, &ht.wots, &fors.sibs, &ht.sibs_l0, &ht.sibs_l1, &ht.sibs_l2, out);
+        pack_wave_major_wire(
+            r,
+            self.pk.pk_seed(),
+            ctr_f,
+            &ht.ctr_w,
+            &ht.ckpts,
+            &fors.raw_leaves,
+            &ht.wots,
+            &fors.sibs,
+            &ht.sibs_l0,
+            &ht.sibs_l1,
+            &ht.sibs_l2,
+            out,
+        );
     }
 }
 

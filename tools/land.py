@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Exact-commit landing gate for BLINCS-128 (PID = 0x60).
+"""Exact-commit landing gate for BLINCS-128 (PID = 0x62).
 
 Runs every check required before pushing or merging:
   - clean working tree (unless --skip-clean-check)
   - Python BLAKE3 official 35-vector check
-  - BLINCS-128 (PID = 0x60) canonical KAT digests (SHA-256 + BLAKE3) and Python oracle (3 vectors + 72 §6.3 negative cases)
+  - BLINCS-128 (PID = 0x62) canonical KAT digests (SHA-256 + BLAKE3) and Python oracle (3 vectors + 78 negative cases)
   - shipped-code safety counts + self-test (0 unsafe outside randomness.rs, 0 debug_assert!, 0 truncation allows, 0 Drop)
   - static domain separation + SPEC.md table & SecretKey boundary check (tools/domain_sep.py)
   - cargo fetch --locked + Cargo.lock BLAKE3 & SHA-256 hashsets
@@ -13,7 +13,7 @@ Runs every check required before pushing or merging:
   - RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps + no_std
   - cargo nextest run --workspace + glitch-hardening + cargo test --doc
   - bare-metal Arm Cortex-M33 & Cortex-M55 MVE builds (`blincs-verify` + `no_std` `blincs` CompactSignet)
-  - 15 planted-fault positive controls in an isolated disposable copy (tools/controls.py)
+  - 19 planted-fault positive controls in an isolated disposable copy (tools/controls.py)
   - 7 Causal Testing self-tests (tools/test_causal_check.py)
 """
 
@@ -27,9 +27,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "reference"))
 import blake3  # noqa: E402
 
-KAT_PATH = os.path.join(ROOT, "test_vectors", "blincs_0x60_kat.json")
-KAT_SHA256 = "9e21c2ebac22e5d40d421f6373d0a00456273015ae440fe2ef498f5722ffd66f"
-KAT_BLAKE3 = "00860a44c6de64c69d95a42dbaa9d0d2a4afa6fd34b9ce70c524249bd83fc038"
+KAT_PATH = os.path.join(ROOT, "test_vectors", "blincs_0x62_kat.json")
+KAT_SHA256 = "3ee967c8585d049ffa0cc8ce94b8a21f0cfb7713bf1b1b88cfc305b378c1606f"
+KAT_BLAKE3 = "431e251dcedb9db813d0b2675b1356540c02c633b50f181312deff5779ff1687"
 
 
 def fail(msg):
@@ -48,14 +48,14 @@ def run(label, cmd, extra_env=None):
 
 
 def check_kat_digests():
-    print("==> Checking blincs_0x60_kat.json digests (SHA-256 + BLAKE3)")
+    print("==> Checking blincs_0x62_kat.json digests (SHA-256 + BLAKE3)")
     raw = open(KAT_PATH, "rb").read()
     got_sha256 = hashlib.sha256(raw).hexdigest()
     got_blake3 = blake3.hash(raw).hex()
     if got_sha256 != KAT_SHA256:
-        fail(f"blincs_0x60_kat.json SHA-256 mismatch: {got_sha256}")
+        fail(f"blincs_0x62_kat.json SHA-256 mismatch: {got_sha256}")
     if got_blake3 != KAT_BLAKE3:
-        fail(f"blincs_0x60_kat.json BLAKE3 mismatch: {got_blake3}")
+        fail(f"blincs_0x62_kat.json BLAKE3 mismatch: {got_blake3}")
 
 
 def has_git_patch():
@@ -85,7 +85,7 @@ def main():
 
     run("BLAKE3 official test vectors (Python)", [sys.executable, "reference/blake3.py"])
     check_kat_digests()
-    run("BLINCS-128 (0x60) canonical KAT + 72 §6.3 negative cases (Python)", [sys.executable, "reference/blincs.py", "test_vectors/blincs_0x60_kat.json"])
+    run("BLINCS-128 (0x62) canonical KAT + 78 negative cases (Python)", [sys.executable, "reference/blincs.py", "test_vectors/blincs_0x62_kat.json"])
     run("Shipped-code safety counts", [sys.executable, "tools/counts.py"])
     run("Shipped-code safety counts self-test", [sys.executable, "tools/counts.py", "--self-test"])
     run("Static domain separation & SecretKey boundary", [sys.executable, "tools/domain_sep.py"])

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Planted-fault positive controls for BLINCS-128 (PID = 0x60).
+"""Planted-fault positive controls for BLINCS-128 (PID = 0x62).
 
 Runs all mutations inside a disposable temporary copy (sharing target/ for speed),
 so the main repository checkout is never modified even if interrupted.
@@ -16,9 +16,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CONTROLS = [
     (
-        "H_SUBSET 14-bit grinding predicate checked in parse_subset()",
+        "H_SUBSET 8-bit grinding predicate checked in parse_subset()",
         "src/coding.rs",
-        "    let gf = u16::from_le_bytes([x0[4], x0[5]]) & GRIND_F_MASK;\n    if gf != 0 {\n        return None;\n    }",
+        "    let gf = u16::from(x0[4]) & GRIND_F_MASK;\n    if gf != 0 {\n        return None;\n    }",
         "    let _ = GRIND_F_MASK;",
         "generate_and_verify_deterministic_kat_vectors",
         [],
@@ -34,8 +34,8 @@ CONTROLS = [
     (
         "SignetId::verify_bytes enforces verify_core() result",
         "src/lib.rs",
-        "        if verify_core(&self.pk, &mu, sig) { Ok(()) } else { Err(InvalidImprint) }",
-        "        let _ = (&self.pk, &mu, sig);\n        Ok(())",
+        "        if verify_core(&kv_eng, &self.bytes, &mu, sig) { Ok(()) } else { Err(InvalidImprint) }",
+        "        let _ = (&kv_eng, &self.bytes, &mu, sig);\n        Ok(())",
         "exhaustive_negative_tamper_and_suf_cma_checks",
         [],
     ),
@@ -92,40 +92,56 @@ CONTROLS = [
         "crates/blincs-verify/src/lib.rs",
         "            if *slot >= CTR_W_LIMIT {\n                return Err(StreamVerifyError::InvalidImprint);\n            }",
         "            let _ = (*slot, CTR_W_LIMIT);",
-        "canonical_blincs_0x60_kat_vectors_verify_slice_and_streaming",
+        "canonical_blincs_0x62_kat_vectors_verify_slice_and_streaming",
         ["-p", "blincs-verify"],
     ),
     (
-        "blincs-verify streaming rejects WOTS+C digit sum != 68",
+        "blincs-verify streaming rejects WOTS+C digit sum != 72",
         "crates/blincs-verify/src/lib.rs",
         "            if sum != WOTS_SIGMA {\n                return Err(StreamVerifyError::InvalidImprint);\n            }",
         "            let _ = (sum, WOTS_SIGMA);",
-        "canonical_blincs_0x60_kat_vectors_verify_slice_and_streaming",
+        "canonical_blincs_0x62_kat_vectors_verify_slice_and_streaming",
         ["-p", "blincs-verify"],
     ),
     (
-        "blincs-verify streaming constant-time 5-way checkpoint and root check",
+        "blincs-verify streaming enforces constant-time 4-checkpoint and vk = K_V binding check",
         "crates/blincs-verify/src/lib.rs",
-        "        if ct_eq_5_nodes(&[computed_val0, cur_l0, cur_l1, cur_l2_lo, cur_l2_hi], &[ckpts[0], ckpts[1], ckpts[2], ckpts[3], self.root]) {\n            Ok(())\n        } else {\n            Err(StreamVerifyError::InvalidImprint)\n        }",
-        "        let _ = (computed_val0, cur_l0, cur_l1, cur_l2_lo, cur_l2_hi, ckpts, self.root);\n        Ok(())",
-        "canonical_blincs_0x60_kat_vectors_verify_slice_and_streaming",
+        "        if ct_eq_4_nodes_and_vk(&[computed_val0, cur_l0, cur_l1, cur_l2_lo], &ckpts, &computed_vk, &self.bytes) {\n            Ok(())\n        } else {\n            Err(StreamVerifyError::InvalidImprint)\n        }",
+        "        let _ = (computed_val0, cur_l0, cur_l1, cur_l2_lo, ckpts, computed_vk, self.bytes);\n        Ok(())",
+        "canonical_blincs_0x62_kat_vectors_verify_slice_and_streaming",
         ["-p", "blincs-verify"],
     ),
     (
-        "blincs-verify parse_subset enforces 14-bit grinding predicate",
+        "blincs-verify parse_subset enforces 8-bit grinding predicate",
         "crates/blincs-verify/src/lib.rs",
-        "    if (u16::from_le_bytes([x0[4], x0[5]]) & GRIND_F_MASK) != 0 {\n        return None;\n    }",
+        "    if (u16::from(x0[4]) & GRIND_F_MASK) != 0 {\n        return None;\n    }",
         "    let _ = GRIND_F_MASK;",
-        "canonical_blincs_0x60_kat_vectors_verify_slice_and_streaming",
+        "canonical_blincs_0x62_kat_vectors_verify_slice_and_streaming",
         ["-p", "blincs-verify"],
     ),
     (
-        "Host verify_core enforces constant-time 5-way checkpoint and root check",
+        "Host verify_core enforces constant-time 4-checkpoint and vk = K_V binding check",
         "src/one_time.rs",
-        "    ct_eq_5_nodes(&[computed_val0, cur_l0, cur_l1, cur_l2_lo, cur_l2_hi], &[ckpts[0], ckpts[1], ckpts[2], ckpts[3], *pk.root()])",
-        "    let _ = (computed_val0, cur_l0, cur_l1, cur_l2_lo, cur_l2_hi, ckpts, pk.root());\n    true",
-        "blincs_spec_tables7_8_e2e_kats_and_72_negative_conformance_cases",
+        "    ct_eq_4_nodes_and_vk(&[computed_val0, cur[16], cur[17], cur[18]], &ckpts, &computed_vk, vk)",
+        "    let _ = (computed_val0, cur, ckpts, computed_vk, vk);\n    true",
+        "blincs_spec_tables7_8_e2e_kats_and_78_negative_conformance_cases",
         [],
+    ),
+    (
+        "ct_eq_4_nodes_and_vk rejects vk = K_V mismatch (binds 24-byte pk_seed)",
+        "src/params.rs",
+        "    let eq2 = ct_eq_32(comp_vk, vk);\n    eq0 & eq1 & eq2",
+        "    let _ = (comp_vk, vk);\n    eq0 & eq1",
+        "exhaustive_negative_tamper_and_suf_cma_checks",
+        [],
+    ),
+    (
+        "blincs-verify ct_eq_4_nodes_and_vk rejects vk = K_V mismatch (isolates L2_hi / pk_seed binding)",
+        "crates/blincs-verify/src/lib.rs",
+        "    let eq2 = Hash::from_bytes(*comp_vk) == *vk;\n    eq0 & eq1 & eq2",
+        "    let _ = (comp_vk, vk);\n    eq0 & eq1",
+        "canonical_blincs_0x62_kat_vectors_verify_slice_and_streaming",
+        ["-p", "blincs-verify"],
     ),
     (
         "CompactSignet::imprint_with_into rejects pass-2 stream mutation via ct_eq_32",
@@ -134,6 +150,22 @@ CONTROLS = [
         "        let _ = (len1, recheck.total_bytes, recheck.recheck_salt);",
         "streaming_imprint_with_and_verify_with_reject_mutation",
         [],
+    ),
+    (
+        "ARM low-stack verify_wots_low_stack executes exact WOTS+C chain steps",
+        "src/one_time.rs",
+        "                let start = WOTS_STEPS - digits[l][c];",
+        "                let start = WOTS_STEPS;",
+        "arm_low_stack_wots_matches_host_pingpong_on_kat_signatures",
+        [],
+    ),
+    (
+        "blincs-verify ARM low-stack verify_wots_slice_low_stack executes exact WOTS+C step predicate",
+        "crates/blincs-verify/src/lib.rs",
+        "                    if digits[l][c] >= min_d {",
+        "                    if digits[l][c] > min_d {",
+        "arm_low_stack_wots_matches_wide_slice_path",
+        ["-p", "blincs-verify", "--lib"],
     ),
 ]
 

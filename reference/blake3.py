@@ -12,12 +12,13 @@ CHUNK_LEN = 1024
 PERMUTATION = (2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8)
 
 
-def _compress_source():
+def _compress_source(full=False):
     """The compression function as straight-line Python: seven rounds of eight quarter-rounds, the message
     words permuted between rounds. Written out once, at import, because a loop costs CPython several times
     as much per call."""
+    name = "compress_full" if full else "compress"
     lines = [
-        "def compress(cv, m, counter, block_len, flags):",
+        f"def {name}(cv, m, counter, block_len, flags):",
         "    v0, v1, v2, v3, v4, v5, v6, v7 = cv",
         "    v8, v9, v10, v11 = 0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A",
         "    v12, v13, v14, v15 = counter & M, counter >> 32, block_len, flags",
@@ -38,13 +39,21 @@ def _compress_source():
                 f"    t = v{b} ^ v{c}; v{b} = (t >> 7 | t << 25) & M",
             ]
         order = [order[p] for p in PERMUTATION]
-    lines.append("    return (v0 ^ v8, v1 ^ v9, v2 ^ v10, v3 ^ v11, v4 ^ v12, v5 ^ v13, v6 ^ v14, v7 ^ v15)")
+    if full:
+        lines.append(
+            "    return (v0 ^ v8, v1 ^ v9, v2 ^ v10, v3 ^ v11, v4 ^ v12, v5 ^ v13, v6 ^ v14, v7 ^ v15, "
+            "v8 ^ cv[0], v9 ^ cv[1], v10 ^ cv[2], v11 ^ cv[3], v12 ^ cv[4], v13 ^ cv[5], v14 ^ cv[6], v15 ^ cv[7])"
+        )
+    else:
+        lines.append("    return (v0 ^ v8, v1 ^ v9, v2 ^ v10, v3 ^ v11, v4 ^ v12, v5 ^ v13, v6 ^ v14, v7 ^ v15)")
     return "\n".join(lines)
 
 
 _namespace = {"M": 0xFFFFFFFF}
-exec(_compress_source(), _namespace)
+exec(_compress_source(False), _namespace)
+exec(_compress_source(True), _namespace)
 compress = _namespace["compress"]
+compress_full = _namespace["compress_full"]
 """compress(cv, m, counter, block_len, flags): the first eight words of BLAKE3's compression function, which
 are all that 32-byte outputs need. `cv` is eight words, `m` sixteen."""
 
@@ -116,12 +125,21 @@ def keyed_words(key, data):
 
 
 def keyed_xof_block(key, data, counter):
-    """Single-block (<= 64 B) keyed BLAKE3 XOF output block at `counter < 2^58` (byte seek `64 * counter`)."""
+    """Single-block (<= 64 B) keyed BLAKE3 XOF output block (first 32 B) at `counter < 2^58` (byte seek `64 * counter`)."""
     if len(data) > 64:
         raise ValueError(f"single-block input must be <= 64 bytes, got {len(data)}")
     if not (0 <= counter < (1 << 58)):
         raise ValueError(f"standard BLAKE3 XOF counter must be in [0, 2^58), got {counter:#x}")
     return _bytes(compress(key, _words(data), counter, len(data), KEYED_HASH | CHUNK_START | CHUNK_END | ROOT))
+
+
+def keyed_xof_block64(key, data, counter):
+    """Full 64-byte single-block (<= 64 B) keyed BLAKE3 XOF output block at `counter < 2^58` (byte seek `64 * counter`)."""
+    if len(data) > 64:
+        raise ValueError(f"single-block input must be <= 64 bytes, got {len(data)}")
+    if not (0 <= counter < (1 << 58)):
+        raise ValueError(f"standard BLAKE3 XOF counter must be in [0, 2^58), got {counter:#x}")
+    return _bytes(compress_full(key, _words(data), counter, len(data), KEYED_HASH | CHUNK_START | CHUNK_END | ROOT))
 
 
 def derive_key(context, material):
@@ -137,16 +155,21 @@ def _self_test(path):
     if len(cases) != 35:
         raise AssertionError(f"expected 35 official BLAKE3 vectors, got {len(cases)}")
     key, context = vectors["key"].encode(), vectors["context_string"]
+    kw = key_words(key)
     for case in cases:
         data = bytes(i % 251 for i in range(case["input_len"]))
         if hash(data).hex() != case["hash"][:64]:
             raise AssertionError(f"hash mismatch at len {case['input_len']}")
         if keyed_hash(key, data).hex() != case["keyed_hash"][:64]:
             raise AssertionError(f"keyed_hash mismatch at len {case['input_len']}")
-        if keyed_words(key_words(key), data).hex() != case["keyed_hash"][:64]:
+        if keyed_words(kw, data).hex() != case["keyed_hash"][:64]:
             raise AssertionError(f"keyed_words mismatch at len {case['input_len']}")
         if derive_key(context, data).hex() != case["derive_key"][:64]:
             raise AssertionError(f"derive_key mismatch at len {case['input_len']}")
+        if len(data) <= 64:
+            xof128 = keyed_xof_block64(kw, data, 0) + keyed_xof_block64(kw, data, 1)
+            if xof128.hex() != case["keyed_hash"][:256]:
+                raise AssertionError(f"keyed_xof_block64 128B XOF mismatch at len {case['input_len']}")
     return len(cases)
 
 

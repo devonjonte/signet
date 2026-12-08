@@ -1,8 +1,7 @@
 //! Zero-allocation `#![no_std]` signer (`CompactSignet`) for Cortex-M33/M55 and other
-//! RAM-constrained environments (`2.1–3.5 KiB` KeyGen / `6.5–7.4 KiB` Sign total peak stack
-//! including `blake3-servil-core` and pre-release self-verify, `16 KiB` Flash top-tree cache).
+//! RAM-constrained environments (`4 KiB` Flash top-tree cache `h = 7..=14`, `16,384` top-layer leaves).
 //!
-//! Produces **bit-for-bit identical** keys and `6,240 B` signatures to host `Signet` for the
+//! Produces **bit-for-bit identical** keys and `6,728 B` signatures to host `Signet` for the
 //! same `(seed, opt_rand, message)`.
 
 use crate::coding::find_subset_counter;
@@ -12,21 +11,22 @@ use crate::few_time::fors_sign_compact;
 use crate::one_time::{verify_core, wots_pk_single, wots_sign_single};
 use crate::params::{
     COMPACT_CACHE_MIN_H, COMPACT_CACHE_SLOTS, COMPACT_CACHE_SUB_LEAVES, CTX_PUBLIC_SEED, FORS_K, H_L0, H_L1, H_L2, HtCoords, IMPRINT_LEN, L2_LEAVES, N,
-    PublicKey, SALT_LEN, SEED_LEN, SecretKey, TOP_LOW_H, WAVE_OFFS, WIRE_CKPTS_OFF, WIRE_CTR_F_OFF, WIRE_CTR_W_OFF, WIRE_SALT_OFF, WIRE_WOTS_OFF,
-    WOTS_LAYER_LEN, ct_eq_32, derive_key, ensure_init, expand_pub_key, first_n, t_ht_node, top_heap_slot,
+    PK_SEED_LEN, PublicKey, SALT_LEN, SEED_LEN, SecretKey, TOP_LOW_H, WAVE_OFFS, WIRE_CKPTS_OFF, WIRE_CTR_F_OFF, WIRE_CTR_W_OFF, WIRE_PK_SEED_OFF,
+    WIRE_SALT_OFF, WIRE_WOTS_OFF, WOTS_LAYER_LEN, ct_eq_32, derive_key, ensure_init, expand_pub_key, first_pk_seed, t_ht_node, top_heap_slot,
 };
 use crate::{ImprintError, SignetId, Sink};
 
-/// Number of 16-byte cache slots in [`CompactSignet`]'s serialized top-layer (`h = 7..=16`)
-/// Merkle cache (`1,024` slots = `16,384` bytes; slot `1` is the root; slot `0` is unused).
+/// Number of 16-byte cache slots in [`CompactSignet`]'s serialized top-layer (`h = 7..=14`)
+/// Merkle cache (`256` slots = `4,096` bytes; slot `1` is the root; slot `0` is unused).
 pub const TOP_CACHE_SLOTS: usize = COMPACT_CACHE_SLOTS;
 
-/// Zero-allocation `#![no_std]` `BLINCS-128` (`PID = 0x60`) signing key (`96 B` in RAM).
+/// Zero-allocation `#![no_std]` `BLINCS-128` (`PID = 0x62`) signing key (zero heap allocations).
 ///
-/// Key generation streams all `65,536` top-layer leaves through a 16-node (`256 B`) Merkle stack,
-/// optionally writing the `1,023` upper internal nodes (`h = 7..=16`, `16 KiB`) to external Flash
+/// Key generation streams all `16,384` top-layer leaves through a 14-node (`224 B`) Merkle stack,
+/// optionally writing the `255` upper internal nodes (`h = 7..=14`, `4 KiB`) to external Flash
 /// via [`CompactSignet::from_seed_with_cache_writer`]. Signing recomputes only the `128`-leaf L2
-/// subtree below `h = 7` and reads `h = 7..16` siblings + `top_mid` from the Flash cache.
+/// subtree below `h = 7` and reads `h = 7..14` siblings from the Flash cache (`h = 7` itself is
+/// `top_mid`, verified directly against the cache before signing proceeds).
 #[derive(Clone)]
 pub struct CompactSignet {
     seed: [u8; SEED_LEN],
@@ -41,19 +41,19 @@ impl CompactSignet {
     }
 
     /// Derive a `CompactSignet` from a 32-byte master seed, emitting every layer-2 internal
-    /// cache node at heights `h = 7..=16` (`slot in 1..1024`, `16 KiB` total) to `emit_cache_node`.
+    /// cache node at heights `h = 7..=14` (`slot in 1..256`, `4 KiB` total) to `emit_cache_node`.
     pub fn from_seed_with_cache_writer(seed: &[u8; SEED_LEN], mut emit_cache_node: impl FnMut(usize, &[u8; N])) -> Self {
         ensure_init();
         let sk = SecretKey::from_seed(seed);
-        let pk_seed = first_n(&derive_key(CTX_PUBLIC_SEED, seed));
+        let pk_seed = first_pk_seed(&derive_key(CTX_PUBLIC_SEED, seed));
         let pub_key = expand_pub_key(&pk_seed);
         let pub_eng = HashEngine::new(pub_key, Dispatch::OnCore);
 
-        // Stream all 65,536 L2 leaves through a 16-node (256 B) Merkle authentication stack.
+        // Stream all 16,384 L2 leaves through a 14-node (224 B) Merkle authentication stack.
         let mut stack = [[0u8; N]; H_L2];
         let mut root = [0u8; N];
         for leaf in 0..L2_LEAVES {
-            let mut node = wots_pk_single(&sk, &pub_eng, 2, u32::try_from(leaf).expect("leaf < 65536"));
+            let mut node = wots_pk_single(&sk, &pub_eng, 2, u32::try_from(leaf).expect("leaf < 16384"));
             let mut idx = leaf;
             for (h, slot) in stack.iter_mut().enumerate() {
                 if (idx & 1) == 0 {
@@ -65,7 +65,7 @@ impl CompactSignet {
                 pair[N..].copy_from_slice(&node);
                 let parent_u = idx >> 1;
                 let parent_h = h + 1;
-                node = pub_eng.compress_at_n(&pair, t_ht_node(2, 0, u8::try_from(parent_h).expect("h <= 16"), u16::try_from(parent_u).expect("u < 32768")));
+                node = pub_eng.compress_at_n(&pair, t_ht_node(2, 0, u8::try_from(parent_h).expect("h <= 14"), u16::try_from(parent_u).expect("u < 8192")));
                 if parent_h >= COMPACT_CACHE_MIN_H {
                     emit_cache_node(top_heap_slot(parent_h, parent_u), &node);
                 }
@@ -76,18 +76,19 @@ impl CompactSignet {
             }
         }
 
-        let pk = PublicKey::new(pk_seed, root);
+        let pk = PublicKey::from_root(pk_seed, root);
         Self { seed: *seed, sk, pk }
     }
 
     /// Reconstruct a `CompactSignet` instantaneously from a persisted `(seed, id)` pair without
-    /// recomputing the top layer. Panics if `id`'s `pk_seed` does not match `seed`.
+    /// recomputing the top layer. Any mismatch between `seed` and `id` fails closed inside
+    /// pre-release `verify_core` on signing (and in the `h = 7` cache check).
     pub fn from_seed_and_id(seed: &[u8; SEED_LEN], id: SignetId) -> Self {
         ensure_init();
         let sk = SecretKey::from_seed(seed);
-        let expected_pk_seed = first_n(&derive_key(CTX_PUBLIC_SEED, seed));
-        assert_eq!(expected_pk_seed, *id.pk().pk_seed(), "CompactSignet::from_seed_and_id: pk_seed mismatch");
-        Self { seed: *seed, sk, pk: *id.pk() }
+        let pk_seed = first_pk_seed(&derive_key(CTX_PUBLIC_SEED, seed));
+        let pk = PublicKey::from_pk_seed_and_vk(pk_seed, *id.as_bytes());
+        Self { seed: *seed, sk, pk }
     }
 
     /// The 32-byte persisted master seed.
@@ -96,20 +97,20 @@ impl CompactSignet {
         &self.seed
     }
 
-    /// The 32-byte verifying key (`SignetId`).
+    /// The 32-byte verifying key (`SignetId = K_V`).
     #[inline]
     pub fn id(&self) -> SignetId {
-        SignetId::from_pk(self.pk)
+        SignetId::from_bytes(&self.pk.vk_bytes())
     }
 
     /// Sign an in-memory `message` into `out` using caller-supplied `opt_rand` and a reader for the
-    /// `16 KiB` top-layer cache (`h = 7..=16`).
+    /// `4 KiB` top-layer cache (`h = 7..=14`).
     ///
-    /// Per `BLINCS_SPEC.tex` §5.2 R2, production callers must draw 32 fresh bytes for `opt_rand`
-    /// from a 256-bit-strength cryptographic RBG on every signing call and abort on any RNG error
-    /// or incomplete fill (fixed `opt_rand` values are reserved for deterministic conformance test
-    /// vectors). `read_cache_node` reads the persisted Flash cache so layer-2 signing recomputes
-    /// only 128 leaves instead of 65,536.
+    /// Production callers must draw 32 fresh bytes for `opt_rand` from a 256-bit-strength
+    /// cryptographic RBG on every signing call and abort on any RNG error or incomplete fill
+    /// (fixed `opt_rand` values are reserved for deterministic conformance test vectors).
+    /// `read_cache_node` reads the persisted Flash cache so layer-2 signing recomputes only 128
+    /// leaves instead of 16,384.
     ///
     /// **Crash-Only contract:** `imprint_into` writes directly into `out` to minimize embedded
     /// stack RAM and panics if the `h = 7` cache check, `glitch-hardening` check, or pre-release
@@ -171,7 +172,8 @@ impl CompactSignet {
             }
             assert_eq!(core::hint::black_box(diff), 0, "BLINCS glitch-hardening: two signing passes disagreed");
         }
-        assert!(verify_core(&self.pk, mu, out), "BLINCS pre-release self-verify failed");
+        let kv_eng = self.pk.kv_engine(Dispatch::OnCore);
+        assert!(verify_core(&kv_eng, &self.pk.vk_bytes(), mu, out), "BLINCS pre-release self-verify failed");
     }
 
     #[inline(never)]
@@ -182,23 +184,24 @@ impl CompactSignet {
         let (ctr_f, subset) = find_subset_counter(&kv_eng, mu);
         let coords = HtCoords::from_j(subset.j);
 
-        // 1. Streaming FORS signing directly into `out` (zero duplicate 2.5 KiB stack copy).
+        // 1. Streaming FORS signing directly into `out`.
         let val0 = fors_sign_compact(&self.sk, &self.pk, coords.j, &subset.fors_idx, out);
 
-        // 2. Streaming L0 (128 leaves) & L1 (256 leaves) subtrees, writing HT siblings straight to wire.
+        // 2. Streaming L0 (128 leaves) & L1 (128 leaves) subtrees.
         let (root_l0, sibs_l0) = stream_subtree_compact::<H_L0>(&self.sk, &pub_eng, 0, coords.tree[0], 0, usize::from(coords.leaf[0]));
         let (root_l1, sibs_l1) = stream_subtree_compact::<H_L1>(&self.sk, &pub_eng, 1, coords.tree[1], 0, usize::from(coords.leaf[1]));
 
-        // 3. L2: stream the 128-leaf subtree under `h = 7`, then read `h = 7..16` siblings + `top_mid` from Flash cache.
+        // 3. L2: stream the 128-leaf subtree under `h = 7` (`top_mid`), verify against Flash cache,
+        //    and read `h = 7..14` siblings straight from the 4 KiB Flash cache.
         let leaf2 = usize::from(coords.leaf[2]);
         let sub_base = leaf2 & !(COMPACT_CACHE_SUB_LEAVES - 1);
         let sub_local = leaf2 & (COMPACT_CACHE_SUB_LEAVES - 1);
-        let (sub_root_h7, sibs_l2_lo) = stream_subtree_compact::<COMPACT_CACHE_MIN_H>(&self.sk, &pub_eng, 2, 0, sub_base, sub_local);
+        let (top_mid, sibs_l2_lo) = stream_subtree_compact::<COMPACT_CACHE_MIN_H>(&self.sk, &pub_eng, 2, 0, sub_base, sub_local);
         let cached_h7 = read_cache_node(top_heap_slot(COMPACT_CACHE_MIN_H, leaf2 >> COMPACT_CACHE_MIN_H));
-        assert_eq!(sub_root_h7, cached_h7, "CompactSignet top-layer cache mismatch at h=7");
+        assert_eq!(top_mid, cached_h7, "CompactSignet top-layer cache mismatch at h=7");
 
-        // Write L0, L1, L2_lo, L2_hi siblings directly into wave-major wire slots (w = 0..8).
-        for w in 0..H_L0 {
+        // All four HT lanes (L0, L1, L2_lo, L2_hi) have exact height 7 -> waves 0..7 only!
+        for w in 0..TOP_LOW_H {
             let base = WAVE_OFFS[w] + FORS_K * N;
             out[base..base + N].copy_from_slice(&sibs_l0[w]);
             out[base + N..base + 2 * N].copy_from_slice(&sibs_l1[w]);
@@ -207,26 +210,17 @@ impl CompactSignet {
             let hi_sib = read_cache_node(top_heap_slot(hi_h, (leaf2 >> hi_h) ^ 1));
             out[base + 3 * N..base + 4 * N].copy_from_slice(&hi_sib);
         }
-        // Wave 7 (19 lanes: FORS_0..15, L1[7], L2_lo[7], L2_hi[7]).
-        {
-            let base = WAVE_OFFS[7] + FORS_K * N;
-            out[base..base + N].copy_from_slice(&sibs_l1[7]);
-            let l2_lo7 = read_cache_node(top_heap_slot(7, (leaf2 >> 7) ^ 1));
-            out[base + N..base + 2 * N].copy_from_slice(&l2_lo7);
-            let l2_hi7 = read_cache_node(top_heap_slot(H_L2 - 1, (leaf2 >> (H_L2 - 1)) ^ 1));
-            out[base + 2 * N..base + 3 * N].copy_from_slice(&l2_hi7);
-        }
-        let top_mid = read_cache_node(top_heap_slot(TOP_LOW_H, leaf2 >> TOP_LOW_H));
 
-        // 4. WOTS+C signatures for L0, L1, L2 directly into `out` (zero 3 KiB stack copy).
+        // 4. WOTS+C signatures for L0, L1, L2 directly into `out`.
         let ctr_w0 = wots_sign_single(&self.sk, &pub_eng, 0, coords.gi[0], &val0, &mut out[WIRE_WOTS_OFF..WIRE_WOTS_OFF + WOTS_LAYER_LEN]);
         let ctr_w1 =
             wots_sign_single(&self.sk, &pub_eng, 1, coords.gi[1], &root_l0, &mut out[WIRE_WOTS_OFF + WOTS_LAYER_LEN..WIRE_WOTS_OFF + 2 * WOTS_LAYER_LEN]);
         let ctr_w2 =
             wots_sign_single(&self.sk, &pub_eng, 2, coords.gi[2], &root_l1, &mut out[WIRE_WOTS_OFF + 2 * WOTS_LAYER_LEN..WIRE_WOTS_OFF + 3 * WOTS_LAYER_LEN]);
 
-        // 5. Write 112-byte header [R(32) | ctr_f(4) | ctr_w(12) | ckpts(64)].
+        // 5. Write 136-byte header [R(32) | pk_seed(24) | ctr_f(4) | ctr_w(12) | ckpts(64)].
         out[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN].copy_from_slice(r);
+        out[WIRE_PK_SEED_OFF..WIRE_PK_SEED_OFF + PK_SEED_LEN].copy_from_slice(self.pk.pk_seed());
         out[WIRE_CTR_F_OFF..WIRE_CTR_F_OFF + 4].copy_from_slice(&ctr_f.to_le_bytes());
         for (l, &cw) in [ctr_w0, ctr_w1, ctr_w2].iter().enumerate() {
             let off = WIRE_CTR_W_OFF + l * 4;
@@ -240,7 +234,7 @@ impl CompactSignet {
 }
 
 /// Stream a `2^H`-leaf hypertree subtree starting at leaf index `leaf_offset` inside `(layer, tree)`,
-/// capturing the `H` authentication siblings for `local_target` (`0..2^H`) with an `H`-slot stack (`<= 128 B`).
+/// capturing the `H` authentication siblings for `local_target` (`0..2^H`) with an `H`-slot stack (`112 B`).
 fn stream_subtree_compact<const H: usize>(
     sk: &SecretKey,
     pub_eng: &HashEngine,
@@ -262,7 +256,7 @@ fn stream_subtree_compact<const H: usize>(
 
     for local in 0..leaves {
         let abs_leaf = leaf_offset + local;
-        let gi = gi_tree_base + u32::try_from(abs_leaf).expect("abs_leaf < 65536");
+        let gi = gi_tree_base + u32::try_from(abs_leaf).expect("abs_leaf < 16384");
         let mut node = wots_pk_single(sk, pub_eng, layer, gi);
         let mut idx = local;
         for h in 0..H {
@@ -278,7 +272,7 @@ fn stream_subtree_compact<const H: usize>(
             pair[N..].copy_from_slice(&node);
             let parent_local = idx >> 1;
             let parent_abs_u = (leaf_offset >> (h + 1)) + parent_local;
-            node = pub_eng.compress_at_n(&pair, t_ht_node(layer, tree, u8::try_from(h + 1).expect("h <= 8"), u16::try_from(parent_abs_u).expect("u < 32768")));
+            node = pub_eng.compress_at_n(&pair, t_ht_node(layer, tree, u8::try_from(h + 1).expect("h <= 7"), u16::try_from(parent_abs_u).expect("u < 8192")));
             idx = parent_local;
             if h + 1 == H {
                 root = node;
