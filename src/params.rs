@@ -301,13 +301,13 @@ impl PublicKey {
         out
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     #[inline]
     pub(crate) fn pub_key(&self) -> [u8; 32] {
         self.pub_key
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     #[inline]
     pub(crate) fn k_v(&self) -> [u8; 32] {
         self.k_v

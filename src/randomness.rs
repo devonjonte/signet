@@ -122,27 +122,72 @@ pub(crate) fn read_exact_seed(file: &mut impl Read) -> io::Result<[u8; SEED_FILE
     Ok(buf[..SEED_FILE_LEN].try_into().unwrap())
 }
 
-#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "riscv64")))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86", target_arch = "x86_64", target_arch = "riscv32", target_arch = "riscv64", target_arch = "loongarch64", target_arch = "s390x")
+))]
 const O_NOFOLLOW: i32 = 0o0040_0000;
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[cfg(all(target_os = "linux", any(target_arch = "arm", target_arch = "aarch64")))]
 const O_NOFOLLOW: i32 = 0o0010_0000;
 #[cfg(target_os = "macos")]
 const O_NOFOLLOW: i32 = 0x0100;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(
+    target_os = "linux",
+    any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "riscv32",
+        target_arch = "riscv64",
+        target_arch = "loongarch64",
+        target_arch = "s390x",
+        target_arch = "arm",
+        target_arch = "aarch64"
+    )
+))]
 const ELOOP: i32 = 40;
 #[cfg(target_os = "macos")]
 const ELOOP: i32 = 62;
 
 fn open_private_regular_file(path: &Path) -> io::Result<File> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "riscv32",
+                target_arch = "riscv64",
+                target_arch = "loongarch64",
+                target_arch = "s390x",
+                target_arch = "arm",
+                target_arch = "aarch64"
+            )
+        )
+    ))]
     let file = {
         use std::os::unix::fs::OpenOptionsExt;
         OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(path).map_err(|e| {
             if e.raw_os_error() == Some(ELOOP) { io::Error::new(ErrorKind::InvalidInput, "BLINCS randomness state path must not be a symlink") } else { e }
         })?
     };
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "riscv32",
+                target_arch = "riscv64",
+                target_arch = "loongarch64",
+                target_arch = "s390x",
+                target_arch = "arm",
+                target_arch = "aarch64"
+            )
+        )
+    )))]
     let file = {
         if fs::symlink_metadata(path)?.file_type().is_symlink() {
             return Err(io::Error::new(ErrorKind::InvalidInput, "BLINCS randomness state path must not be a symlink"));

@@ -12,7 +12,7 @@ trait SinkOps {
     fn push(&mut self, bytes: &[u8]) -> bool;
     fn total_bytes(&self) -> u64;
     fn overflowed(&self) -> bool;
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     fn set_total_for_test(&mut self, total: u64);
 }
 
@@ -58,7 +58,7 @@ impl SinkOps for SinkState<'_> {
         self.overflowed
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     fn set_total_for_test(&mut self, total: u64) {
         self.total_bytes = total;
     }
@@ -113,7 +113,7 @@ impl Sink<'_> {
         let _ = self.0.push(bytes);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     pub(crate) fn set_total_for_test(&mut self, total: u64) {
         self.0.set_total_for_test(total);
     }

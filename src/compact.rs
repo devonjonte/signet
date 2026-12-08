@@ -164,11 +164,12 @@ impl CompactSignet {
         {
             let mut second = [0u8; IMPRINT_LEN];
             self.sign_once(r, mu, read_cache_node, &mut second);
+            let second = core::hint::black_box(&second);
             let mut diff = 0u8;
             for i in 0..IMPRINT_LEN {
                 diff |= out[i] ^ second[i];
             }
-            assert_eq!(diff, 0, "BLINCS glitch-hardening: two signing passes disagreed");
+            assert_eq!(core::hint::black_box(diff), 0, "BLINCS glitch-hardening: two signing passes disagreed");
         }
         assert!(verify_core(&self.pk, mu, out), "BLINCS pre-release self-verify failed");
     }
@@ -285,4 +286,72 @@ fn stream_subtree_compact<const H: usize>(
         }
     }
     (root, sibs)
+}
+
+#[cfg(test)]
+mod nostd_tests {
+    use super::*;
+    use crate::{Imprint, InvalidImprint, VerifyError};
+
+    #[test]
+    fn compact_signet_nostd_roundtrip_streaming_and_boundary_sizes() {
+        let seed = [0x3Cu8; SEED_LEN];
+        let mut cache = [[0u8; N]; TOP_CACHE_SLOTS];
+        let compact = CompactSignet::from_seed_with_cache_writer(&seed, |slot, node| {
+            cache[slot] = *node;
+        });
+        let id = compact.id();
+        let fast = CompactSignet::from_seed_and_id(&seed, id);
+        assert_eq!(fast.id(), id);
+
+        let opt_rand = [0xA7u8; 32];
+        // Crosses BLAKE3 block (64 B), chunk (1024 B), and host SMALL_SLICE_LIMIT (16384 B) boundaries.
+        let mut msg = [0u8; 16_385];
+        for (i, b) in msg.iter_mut().enumerate() {
+            *b = u8::try_from((i * 31 + 7) & 0xFF).unwrap();
+        }
+        for &len in &[0usize, 63, 64, 1024, 1025, 16_384, 16_385] {
+            let slice = &msg[..len];
+            let mut sig_slice = [0u8; IMPRINT_LEN];
+            fast.imprint_into(&opt_rand, slice, |slot| cache[slot], &mut sig_slice);
+
+            let mut sig_stream = [0u8; IMPRINT_LEN];
+            fast.imprint_with_into(
+                &opt_rand,
+                |sink| {
+                    sink.update(&[]);
+                    for chunk in slice.chunks(1023) {
+                        sink.update(chunk);
+                    }
+                    Ok::<(), ()>(())
+                },
+                |slot| cache[slot],
+                &mut sig_stream,
+            )
+            .unwrap();
+            assert_eq!(sig_slice, sig_stream);
+
+            let imp = Imprint::from_bytes(&sig_slice);
+            assert_eq!(id.verify(slice, &imp), Ok(()));
+            assert_eq!(
+                id.verify_with(&imp, |sink| {
+                    for chunk in slice.chunks(63) {
+                        sink.update(chunk);
+                    }
+                    Ok::<(), ()>(())
+                }),
+                Ok(())
+            );
+            let mut bad = sig_slice;
+            bad[IMPRINT_LEN - 1] ^= 0x01;
+            assert_eq!(id.verify_bytes(slice, &bad), Err(InvalidImprint));
+            assert_eq!(
+                id.verify_with(&Imprint::from_bytes(&bad), |sink| {
+                    sink.update(slice);
+                    Ok::<(), ()>(())
+                }),
+                Err(VerifyError::InvalidImprint)
+            );
+        }
+    }
 }

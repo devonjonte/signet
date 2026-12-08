@@ -384,16 +384,18 @@ impl Signet {
         {
             let mut second = [0u8; IMPRINT_LEN];
             self.sign_once(r, mu, &mut second);
+            let second = core::hint::black_box(&second);
             let mut diff = 0u8;
             for i in 0..IMPRINT_LEN {
                 diff |= out[i] ^ second[i];
             }
-            assert_eq!(diff, 0, "BLINCS glitch-hardening: two signing passes disagreed");
+            assert_eq!(core::hint::black_box(diff), 0, "BLINCS glitch-hardening: two signing passes disagreed");
         }
         assert!(verify_core(&self.pk, mu, &out), "BLINCS pre-release self-verify failed");
         Imprint(out)
     }
 
+    #[inline(never)]
     fn sign_once(&self, r: &[u8; SALT_LEN], mu: &[u8; 32], out: &mut [u8; IMPRINT_LEN]) {
         let kv_eng = self.pk.kv_engine(Dispatch::Bulk);
         let (ctr_f, subset) = find_subset_counter(&kv_eng, mu);
