@@ -9,6 +9,12 @@ use crate::{CompactSignet, Imprint, ImprintError, InvalidImprint, Randomness, Si
 use blake3_servil_core::{Mode, convenience};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// Fixed 32-byte seed (`0x2A..=0x49`) shared with the independent C11 KAT generator
+/// (`test_vectors/blincs_0x63_kat.json`).
+fn canonical_kat_seed() -> [u8; SEED_LEN] {
+    core::array::from_fn(|i| 0x2Au8.wrapping_add(u8::try_from(i).expect("i < 32")))
+}
+
 fn test_seed(tag: u8) -> [u8; SEED_LEN] {
     let mut s = [0u8; SEED_LEN];
     for (i, b) in s.iter_mut().enumerate() {
@@ -46,15 +52,15 @@ fn all_13_domains_stay_below_2_to_58_and_are_pairwise_disjoint() {
         t_k_v(),
         t_k_1(),
         t_h_subset(u32::MAX),
-        t_fors_prf((1 << 28) - 1, 8191),
-        t_fors_leaf((1 << 28) - 1, 32_767),
-        t_fors_node((1 << 28) - 1, 11, 16_383),
-        t_h_commit((1 << 28) - 1, 1, 3),
-        t_wots_prf(2, (1 << 28) - 1, 15),
-        t_wots_chain(2, (1 << 28) - 1, 63, 2),
-        t_wots_otk(2, (1 << 28) - 1, 2, 15),
-        t_ht_node(2, (1 << 21) - 1, 14, 8_191),
-        t_h_wots(2, (1 << 28) - 1, CTR_W_LIMIT - 1),
+        t_fors_prf((1 << 31) - 1, 4_095),
+        t_fors_leaf((1 << 31) - 1, 16_383),
+        t_fors_node((1 << 31) - 1, 10, 8_191),
+        t_h_commit((1 << 31) - 1, 1, 3),
+        t_wots_prf(2, (1 << 31) - 1, 15),
+        t_wots_chain(2, (1 << 31) - 1, 63, 2),
+        t_wots_otk(2, (1 << 31) - 1, 2, 15),
+        t_ht_node(2, (1 << 24) - 1, 16, 32_767),
+        t_h_wots(2, (1 << 31) - 1, CTR_W_LIMIT - 1),
         t_kdf_salt(),
     ];
     for (i, &t) in domains.iter().enumerate() {
@@ -62,7 +68,7 @@ fn all_13_domains_stay_below_2_to_58_and_are_pairwise_disjoint() {
         assert_eq!((t >> 54) & 0xF, u64::try_from(i + 1).unwrap());
         assert_eq!(t >> 58, 0);
     }
-    // Check pub_key layout: pk_seed(24) || b"BLINCS\0"(7) || PID(0x62)
+    // Check pub_key layout: pk_seed(24) || b"BLINCS\0"(7) || PID(0x63)
     let pk = expand_pub_key(&[0x11u8; PK_SEED_LEN]);
     assert_eq!(&pk[..24], &[0x11u8; 24]);
     assert_eq!(&pk[24..31], b"BLINCS\0");
@@ -75,7 +81,7 @@ fn host_signet_compact_signet_and_blincs_verify_four_way_parity() {
     let host = Signet::from_seed(&seed);
     let host_id = host.id();
 
-    // CompactSignet keygen + 4 KiB Flash cache writer must match host SignetId bit-for-bit!
+    // CompactSignet keygen + 16 KiB Flash cache writer must match host SignetId bit-for-bit!
     let mut flash_cache = std::vec![[0u8; N]; TOP_CACHE_SLOTS];
     assert_eq!(TOP_CACHE_SLOTS * N, TOP_CACHE_LEN);
     let compact = CompactSignet::from_seed_with_cache_writer(&seed, |slot, node| {
@@ -91,14 +97,14 @@ fn host_signet_compact_signet_and_blincs_verify_four_way_parity() {
     assert_eq!(compact_fast.id(), host_id);
 
     let verify_id = blincs_verify::SignetId::from_bytes(host_id.as_bytes());
-    let messages: [&[u8]; 5] = [b"", b"a", &[0x5Au8; 64], b"hello, BLINCS-128 0x62!", &[0xA5u8; 2048]];
+    let messages: [&[u8]; 5] = [b"", b"a", &[0x5Au8; 64], b"hello, BLINCS-128 0x63!", &[0xA5u8; 2048]];
 
     for (idx, msg) in messages.iter().enumerate() {
         let opt = test_opt_rand(u8::try_from(idx + 1).unwrap());
         let host_sig = host.imprint_with_opt_rand(&opt, msg);
         assert_eq!(host_sig.as_bytes().len(), IMPRINT_LEN);
 
-        // CompactSignet must emit the EXACT SAME 6,728 bytes bit-for-bit!
+        // CompactSignet must emit the EXACT SAME 6,520 bytes bit-for-bit!
         let mut compact_sig = [0u8; IMPRINT_LEN];
         compact_fast.imprint_into(&opt, msg, |slot| flash_cache[slot], &mut compact_sig);
         assert_eq!(host_sig.as_bytes(), &compact_sig, "Host vs Compact signature mismatch on msg {idx}");
@@ -107,7 +113,7 @@ fn host_signet_compact_signet_and_blincs_verify_four_way_parity() {
         assert_eq!(host_id.verify(msg, &host_sig), Ok(()));
         // 2. blincs_verify::SignetId::verify (slice path)
         assert_eq!(verify_id.verify(msg, host_sig.as_bytes()), Ok(()));
-        // 3. blincs_verify::SignetId::verify_streaming (monotonic 0 -> 6,728 forward stream)
+        // 3. blincs_verify::SignetId::verify_streaming (monotonic 0 -> 6,520 forward stream)
         let mut cursor = 0usize;
         let stream_res: Result<(), blincs_verify::StreamVerifyError<()>> = verify_id.verify_streaming(
             |dst| {
@@ -120,7 +126,7 @@ fn host_signet_compact_signet_and_blincs_verify_four_way_parity() {
             |k_1| Ok(*convenience::hash_with(Mode::Keyed(k_1), msg).as_bytes()),
         );
         assert_eq!(stream_res, Ok(()));
-        assert_eq!(cursor, IMPRINT_LEN, "Streaming verifier must consume all 6,728 bytes exactly once");
+        assert_eq!(cursor, IMPRINT_LEN, "Streaming verifier must consume all 6,520 bytes exactly once");
     }
 }
 
@@ -130,7 +136,7 @@ fn exhaustive_negative_tamper_and_suf_cma_checks() {
     let host = Signet::from_seed(&seed);
     let id = host.id();
     let verify_id = blincs_verify::SignetId::from_bytes(id.as_bytes());
-    let msg = b"BLINCS-128 0x62 SUF-CMA tamper test payload";
+    let msg = b"BLINCS-128 0x63 SUF-CMA tamper test payload";
     let opt = test_opt_rand(99);
     let sig = host.imprint_with_opt_rand(&opt, msg);
 
@@ -161,8 +167,12 @@ fn exhaustive_negative_tamper_and_suf_cma_checks() {
         WIRE_MERKLE_OFF + 18 * N, // wave 0 L2_lo sibling (isolates cur_l2_lo == ckpt[3])
         WIRE_MERKLE_OFF + 19 * N, // wave 0 L2_hi sibling (isolates comp_vk == vk!)
         WIRE_MERKLE_OFF + 320,
-        WIRE_MERKLE_OFF + 2240, // wave 7 (16 lanes)
-        WIRE_MERKLE_OFF + 3008, // wave 10 (16 lanes)
+        WIRE_MERKLE_OFF + 2240,          // wave 7 FORS[0] (offset 5704)
+        WIRE_MERKLE_OFF + 2240 + 16 * N, // wave 7 L1[7] (offset 5960)
+        WIRE_MERKLE_OFF + 2240 + 17 * N, // wave 7 L2_lo[7] (offset 5976)
+        WIRE_MERKLE_OFF + 2240 + 18 * N, // wave 7 L2_hi[7] (offset 5992)
+        WIRE_MERKLE_OFF + 2544,          // wave 8 FORS[0] boundary (offset 6008)
+        WIRE_MERKLE_OFF + 2800,          // wave 9 FORS[0] (offset 6264)
         IMPRINT_LEN - 1,
     ];
     for &off in &offsets {
@@ -294,13 +304,13 @@ fn host_verify_and_sign_fit_in_128kib_thread_stack() {
 
 #[test]
 fn arm_low_stack_wots_matches_host_pingpong_on_kat_signatures() {
-    let seed = test_seed(0x62);
+    let seed = canonical_kat_seed();
     let host = Signet::from_seed(&seed);
     let id = host.id();
     let kv = HashEngine::new(*id.as_bytes(), Dispatch::OnCore);
     let pub_eng = HashEngine::new(host.pk.pub_key(), Dispatch::OnCore);
 
-    for (i, msg) in [b"".as_slice(), b"BLINCS-128 (0x62) canonical", &[0xEEu8; 1025]].iter().enumerate() {
+    for (i, msg) in [b"".as_slice(), b"BLINCS-128 (0x63) canonical", &[0xEEu8; 1025]].iter().enumerate() {
         let sig = host.imprint_with_opt_rand(&test_opt_rand(u8::try_from(i + 1).unwrap()), msg);
         let b = sig.as_bytes();
         let r: [u8; 32] = b[0..32].try_into().unwrap();
@@ -308,7 +318,7 @@ fn arm_low_stack_wots_matches_host_pingpong_on_kat_signatures() {
         let mu = *convenience::hash_with(Mode::Keyed(&k_1), msg).as_bytes();
         let ctr_f = u32::from_le_bytes(b[WIRE_CTR_F_OFF..WIRE_CTR_F_OFF + 4].try_into().unwrap());
         let sub = parse_subset(&kv.compress_at(&mu, t_h_subset(ctr_f))).unwrap();
-        let gi = [sub.j, sub.j >> 7, sub.j >> 14];
+        let gi = [sub.j, sub.j >> 7, sub.j >> 15];
         let mut digits = [[0u8; 64]; 3];
         for l in 0..3 {
             let off = WIRE_CTR_W_OFF + 4 * l;
@@ -326,13 +336,13 @@ fn arm_low_stack_wots_matches_host_pingpong_on_kat_signatures() {
 
 #[test]
 fn generate_and_verify_deterministic_kat_vectors() {
-    let seed = test_seed(0x62);
+    let seed = canonical_kat_seed();
     let host = Signet::from_seed(&seed);
     let id = host.id();
     let kv = HashEngine::new(*id.as_bytes(), Dispatch::OnCore);
     let pub_eng = HashEngine::new(host.pk.pub_key(), Dispatch::OnCore);
 
-    for (i, msg) in [b"".as_slice(), b"BLINCS-128 0x62 KAT", &[0xEEu8; 1025]].iter().enumerate() {
+    for (i, msg) in [b"".as_slice(), b"BLINCS-128 0x63 KAT", &[0xEEu8; 1025]].iter().enumerate() {
         let opt = test_opt_rand(u8::try_from(i).unwrap());
         let sig = host.imprint_with_opt_rand(&opt, msg);
         assert_eq!(id.verify(msg, &sig), Ok(()));
@@ -345,7 +355,7 @@ fn generate_and_verify_deterministic_kat_vectors() {
             assert!(parse_subset(&kv.compress_at(&mu, t_h_subset(c))).is_none());
         }
         let sub = parse_subset(&kv.compress_at(&mu, t_h_subset(ctr_f))).unwrap();
-        let gi = [sub.j, sub.j >> 7, sub.j >> 14];
+        let gi = [sub.j, sub.j >> 7, sub.j >> 15];
         for l in 0..3 {
             let off = WIRE_CTR_W_OFF + 4 * l;
             let ctr_w = u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]);
@@ -461,50 +471,50 @@ fn blincs_spec_table5_15_domain_kats_and_table6_5_chunk_kats() {
         DomKat {
             name: "0x1 K_V",
             t_got: t_k_v(),
-            t_want: 0x0058_8000_0000_0000,
+            t_want: 0x0058_c000_0000_0000,
             input: &b16,
             out_len: 32,
-            want_hex: "880fe96b327db48f9efde77d2c75fa54a4f960ed45614f88c0dc69ff8788d551",
+            want_hex: "d39688bc2ab99d5967508d8e5fb1a99a4bca2f7100a119a436678c04133787c6",
         },
         DomKat {
             name: "0x2 K_1",
             t_got: t_k_1(),
-            t_want: 0x0098_8000_0000_0000,
+            t_want: 0x0098_c000_0000_0000,
             input: &b32,
             out_len: 32,
-            want_hex: "9d6de83dc8bd91390f9549f6f7885f1c44fb876cec81fe57d627b37707a4a396",
+            want_hex: "6f10fc3dd393940a2a2e9bc4b484ddca173b0fc7168a5e3a877b9c7d27e39b28",
         },
         DomKat {
             name: "0x3 H_SUBSET",
             t_got: t_h_subset(0x12345),
-            t_want: 0x00d8_8000_0001_2345,
+            t_want: 0x00d8_c000_0001_2345,
             input: &b32,
             out_len: 32,
-            want_hex: "f68aba1728362a2f97b9a345993552159d59708f463383100d59171cc3d3f90d",
+            want_hex: "b5c6b7b4ae46d05608cd03999e8f09e1259617a07d8a75bc821dc61be3404673",
         },
         DomKat {
             name: "0x4 FORS_PRF",
-            t_got: t_fors_prf(0x0234_5678, 0x15a3),
-            t_want: 0x0118_8046_8acf_15a3,
+            t_got: t_fors_prf(0x0234_5678, 0x05a3),
+            t_want: 0x0118_c023_4567_85a3,
             input: &[],
             out_len: 64,
-            want_hex: "1c030a4bf5dea76325d4989c3c3cdfd71bd3dbc27929507781d8ee921e9440f4a0f665dcfea49c5a5064647f8b8ee2010e3b0b6e265e700de77cb5608bac21c1",
+            want_hex: "2385a82f719d1bbe3af8d6cf14d0b56da05c7431033f03adb9f893e7cf3aebbd1768c6f9626dbf33a012535f95819220ab657ba6bab7c4281b09a18b0e8e38b1",
         },
         DomKat {
             name: "0x5 FORS_LEAF",
-            t_got: t_fors_leaf(0x0234_5678, 0x5abc),
-            t_want: 0x0140_011a_2b3c_5abc,
+            t_got: t_fors_leaf(0x0234_5678, 0x2abc),
+            t_want: 0x0140_008d_159e_2abc,
             input: &b16,
             out_len: 16,
-            want_hex: "ae9af4ba34279587fe88a18048fafab8",
+            want_hex: "0ad9a63f1fc85d38db83a7ac360ddf70",
         },
         DomKat {
             name: "0x6 FORS_NODE",
             t_got: t_fors_node(0x0234_5678, 5, 0x1234),
-            t_want: 0x0180_08d1_59e1_5234,
+            t_want: 0x0180_0468_acf0_b234,
             input: &b32,
             out_len: 16,
-            want_hex: "6286a2770553cdfc2099f3a3efeff343",
+            want_hex: "fdb8999968ef3c72dd0a8e40e7abe853",
         },
         DomKat {
             name: "0x7 H_COMMIT",
@@ -517,18 +527,18 @@ fn blincs_spec_table5_15_domain_kats_and_table6_5_chunk_kats() {
         DomKat {
             name: "0x8 WOTS_PRF",
             t_got: t_wots_prf(2, 0xabcd, 0x0b),
-            t_want: 0x0218_8002_000a_bcdb,
+            t_want: 0x0218_c010_000a_bcdb,
             input: &[],
             out_len: 64,
-            want_hex: "d7fee301ff6eac4ba823026b3f7fe0623fa37ee75d8f9293c99a11bd4149b842868fe97cbf477e1bc790cdd66c64f954bc45f41f6ab89bca8014c57ce6d129c6",
+            want_hex: "a2785f8036f324e531c1fdd08fb50848b118047eec87dbafae0f3f685dcccf9a72ae2f7e4d818c1c6e6f141f5108c697e04cbb2ffbd0587a90fe2e859b6dea20",
         },
         DomKat {
             name: "0x9 WOTS_CHAIN",
             t_got: t_wots_chain(1, 0x12345, 0x2a, 2),
-            t_want: 0x0240_0010_0123_45aa,
+            t_want: 0x0240_0080_0123_45aa,
             input: &b16,
             out_len: 16,
-            want_hex: "2732eb15a092d2ff56ba7e220946be39",
+            want_hex: "061eb4b6af31d8447afbde470fd368a9",
         },
         DomKat {
             name: "0xA WOTS_OTK",
@@ -540,27 +550,27 @@ fn blincs_spec_table5_15_domain_kats_and_table6_5_chunk_kats() {
         },
         DomKat {
             name: "0xB HT_NODE",
-            t_got: t_ht_node(2, 0, 14, 0),
-            t_want: 0x02c0_0080_0001_c000,
+            t_got: t_ht_node(2, 0, 16, 0),
+            t_want: 0x02c0_2000_0008_0000,
             input: &b32,
             out_len: 16,
-            want_hex: "09f16b5f2c0ee9435c6ed308ee1880ec",
+            want_hex: "63ab24fb55570b568c9ccbc39fc3ce77",
         },
         DomKat {
             name: "0xC H_WOTS",
             t_got: t_h_wots(1, 0x12345, 0x123456),
-            t_want: 0x0302_0024_68b2_3456,
+            t_want: 0x0310_0024_68b2_3456,
             input: &b16,
             out_len: 16,
-            want_hex: "2a69b5d11e26b7d1f1ac4c326e25ac45",
+            want_hex: "54ed20b84c2db343d1d784cc18271d7d",
         },
         DomKat {
             name: "0xD KDF_SALT",
             t_got: t_kdf_salt(),
-            t_want: 0x0358_8000_0000_0000,
+            t_want: 0x0358_c000_0000_0000,
             input: &b64,
             out_len: 32,
-            want_hex: "0e4a0f2b2cc259eba384c29d692b08182241d8bb5ff45102493db3c15e3db5cb",
+            want_hex: "7b22e7dc0a33cdb181751867b2f95cd2773b29026e05f394d2ffb553e614704f",
         },
     ];
     for c in dom_cases {
@@ -596,7 +606,7 @@ fn blincs_spec_table5_15_domain_kats_and_table6_5_chunk_kats() {
 
 #[test]
 fn blincs_spec_tables7_8_e2e_kats_and_78_negative_conformance_cases() {
-    let kat = include_str!("../test_vectors/blincs_0x62_kat.json");
+    let kat = include_str!("../test_vectors/blincs_0x63_kat.json");
     let seeds = extract_json_strings(kat, "seed");
     let opts = extract_json_strings(kat, "opt_rand");
     let msgs = extract_json_strings(kat, "message");
@@ -608,7 +618,7 @@ fn blincs_spec_tables7_8_e2e_kats_and_78_negative_conformance_cases() {
     let host = Signet::from_seed(&seed);
     let id = host.id();
     assert_eq!(hex_encode(id.as_bytes()), vks[0]);
-    assert_eq!(hex_encode(id.as_bytes()), "17cad9e8a419ebdc5dbd261d1b491882609b037755acc96cf6dcf37a0a7db826");
+    assert_eq!(hex_encode(id.as_bytes()), "988f44c9f6cc806749de54a64deee520c53683fad1e63c40164992c917bb0635");
     for b_idx in 0..SIGNET_ID_LEN {
         let mut other = *id.as_bytes();
         other[b_idx] ^= 0x01;
@@ -624,9 +634,9 @@ fn blincs_spec_tables7_8_e2e_kats_and_78_negative_conformance_cases() {
     let kv_eng = HashEngine::new(*id.as_bytes(), Dispatch::OnCore);
     let pub_eng = HashEngine::new(host.pk.pub_key(), Dispatch::OnCore);
     let want_sig_b3 = [
-        "b19cbf2ee5e8a412c6b560a37de03a83a97065fa9d645bf6685ee555c96817a8",
-        "a86f810981cb739728d74541618bed44dcb3920ac84b70ffbb71c840067b7032",
-        "308c185a8f3cbd9cb642e86c915686818b4732625c6307dd0c0c812a1b7f8161",
+        "489b9675949aea3aaa731d006c6d96c32374eb7f5298fe13be4c0659ead89f4f",
+        "66478a1b4850d6a7a06ce074997c6f7ccb8efa44608e529ffbd4948d4882946b",
+        "3e1a6a902b967fa0396f5aee91a40d984088ceecf3136c640b252d5000832d7b",
     ];
     let spec_neg_offsets = [0usize, 31, 32, 55, 56, 60, 72, 88, 104, 120, 136, 392, 1416, 2440, 3464, IMPRINT_LEN - 1];
     let mut neg_checked = 0usize;
@@ -722,14 +732,14 @@ fn blincs_spec_tables7_8_e2e_kats_and_78_negative_conformance_cases() {
 }
 
 #[test]
-#[ignore = "run with --ignored to regenerate test_vectors/blincs_0x62_kat.json"]
-fn emit_canonical_0x62_kat_json() {
-    let seed = test_seed(0x62);
+#[ignore = "run with --ignored to regenerate test_vectors/blincs_0x63_kat.json"]
+fn emit_canonical_0x63_kat_json() {
+    let seed = canonical_kat_seed();
     let host = Signet::from_seed(&seed);
     let id = host.id();
-    let msgs: [&[u8]; 3] = [b"", b"BLINCS-128 (0x62) canonical", &[0xEEu8; 1025]];
+    let msgs: [&[u8]; 3] = [b"", b"BLINCS-128 (0x63) canonical", &[0xEEu8; 1025]];
     let mut json =
-        String::from("{\n  \"pid\": \"0x62\",\n  \"suite\": \"BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14\",\n  \"imprint_len\": 6728,\n  \"vectors\": [\n");
+        String::from("{\n  \"suite\": \"BLINCS-BLAKE3-q1e9-128-w4c72-f16a10-t4-7-8-16\",\n  \"pid\": \"0x63\",\n  \"imprint_len\": 6520,\n  \"vectors\": [\n");
     for (i, msg) in msgs.iter().enumerate() {
         let opt = test_opt_rand(u8::try_from(i + 1).unwrap());
         let sig = host.imprint_with_opt_rand(&opt, msg);
@@ -745,5 +755,5 @@ fn emit_canonical_0x62_kat_json() {
         ));
     }
     json.push_str("  ]\n}\n");
-    std::fs::write("test_vectors/blincs_0x62_kat.json", json).unwrap();
+    std::fs::write("test_vectors/blincs_0x63_kat.json", json).unwrap();
 }

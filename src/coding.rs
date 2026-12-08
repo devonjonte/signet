@@ -1,5 +1,5 @@
 //! Zero-table `WOTS+C` (`w = 4, L = 64, σ = 72`) and `H_SUBSET` (`gf = 8`) codecs
-//! for `BLINCS-128` (`PID = 0x62`).
+//! for `BLINCS-128` (`PID = 0x63`).
 //!
 //! Both grinding functions mandate selecting the **normative smallest valid counter >= 0**
 //! (even when scanning in wide SIMD batches) to preserve upper-layer WOTS safety and
@@ -8,7 +8,7 @@
 use crate::engine::HashEngine;
 use crate::params::{CTR_W_LIMIT, FORS_A, FORS_K, FORS_MASK, GRIND_F_MASK, HYPER_MASK, N, WOTS_LEN, WOTS_SIGMA, t_h_subset, t_h_wots};
 
-/// Decoded `H_SUBSET` challenge: 28-bit hypertree/FORS index `j` and `k = 16` 11-bit FORS leaf indices.
+/// Decoded `H_SUBSET` challenge: 31-bit hypertree/FORS index `j` and `k = 16` 10-bit FORS leaf indices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SubsetChallenge {
     pub(crate) j: u32,
@@ -45,8 +45,8 @@ pub(crate) fn decode_wots_digits(hash16: &[u8; N]) -> ([u8; WOTS_LEN], u16) {
 }
 
 /// Parse `H_SUBSET` output (`32 B`) if the 8-bit grinding predicate `x0[4] == 0` holds.
-/// Bit layout: `j` (28 b) in `le32(x0[0..4]) & (2^28 - 1)`, `gf` (8 b) in `x0[4]`,
-/// and `16 × 11 = 176` exact bits in `x0[10..32]` (`22` bytes).
+/// Bit layout: `j` (31 b) in `le32(x0[0..4]) & (2^31 - 1)`, `gf` (8 b) in `x0[4]`,
+/// and `16 × 10 = 160` exact bits in `x0[12..32]` (`20` bytes).
 #[inline]
 pub(crate) fn parse_subset(x0: &[u8; 32]) -> Option<SubsetChallenge> {
     let gf = u16::from(x0[4]) & GRIND_F_MASK;
@@ -57,7 +57,7 @@ pub(crate) fn parse_subset(x0: &[u8; 32]) -> Option<SubsetChallenge> {
     let mut fors_idx = [0u16; FORS_K];
     for (m, slot) in fors_idx.iter_mut().enumerate() {
         let bit = m * FORS_A;
-        let byte = 10 + (bit >> 3);
+        let byte = 12 + (bit >> 3);
         let shift = bit & 7;
         let w0 = u32::from(x0[byte]);
         let w1 = if byte + 1 < 32 { u32::from(x0[byte + 1]) } else { 0 };

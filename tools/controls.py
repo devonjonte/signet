@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Planted-fault positive controls for BLINCS-128 (PID = 0x62).
+"""Planted-fault positive controls for BLINCS-128 (PID = 0x63).
 
 Runs all mutations inside a disposable temporary copy (sharing target/ for speed),
 so the main repository checkout is never modified even if interrupted.
@@ -92,7 +92,7 @@ CONTROLS = [
         "crates/blincs-verify/src/lib.rs",
         "            if *slot >= CTR_W_LIMIT {\n                return Err(StreamVerifyError::InvalidImprint);\n            }",
         "            let _ = (*slot, CTR_W_LIMIT);",
-        "canonical_blincs_0x62_kat_vectors_verify_slice_and_streaming",
+        "canonical_blincs_0x63_kat_vectors_verify_slice_and_streaming",
         ["-p", "blincs-verify"],
     ),
     (
@@ -100,7 +100,7 @@ CONTROLS = [
         "crates/blincs-verify/src/lib.rs",
         "            if sum != WOTS_SIGMA {\n                return Err(StreamVerifyError::InvalidImprint);\n            }",
         "            let _ = (sum, WOTS_SIGMA);",
-        "canonical_blincs_0x62_kat_vectors_verify_slice_and_streaming",
+        "canonical_blincs_0x63_kat_vectors_verify_slice_and_streaming",
         ["-p", "blincs-verify"],
     ),
     (
@@ -108,7 +108,7 @@ CONTROLS = [
         "crates/blincs-verify/src/lib.rs",
         "        if ct_eq_4_nodes_and_vk(&[computed_val0, cur_l0, cur_l1, cur_l2_lo], &ckpts, &computed_vk, &self.bytes) {\n            Ok(())\n        } else {\n            Err(StreamVerifyError::InvalidImprint)\n        }",
         "        let _ = (computed_val0, cur_l0, cur_l1, cur_l2_lo, ckpts, computed_vk, self.bytes);\n        Ok(())",
-        "canonical_blincs_0x62_kat_vectors_verify_slice_and_streaming",
+        "canonical_blincs_0x63_kat_vectors_verify_slice_and_streaming",
         ["-p", "blincs-verify"],
     ),
     (
@@ -116,14 +116,14 @@ CONTROLS = [
         "crates/blincs-verify/src/lib.rs",
         "    if (u16::from(x0[4]) & GRIND_F_MASK) != 0 {\n        return None;\n    }",
         "    let _ = GRIND_F_MASK;",
-        "canonical_blincs_0x62_kat_vectors_verify_slice_and_streaming",
+        "canonical_blincs_0x63_kat_vectors_verify_slice_and_streaming",
         ["-p", "blincs-verify"],
     ),
     (
         "Host verify_core enforces constant-time 4-checkpoint and vk = K_V binding check",
         "src/one_time.rs",
-        "    ct_eq_4_nodes_and_vk(&[computed_val0, cur[16], cur[17], cur[18]], &ckpts, &computed_vk, vk)",
-        "    let _ = (computed_val0, cur, ckpts, computed_vk, vk);\n    true",
+        "    ct_eq_4_nodes_and_vk(&[computed_val0, cur_l0, cur_l1, cur_l2_lo], &ckpts, &computed_vk, vk)",
+        "    let _ = (computed_val0, cur_l0, cur_l1, cur_l2_lo, ckpts, computed_vk, vk);\n    true",
         "blincs_spec_tables7_8_e2e_kats_and_78_negative_conformance_cases",
         [],
     ),
@@ -140,7 +140,7 @@ CONTROLS = [
         "crates/blincs-verify/src/lib.rs",
         "    let eq2 = Hash::from_bytes(*comp_vk) == *vk;\n    eq0 & eq1 & eq2",
         "    let _ = (comp_vk, vk);\n    eq0 & eq1",
-        "canonical_blincs_0x62_kat_vectors_verify_slice_and_streaming",
+        "canonical_blincs_0x63_kat_vectors_verify_slice_and_streaming",
         ["-p", "blincs-verify"],
     ),
     (
@@ -166,6 +166,22 @@ CONTROLS = [
         "                    if digits[l][c] > min_d {",
         "arm_low_stack_wots_matches_wide_slice_path",
         ["-p", "blincs-verify", "--lib"],
+    ),
+    (
+        "Host TopCache L2 h=0 sibling uses parity-flipped index gi2 ^ 1",
+        "src/one_time.rs",
+        "    sibs_l2[0] = wots_pk_from_prf_host(&pub_oc, 2, gi2 ^ 1, sib_prf_l2);",
+        "    sibs_l2[0] = wots_pk_from_prf_host(&pub_oc, 2, gi2, sib_prf_l2);",
+        "host_signet_compact_signet_and_blincs_verify_four_way_parity",
+        [],
+    ),
+    (
+        "blincs-verify wave-7 19-lane layout maps L2_lo at height 8 (not L2_hi height 16)",
+        "crates/blincs-verify/src/lib.rs",
+        "            let i2lo = usize::from(leaf[2]) >> w;\n            order_pair(&mut m_in[17], &cur[18], &sib_row[17], (i2lo & 1) != 0);\n            m_ctr[17] = t_ht_node(2, 0, h_u8, u16::try_from(i2lo >> 1).expect(\"u < 256\"));",
+        "            let i2lo = usize::from(leaf[2]) >> w;\n            order_pair(&mut m_in[17], &cur[18], &sib_row[17], (i2lo & 1) != 0);\n            m_ctr[17] = t_ht_node(2, 0, 16, u16::try_from(i2lo >> 1).expect(\"u < 256\"));",
+        "canonical_blincs_0x63_kat_vectors_verify_slice_and_streaming",
+        ["-p", "blincs-verify"],
     ),
 ]
 

@@ -1,4 +1,4 @@
-# Benchmarks: `BLINCS-128` (`PID = 0x62`)
+# Benchmarks: `BLINCS-128` (`PID = 0x63`)
 
 `blincs` runs strictly single-threaded on the calling thread via **`blake3-servil-core`** (general-purpose Z3-proved counter-tweak single-block primitives across AVX-512, AVX2, Apple SME2, AArch64 NEON, and Arm Helium MVE; zero worker threads, zero background runtime).
 
@@ -6,7 +6,7 @@ To avoid bitrot from copying numbers into hand-maintained prose, this file point
 
 ## 1. Exact BLAKE3 Compression Counts & BitZ/BEEP $\mathbb{F}_2$-R1CS
 
-- **Verifier count (exact, zero variance):** see [`SPEC.md` §5](SPEC.md) for the closed-form compression breakdown (`511` compressions on 0–64 B messages, `5.26M` BitZ/BEEP $\mathbb{F}_2$-R1CS hash-core constraints, zero lookup tables).
+- **Verifier count (exact, zero variance):** see [`SPEC.md` §5](SPEC.md) for the closed-form compression breakdown (`498` compressions on 0–64 B messages, `5.13M` BitZ/BEEP $\mathbb{F}_2$-R1CS hash-core constraints, zero lookup tables).
 - **Exact-rational QROM/ITSR security & compression budget:** tracked in [`servil-software-factory/blincs#22`](https://github.com/servil-software-factory/blincs/issues/22) and [`servil-software-factory/blincs-paper`](https://github.com/servil-software-factory/blincs-paper).
 
 ## 2. Multi-Host Real-Silicon Timings (Single Core, Including Empirical p99 Sign)

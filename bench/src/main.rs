@@ -1,4 +1,4 @@
-//! `BLINCS-128` (`PID = 0x62`) benchmark using bench-hashes' `clocks` crate: wall time and
+//! `BLINCS-128` (`PID = 0x63`) benchmark using bench-hashes' `clocks` crate: wall time and
 //! core cycles together, with background-load detection (`clocks::load`).
 //! All summaries are integer arithmetic over the run's totals (`sum(wall_ns) / sum(calls)`).
 

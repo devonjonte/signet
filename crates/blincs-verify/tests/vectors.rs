@@ -28,11 +28,11 @@ fn extract_json_strings<'a>(json: &'a str, key: &str) -> Vec<&'a str> {
 }
 
 #[test]
-fn constants_match_blincs_0x62_spec() {
-    assert_eq!(PID, 0x62);
-    assert_eq!(IMPRINT_LEN, 6_728);
+fn constants_match_blincs_0x63_spec() {
+    assert_eq!(PID, 0x63);
+    assert_eq!(IMPRINT_LEN, 6_520);
     assert_eq!(SIGNET_ID_LEN, 32);
-    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14");
+    assert_eq!(SUITE_NAME, "BLINCS-BLAKE3-q1e9-128-w4c72-f16a10-t4-7-8-16");
 }
 
 #[test]
@@ -54,8 +54,8 @@ fn rejects_all_zero_and_corrupted_inputs() {
 }
 
 #[test]
-fn canonical_blincs_0x62_kat_vectors_verify_slice_and_streaming() {
-    let kat = include_str!("../../../test_vectors/blincs_0x62_kat.json");
+fn canonical_blincs_0x63_kat_vectors_verify_slice_and_streaming() {
+    let kat = include_str!("../../../test_vectors/blincs_0x63_kat.json");
     let msgs = extract_json_strings(kat, "message");
     let vks = extract_json_strings(kat, "vk");
     let sigs = extract_json_strings(kat, "sig");
@@ -68,13 +68,13 @@ fn canonical_blincs_0x62_kat_vectors_verify_slice_and_streaming() {
         let vk_vec = hex_decode(vks[i]);
         let sig_vec = hex_decode(sigs[i]);
         let vk: [u8; SIGNET_ID_LEN] = vk_vec.try_into().expect("32 B vk");
-        let sig: [u8; IMPRINT_LEN] = sig_vec.try_into().expect("6,728 B sig");
+        let sig: [u8; IMPRINT_LEN] = sig_vec.try_into().expect("6,520 B sig");
         let id = SignetId::from_bytes(&vk);
 
         // Slice verify
         assert_eq!(id.verify(&msg, &sig), Ok(()), "KAT {i} slice verify failed");
 
-        // Monotonic forward-streaming verify (0 -> 6,728)
+        // Monotonic forward-streaming verify (0 -> 6,520)
         let mut cursor = 0usize;
         let res: Result<(), StreamVerifyError<()>> = id.verify_streaming(
             |dst| {
@@ -118,7 +118,7 @@ fn canonical_blincs_0x62_kat_vectors_verify_slice_and_streaming() {
         };
 
         let mut neg_cases = 0usize;
-        // 1. Truncated/oversized v ({31, 33}) and sig ({6727, 6729}).
+        // 1. Truncated/oversized v ({31, 33}) and sig ({6519, 6521}).
         assert!(SignetId::try_from(&vk[..31]).is_err());
         neg_cases += 1;
         let mut vk33 = [0u8; 33];
@@ -146,7 +146,7 @@ fn canonical_blincs_0x62_kat_vectors_verify_slice_and_streaming() {
         let mu = *convenience::hash_with(Mode::Keyed(&k_1), &msg).as_bytes();
         let orig_cf = u32::from_le_bytes(sig[56..60].try_into().unwrap());
         let x0_ok = *kv_th.compress_at(&mu, (0x3u64 << 54) | ((PID as u64) << 46) | u64::from(orig_cf)).as_bytes();
-        let j = u32::from_le_bytes(x0_ok[0..4].try_into().unwrap()) & ((1u32 << 28) - 1);
+        let j = u32::from_le_bytes(x0_ok[0..4].try_into().unwrap()) & ((1u32 << 31) - 1);
 
         let mut bad_ctr_w_lim = sig;
         bad_ctr_w_lim[60..64].copy_from_slice(&(1u32 << 21).to_le_bytes());
@@ -222,8 +222,9 @@ fn canonical_blincs_0x62_kat_vectors_verify_slice_and_streaming() {
 
         assert_eq!(neg_cases, 26);
 
-        // Additional interior wave-0 HT lane (L0, L1, L2_lo, L2_hi -> isolates comp_vk == vk!) and wave-7/10 boundary flips.
-        for off in [3464 + 16 * 16, 3464 + 17 * 16, 3464 + 18 * 16, 3464 + 19 * 16, 5704usize, 6472] {
+        // Additional interior wave-0 HT lanes (L0, L1, L2_lo, L2_hi -> isolates comp_vk == vk!),
+        // wave-7 special 19-lane HT slots (5960 = L1[7], 5976 = L2_lo[7], 5992 = L2_hi[7]), and wave-8/9 boundaries.
+        for off in [3464 + 16 * 16, 3464 + 17 * 16, 3464 + 18 * 16, 3464 + 19 * 16, 5704usize, 5960, 5976, 5992, 6008, 6264] {
             let mut bad = sig;
             bad[off] ^= 0x01;
             assert_eq!(id.verify(&msg, &bad), Err(InvalidImprint));

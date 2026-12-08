@@ -1,11 +1,11 @@
-//! Standalone `#![no_std]`, zero-allocation, zero-ROM-table verifier for `BLINCS-128` (`PID = 0x62`).
+//! Standalone `#![no_std]`, zero-allocation, zero-ROM-table verifier for `BLINCS-128` (`PID = 0x63`).
 //!
 //! Provides two independent verification entry points:
-//! - [`SignetId::verify`]: wide-batched wave-major verification over an in-memory `&[u8; 6728]`
-//!   signature (zero-copy ping-pong WOTS+C and in-place `[20×7, 16×4]` Merkle waves on desktop/server,
-//!   low-stack 16-chain WOTS chunking on 32-bit ARM).
+//! - [`SignetId::verify`]: wide-batched wave-major verification over an in-memory `&[u8; 6520]`
+//!   signature (zero-copy ping-pong WOTS+C and in-place `[20×7, 19×1, 16×2]` Merkle waves on
+//!   desktop/server, low-stack 16-chain WOTS chunking on 32-bit ARM).
 //! - [`SignetId::verify_streaming`]: single-pass forward-streaming verification consuming the
-//!   `6,728 B` signature strictly monotonically from byte `0` to `6,728` with zero signature
+//!   `6,520 B` signature strictly monotonically from byte `0` to `6,520` with zero signature
 //!   buffering (ideal for RAM-constrained Cortex-M33/M55 targets).
 
 #![no_std]
@@ -17,14 +17,14 @@ use core::array::TryFromSliceError;
 use core::error::Error;
 use core::fmt;
 
-/// Normative suite identifier for `BLINCS-128` (`PID = 0x62`).
-pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14";
-/// Normative protocol identifier (`PID = 0x62`).
-pub const PID: u8 = 0x62;
+/// Normative suite identifier for `BLINCS-128` (`PID = 0x63`).
+pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q1e9-128-w4c72-f16a10-t4-7-8-16";
+/// Normative protocol identifier (`PID = 0x63`).
+pub const PID: u8 = 0x63;
 /// Byte length of a [`SignetId`] verifying key (`32` bytes: `vk = K_V`).
 pub const SIGNET_ID_LEN: usize = 32;
-/// Byte length of a `BLINCS-128` (`PID = 0x62`) wire signature (`6,728` bytes).
-pub const IMPRINT_LEN: usize = 6_728;
+/// Byte length of a `BLINCS-128` (`PID = 0x63`) wire signature (`6,520` bytes).
+pub const IMPRINT_LEN: usize = 6_520;
 
 const N: usize = 16;
 const PK_SEED_LEN: usize = 24;
@@ -33,9 +33,9 @@ const PUB_KEY_LABEL: &[u8; 7] = b"BLINCS\0";
 
 const HT_LAYERS: usize = 3;
 const H_L0: usize = 7;
-const H_L1: usize = 7;
-const H_L2: usize = 14;
-const TOP_LOW_H: usize = 7;
+const H_L1: usize = 8;
+const H_L2: usize = 16;
+const TOP_LOW_H: usize = 8;
 const HYPER_BITS: usize = H_L0 + H_L1 + H_L2;
 const HYPER_MASK: u32 = (1u32 << HYPER_BITS) - 1;
 
@@ -45,13 +45,13 @@ const WOTS_SIGMA: u16 = 72;
 const CTR_W_LIMIT: u32 = 1u32 << 21;
 
 const FORS_K: usize = 16;
-const FORS_A: usize = 11;
+const FORS_A: usize = 10;
 const FORS_T: usize = 1 << FORS_A;
 const FORS_MASK: u16 = (1u16 << FORS_A) - 1;
 const GRIND_F_MASK: u16 = (1u16 << 8) - 1;
 
 const CKPT_COUNT: usize = 4;
-const WAVE_LANES: [usize; FORS_A] = [20, 20, 20, 20, 20, 20, 20, 16, 16, 16, 16];
+const WAVE_LANES: [usize; FORS_A] = [20, 20, 20, 20, 20, 20, 20, 19, 16, 16];
 
 const WIRE_SALT_OFF: usize = 0;
 const WIRE_PK_SEED_OFF: usize = 32;
@@ -89,11 +89,11 @@ const fn t_h_subset(ctr_f: u32) -> u64 {
 }
 #[inline]
 const fn t_fors_leaf(j: u32, leaf: u16) -> u64 {
-    (DOM_FORS_LEAF << 54) | ((j as u64) << 15) | (leaf as u64)
+    (DOM_FORS_LEAF << 54) | ((j as u64) << 14) | (leaf as u64)
 }
 #[inline]
 const fn t_fors_node(j: u32, h: u8, u: u16) -> u64 {
-    (DOM_FORS_NODE << 54) | ((j as u64) << 18) | ((h as u64) << 14) | (u as u64)
+    (DOM_FORS_NODE << 54) | ((j as u64) << 17) | ((h as u64) << 13) | (u as u64)
 }
 #[inline]
 const fn t_h_commit(j: u32, lvl: u8, q: u8) -> u64 {
@@ -101,19 +101,19 @@ const fn t_h_commit(j: u32, lvl: u8, q: u8) -> u64 {
 }
 #[inline]
 const fn t_wots_chain(layer: u8, gi: u32, c: u8, step: u8) -> u64 {
-    (DOM_WOTS_CHAIN << 54) | ((layer as u64) << 36) | ((gi as u64) << 8) | ((c as u64) << 2) | (step as u64)
+    (DOM_WOTS_CHAIN << 54) | ((layer as u64) << 39) | ((gi as u64) << 8) | ((c as u64) << 2) | (step as u64)
 }
 #[inline]
 const fn t_wots_otk(layer: u8, gi: u32, lvl: u8, q: u8) -> u64 {
-    (DOM_WOTS_OTK << 54) | ((layer as u64) << 34) | ((gi as u64) << 6) | ((lvl as u64) << 4) | (q as u64)
+    (DOM_WOTS_OTK << 54) | ((layer as u64) << 37) | ((gi as u64) << 6) | ((lvl as u64) << 4) | (q as u64)
 }
 #[inline]
 const fn t_ht_node(layer: u8, tree: u32, h: u8, u: u16) -> u64 {
-    (DOM_HT_NODE << 54) | ((layer as u64) << 38) | ((tree as u64) << 17) | ((h as u64) << 13) | (u as u64)
+    (DOM_HT_NODE << 54) | ((layer as u64) << 44) | ((tree as u64) << 20) | ((h as u64) << 15) | (u as u64)
 }
 #[inline]
 const fn t_h_wots(layer: u8, gi: u32, ctr_w: u32) -> u64 {
-    (DOM_H_WOTS << 54) | ((layer as u64) << 49) | ((gi as u64) << 21) | (ctr_w as u64)
+    (DOM_H_WOTS << 54) | ((layer as u64) << 52) | ((gi as u64) << 21) | (ctr_w as u64)
 }
 
 #[inline]
@@ -164,7 +164,7 @@ impl<E: Error + 'static> Error for StreamVerifyError<E> {
     }
 }
 
-/// 32-byte `BLINCS-128` (`PID = 0x62`) verifying key (`vk = K_V`).
+/// 32-byte `BLINCS-128` (`PID = 0x63`) verifying key (`vk = K_V`).
 #[derive(Clone, Copy)]
 pub struct SignetId {
     bytes: [u8; SIGNET_ID_LEN],
@@ -184,7 +184,7 @@ impl SignetId {
         &self.bytes
     }
 
-    /// Verify a `6,728 B` wire signature over an in-memory `message` using the wide-batched
+    /// Verify a `6,520 B` wire signature over an in-memory `message` using the wide-batched
     /// wave-major SIMD path.
     pub fn verify(&self, message: &[u8], sig: &[u8; IMPRINT_LEN]) -> Result<(), InvalidImprint> {
         let mut r = [0u8; SALT_LEN];
@@ -199,8 +199,8 @@ impl SignetId {
         if self.verify_slice_from_mu(&kv_th, &mu, sig) { Ok(()) } else { Err(InvalidImprint) }
     }
 
-    /// Single-pass forward-streaming verification consuming the `6,728 B` signature strictly
-    /// monotonically from byte `0` to `6,728` via `read_exact` (zero signature buffer).
+    /// Single-pass forward-streaming verification consuming the `6,520 B` signature strictly
+    /// monotonically from byte `0` to `6,520` via `read_exact` (zero signature buffer).
     ///
     /// `hash_message_with_k1` receives the 32-byte message key `K_1` (derived immediately after
     /// reading the first 32 bytes `R` of the signature) and returns `mu = BLAKE3_keyed(K_1, M)`.
@@ -257,7 +257,7 @@ impl SignetId {
             ht_leaves[l] = stream_wots_layer(&pub_th, l_u8, gi[l], &digits, &mut read_exact)?;
         }
 
-        // 4. Stream 11 wave-major Merkle sibling rows `[20 x 7, 16 x 4]` (max 320 B/wave).
+        // 4. Stream 10 wave-major Merkle sibling rows `[20 x 7, 19 x 1, 16 x 2]` (max 320 B/wave).
         let [cur_l0, cur_l1, cur_l2_lo, cur_l2_hi] =
             stream_merkle_waves(&pub_th, j, &tree, &leaf, &fors_idx, &mut cur_fors, &ht_leaves, &ckpts[3], &mut read_exact)?;
 
@@ -325,7 +325,7 @@ fn stream_phase1_fors_hwots<E>(
     read_exact(p1_in[..FORS_K].as_flattened_mut()).map_err(StreamVerifyError::Reader)?;
     let mut p1_ctr = [0u64; 19];
     for m in 0..FORS_K {
-        let fl = u16::try_from(m * FORS_T + usize::from(fors_idx[m])).expect("leaf < 32768");
+        let fl = u16::try_from(m * FORS_T + usize::from(fors_idx[m])).expect("leaf < 16384");
         p1_ctr[m] = t_fors_leaf(j, fl);
     }
     for l in 0..HT_LAYERS {
@@ -426,40 +426,65 @@ fn stream_merkle_waves<E>(
     let mut m_in = [[0u8; 32]; 20];
     let mut m_ctr = [0u64; 20];
 
+    let mut cur_l0 = [0u8; N];
+    let mut cur_l1 = [0u8; N];
+    let mut cur_l2_lo = [0u8; N];
+    let mut cur_l2_hi = [0u8; N];
+
     for (w, &lanes) in WAVE_LANES.iter().enumerate() {
         read_exact(sib_row[..lanes].as_flattened_mut()).map_err(StreamVerifyError::Reader)?;
-        let h_u8 = u8::try_from(w + 1).expect("w + 1 <= 11");
+        let h_u8 = u8::try_from(w + 1).expect("w + 1 <= 10");
         let shift_m = FORS_A - 1 - w;
         for m in 0..FORS_K {
             let node_idx = usize::from(fors_idx[m]) >> w;
             order_pair(&mut m_in[m], &cur[m], &sib_row[m], (node_idx & 1) != 0);
             let u_global = (m << shift_m) + (node_idx >> 1);
-            m_ctr[m] = t_fors_node(j, h_u8, u16::try_from(u_global).expect("u < 16384"));
+            m_ctr[m] = t_fors_node(j, h_u8, u16::try_from(u_global).expect("u < 8192"));
         }
-        if w < TOP_LOW_H {
+        if w < H_L0 {
             let i0 = usize::from(leaf[0]) >> w;
             order_pair(&mut m_in[16], &cur[16], &sib_row[16], (i0 & 1) != 0);
             m_ctr[16] = t_ht_node(0, tree[0], h_u8, u16::try_from(i0 >> 1).expect("u < 64"));
 
             let i1 = usize::from(leaf[1]) >> w;
             order_pair(&mut m_in[17], &cur[17], &sib_row[17], (i1 & 1) != 0);
-            m_ctr[17] = t_ht_node(1, tree[1], h_u8, u16::try_from(i1 >> 1).expect("u < 64"));
+            m_ctr[17] = t_ht_node(1, tree[1], h_u8, u16::try_from(i1 >> 1).expect("u < 128"));
 
             let i2lo = usize::from(leaf[2]) >> w;
             order_pair(&mut m_in[18], &cur[18], &sib_row[18], (i2lo & 1) != 0);
-            m_ctr[18] = t_ht_node(2, 0, h_u8, u16::try_from(i2lo >> 1).expect("u < 8192"));
+            m_ctr[18] = t_ht_node(2, 0, h_u8, u16::try_from(i2lo >> 1).expect("u < 32768"));
 
             let hi_h = TOP_LOW_H + w;
             let i2hi = usize::from(leaf[2]) >> hi_h;
             order_pair(&mut m_in[19], &cur[19], &sib_row[19], (i2hi & 1) != 0);
-            m_ctr[19] = t_ht_node(2, 0, u8::try_from(hi_h + 1).expect("h <= 14"), u16::try_from(i2hi >> 1).expect("u < 64"));
+            m_ctr[19] = t_ht_node(2, 0, u8::try_from(hi_h + 1).expect("h <= 15"), u16::try_from(i2hi >> 1).expect("u < 128"));
             pub_th.compress_many_at_trunc16(&m_in, &m_ctr, &mut cur);
+            if w + 1 == H_L0 {
+                cur_l0 = cur[16];
+            }
+        } else if w == H_L0 {
+            let i1 = usize::from(leaf[1]) >> w;
+            order_pair(&mut m_in[16], &cur[17], &sib_row[16], (i1 & 1) != 0);
+            m_ctr[16] = t_ht_node(1, tree[1], h_u8, u16::try_from(i1 >> 1).expect("u == 0"));
+
+            let i2lo = usize::from(leaf[2]) >> w;
+            order_pair(&mut m_in[17], &cur[18], &sib_row[17], (i2lo & 1) != 0);
+            m_ctr[17] = t_ht_node(2, 0, h_u8, u16::try_from(i2lo >> 1).expect("u < 256"));
+
+            let hi_h = TOP_LOW_H + w;
+            let i2hi = usize::from(leaf[2]) >> hi_h;
+            order_pair(&mut m_in[18], &cur[19], &sib_row[18], (i2hi & 1) != 0);
+            m_ctr[18] = t_ht_node(2, 0, u8::try_from(hi_h + 1).expect("h == 16"), u16::try_from(i2hi >> 1).expect("u == 0"));
+            pub_th.compress_many_at_trunc16(&m_in[..19], &m_ctr[..19], &mut cur[..19]);
+            cur_l1 = cur[16];
+            cur_l2_lo = cur[17];
+            cur_l2_hi = cur[18];
         } else {
             pub_th.compress_many_at_trunc16(&m_in[..FORS_K], &m_ctr[..FORS_K], &mut cur[..FORS_K]);
         }
     }
     cur_fors.copy_from_slice(&cur[..FORS_K]);
-    Ok([cur[16], cur[17], cur[18], cur[19]])
+    Ok([cur_l0, cur_l1, cur_l2_lo, cur_l2_hi])
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
@@ -479,7 +504,7 @@ fn verify_phase1_slice(
     assert!(rem.is_empty() && fors_leaves.len() == FORS_K);
     p1_in[..FORS_K].copy_from_slice(fors_leaves);
     for m in 0..FORS_K {
-        let fl = u16::try_from(m * FORS_T + usize::from(fors_idx[m])).expect("leaf < 32768");
+        let fl = u16::try_from(m * FORS_T + usize::from(fors_idx[m])).expect("leaf < 16384");
         p1_ctr[m] = t_fors_leaf(j, fl);
     }
     for l in 0..HT_LAYERS {
@@ -701,14 +726,14 @@ fn verify_merkle_waves_slice(
     let mut m_ctr = [0u64; 20];
     let mut si = 0usize;
 
-    for w in 0..TOP_LOW_H {
+    for w in 0..H_L0 {
         let h_u8 = u8::try_from(w + 1).expect("w + 1 <= 7");
         let shift_m = FORS_A - 1 - w;
         for m in 0..FORS_K {
             let node_idx = usize::from(fors_idx[m]) >> w;
             order_pair(&mut m_in[m], &cur[m], &sibs[si], (node_idx & 1) != 0);
             let u_global = (m << shift_m) + (node_idx >> 1);
-            m_ctr[m] = t_fors_node(j, h_u8, u16::try_from(u_global).expect("u < 16384"));
+            m_ctr[m] = t_fors_node(j, h_u8, u16::try_from(u_global).expect("u < 8192"));
             si += 1;
         }
         let i0 = usize::from(leaf[0]) >> w;
@@ -718,38 +743,72 @@ fn verify_merkle_waves_slice(
 
         let i1 = usize::from(leaf[1]) >> w;
         order_pair(&mut m_in[17], &cur[17], &sibs[si], (i1 & 1) != 0);
-        m_ctr[17] = t_ht_node(1, tree[1], h_u8, u16::try_from(i1 >> 1).expect("u < 64"));
+        m_ctr[17] = t_ht_node(1, tree[1], h_u8, u16::try_from(i1 >> 1).expect("u < 128"));
         si += 1;
 
         let i2lo = usize::from(leaf[2]) >> w;
         order_pair(&mut m_in[18], &cur[18], &sibs[si], (i2lo & 1) != 0);
-        m_ctr[18] = t_ht_node(2, 0, h_u8, u16::try_from(i2lo >> 1).expect("u < 8192"));
+        m_ctr[18] = t_ht_node(2, 0, h_u8, u16::try_from(i2lo >> 1).expect("u < 32768"));
         si += 1;
 
         let hi_h = TOP_LOW_H + w;
         let i2hi = usize::from(leaf[2]) >> hi_h;
         order_pair(&mut m_in[19], &cur[19], &sibs[si], (i2hi & 1) != 0);
-        m_ctr[19] = t_ht_node(2, 0, u8::try_from(hi_h + 1).expect("h <= 14"), u16::try_from(i2hi >> 1).expect("u < 64"));
+        m_ctr[19] = t_ht_node(2, 0, u8::try_from(hi_h + 1).expect("h <= 15"), u16::try_from(i2hi >> 1).expect("u < 128"));
         si += 1;
 
         pub_th.compress_many_at_trunc16(&m_in, &m_ctr, &mut cur);
     }
+    let cur_l0 = cur[16];
 
-    for w in TOP_LOW_H..FORS_A {
-        let h_u8 = u8::try_from(w + 1).expect("w + 1 <= 11");
+    {
+        let w = H_L0;
+        let h_u8 = u8::try_from(w + 1).expect("w + 1 == 8");
         let shift_m = FORS_A - 1 - w;
         for m in 0..FORS_K {
             let node_idx = usize::from(fors_idx[m]) >> w;
             order_pair(&mut m_in[m], &cur[m], &sibs[si], (node_idx & 1) != 0);
             let u_global = (m << shift_m) + (node_idx >> 1);
-            m_ctr[m] = t_fors_node(j, h_u8, u16::try_from(u_global).expect("u < 16384"));
+            m_ctr[m] = t_fors_node(j, h_u8, u16::try_from(u_global).expect("u < 8192"));
+            si += 1;
+        }
+        let i1 = usize::from(leaf[1]) >> w;
+        order_pair(&mut m_in[16], &cur[17], &sibs[si], (i1 & 1) != 0);
+        m_ctr[16] = t_ht_node(1, tree[1], h_u8, u16::try_from(i1 >> 1).expect("u == 0"));
+        si += 1;
+
+        let i2lo = usize::from(leaf[2]) >> w;
+        order_pair(&mut m_in[17], &cur[18], &sibs[si], (i2lo & 1) != 0);
+        m_ctr[17] = t_ht_node(2, 0, h_u8, u16::try_from(i2lo >> 1).expect("u < 256"));
+        si += 1;
+
+        let hi_h = TOP_LOW_H + w;
+        let i2hi = usize::from(leaf[2]) >> hi_h;
+        order_pair(&mut m_in[18], &cur[19], &sibs[si], (i2hi & 1) != 0);
+        m_ctr[18] = t_ht_node(2, 0, u8::try_from(hi_h + 1).expect("h == 16"), u16::try_from(i2hi >> 1).expect("u == 0"));
+        si += 1;
+
+        pub_th.compress_many_at_trunc16(&m_in[..19], &m_ctr[..19], &mut cur[..19]);
+    }
+    let cur_l1 = cur[16];
+    let cur_l2_lo = cur[17];
+    let cur_l2_hi = cur[18];
+
+    for w in TOP_LOW_H..FORS_A {
+        let h_u8 = u8::try_from(w + 1).expect("w + 1 <= 10");
+        let shift_m = FORS_A - 1 - w;
+        for m in 0..FORS_K {
+            let node_idx = usize::from(fors_idx[m]) >> w;
+            order_pair(&mut m_in[m], &cur[m], &sibs[si], (node_idx & 1) != 0);
+            let u_global = (m << shift_m) + (node_idx >> 1);
+            m_ctr[m] = t_fors_node(j, h_u8, u16::try_from(u_global).expect("u < 8192"));
             si += 1;
         }
         pub_th.compress_many_at_trunc16(&m_in[..FORS_K], &m_ctr[..FORS_K], &mut cur[..FORS_K]);
     }
     assert_eq!(si, sibs.len());
     cur_fors.copy_from_slice(&cur[..FORS_K]);
-    [cur[16], cur[17], cur[18], cur[19]]
+    [cur_l0, cur_l1, cur_l2_lo, cur_l2_hi]
 }
 
 impl PartialEq for SignetId {
@@ -803,7 +862,7 @@ fn parse_subset(x0: &[u8; 32]) -> Option<(u32, [u16; FORS_K])> {
     let mut fors_idx = [0u16; FORS_K];
     for (m, slot) in fors_idx.iter_mut().enumerate() {
         let bit = m * FORS_A;
-        let byte = 10 + (bit >> 3);
+        let byte = 12 + (bit >> 3);
         let shift = bit & 7;
         let w0 = u32::from(x0[byte]);
         let w1 = if byte + 1 < 32 { u32::from(x0[byte + 1]) } else { 0 };
@@ -821,9 +880,9 @@ fn ht_coords(j: u32) -> ([u32; HT_LAYERS], [u32; HT_LAYERS], [u16; HT_LAYERS]) {
     let leaf0 = u16::try_from(gi0 & ((1 << H_L0) - 1)).expect("leaf0 < 128");
     let gi1 = tree0;
     let tree1 = gi1 >> H_L1;
-    let leaf1 = u16::try_from(gi1 & ((1 << H_L1) - 1)).expect("leaf1 < 128");
+    let leaf1 = u16::try_from(gi1 & ((1 << H_L1) - 1)).expect("leaf1 < 256");
     let gi2 = tree1;
-    let leaf2 = u16::try_from(gi2 & ((1 << H_L2) - 1)).expect("leaf2 < 16384");
+    let leaf2 = u16::try_from(gi2 & ((1 << H_L2) - 1)).expect("leaf2 < 65536");
     ([gi0, gi1, gi2], [tree0, tree1, 0], [leaf0, leaf1, leaf2])
 }
 
@@ -889,7 +948,7 @@ mod arm_parity_tests {
         initialize();
         let pub_key = expand_pub_key(&[0x5Au8; PK_SEED_LEN]);
         let pub_th = TreeHasher::new(Mode::Keyed(&pub_key)).on_this_core();
-        let gi = [0x0123_4567u32, 0x0123_4567 >> 7, 0x0123_4567 >> 14];
+        let gi = [0x0123_4567u32, 0x0123_4567 >> 7, 0x0123_4567 >> 15];
         let mut digits = [[0u8; WOTS_LEN]; HT_LAYERS];
         for (l, row) in digits.iter_mut().enumerate() {
             for (c, slot) in row.iter_mut().enumerate() {

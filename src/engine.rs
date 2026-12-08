@@ -1,4 +1,4 @@
-//! Internal `BLINCS-128` (`PID = 0x62`) hashing engine wrapping `blake3-servil-core`'s
+//! Internal `BLINCS-128` (`PID = 0x63`) hashing engine wrapping `blake3-servil-core`'s
 //! Z3-proved 64-bit counter-tweak single-block primitives behind one narrow boundary.
 
 use crate::params::{N, WOTS_STEPS};

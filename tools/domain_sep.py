@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static domain-separation and key-role boundary check for BLINCS-128 (PID = 0x62)."""
+"""Static domain-separation and key-role boundary check for BLINCS-128 (PID = 0x63)."""
 
 import os
 import re
@@ -138,7 +138,7 @@ def check_static(params_src, spec_text, shipped_sources, verify_src=None):
 
 def self_test(params_src, spec_text, shipped_sources, verify_src):
     bad_ctx = params_src.replace(
-        '"BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14 secret seed"',
+        '"BLINCS-BLAKE3-q1e9-128-w4c72-f16a10-t4-7-8-16 secret seed"',
         '"BLINCS 2026-12-08 randomness: mix"',
         1,
     )

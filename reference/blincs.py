@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Independent pure-Python reference oracle for BLINCS-128 (PID = 0x62).
+"""Independent pure-Python reference oracle for BLINCS-128 (PID = 0x63).
 
-Implements the exact normative BLINCS-128 (0x62) specification using only
+Implements the exact normative BLINCS-128 (0x63) specification using only
 standard unmodified BLAKE3 (keyed hash + keyed XOF block at byte seek `64 * t`
 with `t < 2^58`):
 - Verifying key (32 B): `vk = K_V = keyed_xof_block(pub_w, root, t_k_v())`.
-  `pk_seed` (24 B) is carried inside every 6,728 B signature and bound via `K_V`.
-- Hypertree: d = 3, heights [7, 7, 14] (H = 28), top split at h = 7 (7 + 7).
-- FORS: k = 16, a = 11 (T = 2,048 leaves/tree, 32,768 leaves), gf = 8 zero bits.
+  `pk_seed` (24 B) is carried inside every 6,520 B signature and bound via `K_V`.
+- Hypertree: d = 3, heights [7, 8, 16] (H = 31), top split at h = 8 (8 + 8).
+- FORS: k = 16, a = 10 (T = 1,024 leaves/tree, 16,384 leaves), gf = 8 zero bits.
 - WOTS+C: w = 4 (3 chain steps), L = 64, exact constant sum sigma = 72,
   canonicality bound ctr_w < 2^21, normative smallest valid ctr_f & ctr_w >= 0.
 - 64-byte XOF PRF (`4 x 16 B` secrets per standard BLAKE3 compression).
 - 4-ary single-block WOTS_OTK (64 -> 16 -> 4 -> 1) and h_commit (16 -> 4 -> 1).
 - 13 disjoint structured single-block domains (0x1..0xD) in counter bits [57:54].
-- Single-pass forward-streaming wave-major wire format (6,728 B, waves [20x7, 16x4]).
+- Single-pass forward-streaming wave-major wire format (6,520 B, waves [20x7, 19x1, 16x2]).
 """
 
 import os
@@ -23,31 +23,31 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import blake3 as b3
 
-SUITE_NAME = "BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14"
-PID = 0x62
+SUITE_NAME = "BLINCS-BLAKE3-q1e9-128-w4c72-f16a10-t4-7-8-16"
+PID = 0x63
 N = 16
 PK_SEED_LEN = 24
 SALT_LEN = 32
 SEED_LEN = 32
 SIGNET_ID_LEN = 32
-IMPRINT_LEN = 6728
+IMPRINT_LEN = 6520
 PUB_KEY_LABEL = b"BLINCS\x00"
 
-H_L0, H_L1, H_L2 = 7, 7, 14
+H_L0, H_L1, H_L2 = 7, 8, 16
 H_LAYERS = (H_L0, H_L1, H_L2)
-TOP_LOW_H, TOP_HIGH_H = 7, 7
-HYPER_BITS = 28
+TOP_LOW_H, TOP_HIGH_H = 8, 8
+HYPER_BITS = 31
 HYPER_MASK = (1 << HYPER_BITS) - 1
 
-FORS_K, FORS_A, FORS_T = 16, 11, 2048
+FORS_K, FORS_A, FORS_T = 16, 10, 1024
 FORS_MASK = FORS_T - 1
 GRIND_F_MASK = (1 << 8) - 1
 
 WOTS_W, WOTS_STEPS, WOTS_LEN, WOTS_QUADS, WOTS_SIGMA = 4, 3, 64, 16, 72
 CTR_W_LIMIT = 1 << 21
 
-CTX_SECRET_SEED = "BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14 secret seed"
-CTX_PUBLIC_SEED = "BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14 public seed"
+CTX_SECRET_SEED = "BLINCS-BLAKE3-q1e9-128-w4c72-f16a10-t4-7-8-16 secret seed"
+CTX_PUBLIC_SEED = "BLINCS-BLAKE3-q1e9-128-w4c72-f16a10-t4-7-8-16 public seed"
 
 WIRE_SALT_OFF = 0
 WIRE_PK_SEED_OFF = 32
@@ -74,15 +74,15 @@ def t_h_subset(ctr_f):
 
 
 def t_fors_prf(j, quad):
-    return (0x4 << 54) | PID_SHIFT | (j << 13) | quad
+    return (0x4 << 54) | PID_SHIFT | (j << 12) | quad
 
 
 def t_fors_leaf(j, leaf):
-    return (0x5 << 54) | (j << 15) | leaf
+    return (0x5 << 54) | (j << 14) | leaf
 
 
 def t_fors_node(j, h, u):
-    return (0x6 << 54) | (j << 18) | (h << 14) | u
+    return (0x6 << 54) | (j << 17) | (h << 13) | u
 
 
 def t_h_commit(j, lvl, q):
@@ -90,23 +90,23 @@ def t_h_commit(j, lvl, q):
 
 
 def t_wots_prf(layer, gi, quad):
-    return (0x8 << 54) | PID_SHIFT | (layer << 32) | (gi << 4) | quad
+    return (0x8 << 54) | PID_SHIFT | (layer << 35) | (gi << 4) | quad
 
 
 def t_wots_chain(layer, gi, c, step):
-    return (0x9 << 54) | (layer << 36) | (gi << 8) | (c << 2) | step
+    return (0x9 << 54) | (layer << 39) | (gi << 8) | (c << 2) | step
 
 
 def t_wots_otk(layer, gi, lvl, q):
-    return (0xA << 54) | (layer << 34) | (gi << 6) | (lvl << 4) | q
+    return (0xA << 54) | (layer << 37) | (gi << 6) | (lvl << 4) | q
 
 
 def t_ht_node(layer, tree, h, u):
-    return (0xB << 54) | (layer << 38) | (tree << 17) | (h << 13) | u
+    return (0xB << 54) | (layer << 44) | (tree << 20) | (h << 15) | u
 
 
 def t_h_wots(layer, gi, ctr_w):
-    return (0xC << 54) | (layer << 49) | (gi << 21) | ctr_w
+    return (0xC << 54) | (layer << 52) | (gi << 21) | ctr_w
 
 
 def t_kdf_salt():
@@ -135,7 +135,7 @@ def parse_subset(x0):
     fors_idx = []
     for m in range(FORS_K):
         bit = m * FORS_A
-        byte = 10 + (bit >> 3)
+        byte = 12 + (bit >> 3)
         shift = bit & 7
         val = (int.from_bytes(x0[byte : byte + 3], "little") >> shift) & FORS_MASK
         fors_idx.append(val)
@@ -173,7 +173,7 @@ def fold_wots_otk(pub_w, layer, gi, pk64):
 
 
 def verify(vk, message, sig):
-    """Verify a 6,728-byte BLINCS-128 (0x62) signature using pure standard BLAKE3."""
+    """Verify a 6,520-byte BLINCS-128 (0x63) signature using pure standard BLAKE3."""
     if len(vk) != SIGNET_ID_LEN or len(sig) != IMPRINT_LEN:
         return False
     kv_w = b3.key_words(vk)
@@ -220,7 +220,7 @@ def verify(vk, message, sig):
             pk64.append(cur)
         ht_leaves.append(fold_wots_otk(pub_w, l, gi[l], pk64))
 
-    # 11 lockstep wave-major Merkle sibling rows: [20 x 7, 16 x 4]
+    # 10 lockstep wave-major Merkle sibling rows: [20 x 7, 19 x 1, 16 x 2]
     cur_l0, cur_l1, cur_l2_lo, cur_l2_hi = ht_leaves[0], ht_leaves[1], ht_leaves[2], ckpts[3]
     pos = WIRE_MERKLE_OFF
 

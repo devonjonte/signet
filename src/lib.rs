@@ -1,23 +1,24 @@
-//! BLINCS — stateless post-quantum digital signatures in Rust (`BLINCS-128`, `PID = 0x62`).
+//! BLINCS — stateless post-quantum digital signatures in Rust (`BLINCS-128`, `PID = 0x63`).
 //!
 //! **Pre-1.0 experimental software (unsupported):** wire formats and APIs may change before 1.0,
 //! and no independent human cryptographic audit has been performed. See `SECURITY.md` for details.
 //!
-//! - **Sizes:** 32-byte verifying key ([`SignetId`] = `K_V`), 6,728-byte signature ([`Imprint`],
+//! - **Sizes:** 32-byte verifying key ([`SignetId`] = `K_V`), 6,520-byte signature ([`Imprint`],
 //!   carrying the 24-byte `pk_seed` bound via `K_V`), 32-byte persisted seed (`Signet::seed`).
 //! - **Standard BLAKE3:** every structured domain (`0x1..0xD`) uses a single `<= 64 B` BLAKE3
 //!   compression at counter `t < 2^58`, bit-for-bit identical to standard unmodified BLAKE3 keyed
 //!   XOF sought to byte offset `64 * t` (64-byte XOF blocks for secret PRF domains `0x4`/`0x8`).
-//! - **Signing budget:** `>= 128` bits exact-rational security at $q_s = 10^9$ signatures across
-//!   $U = 10^{15}$ concurrent users (`128.65` bits at $U = 10^{15}$, `135.51` bits at $U = 1$);
+//! - **Signing budget:** `>= 130` bits exact-rational security at $q_s = 10^9$ signatures across
+//!   $U = 10^{15}$ concurrent users (`130.98` bits at $U = 10^{15}$, `141.77` bits at $U = 1$),
+//!   degrading gracefully on budget overrun (`116.53` bits at $10^{10}$, `76.88` bits at $10^{11}$);
 //!   no counters or mutable signing state required.
 //! - **Threading & memory:** `Signet` and `Randomness` are `Send + Sync` and run strictly on the
 //!   calling thread (zero background threads). Secret material is not zeroized on drop; it stays
 //!   in process memory until exit.
 //! - **Platform support:** `std` (`Signet`, `Randomness`) supports Linux (`getrandom(2)` +
 //!   `O_NOFOLLOW`) and macOS (`getentropy(2)` + `O_NOFOLLOW`). Embedded `#![no_std]`
-//!   (`default-features = false` for [`CompactSignet`] with `4 KiB` Flash top-tree cache
-//!   `h = 7..=14`, or standalone `blincs-verify` with `0 B` lookup tables, `#![forbid(unsafe_code)]`,
+//!   (`default-features = false` for [`CompactSignet`] with `16 KiB` Flash top-tree cache
+//!   `h = 7..=16`, or standalone `blincs-verify` with `0 B` lookup tables, `#![forbid(unsafe_code)]`,
 //!   and single-pass forward-streaming verification) builds on any Rust target including Arm
 //!   Cortex-M33/M55 and WASM.
 //!
@@ -159,18 +160,18 @@ impl<E: Error + 'static> Error for ImprintError<E> {
     }
 }
 
-/// A 6,728-byte `BLINCS-128` (`PID = 0x62`) stateless signature.
+/// A 6,520-byte `BLINCS-128` (`PID = 0x63`) stateless signature.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Imprint([u8; IMPRINT_LEN]);
 
 impl Imprint {
-    /// Construct an `Imprint` from its exact 6,728-byte wire encoding.
+    /// Construct an `Imprint` from its exact 6,520-byte wire encoding.
     #[inline]
     pub fn from_bytes(bytes: &[u8; IMPRINT_LEN]) -> Self {
         Self(*bytes)
     }
 
-    /// View the exact 6,728-byte wire encoding.
+    /// View the exact 6,520-byte wire encoding.
     #[inline]
     pub fn as_bytes(&self) -> &[u8; IMPRINT_LEN] {
         &self.0
@@ -200,7 +201,7 @@ impl fmt::Debug for Imprint {
     }
 }
 
-/// A 32-byte `BLINCS-128` (`PID = 0x62`) verifying key (`vk = K_V`).
+/// A 32-byte `BLINCS-128` (`PID = 0x63`) verifying key (`vk = K_V`).
 #[derive(Clone, Copy)]
 pub struct SignetId {
     bytes: [u8; SIGNET_ID_LEN],
@@ -226,7 +227,7 @@ impl SignetId {
         self.verify_bytes(message, &imprint.0)
     }
 
-    /// Verify a raw 6,728-byte wire signature over an in-memory `message`.
+    /// Verify a raw 6,520-byte wire signature over an in-memory `message`.
     pub fn verify_bytes(&self, message: &[u8], sig: &[u8; IMPRINT_LEN]) -> Result<(), InvalidImprint> {
         let kv_eng = HashEngine::new(self.bytes, Dispatch::OnCore);
         let mut r = [0u8; SALT_LEN];
@@ -280,8 +281,8 @@ impl fmt::Debug for SignetId {
     }
 }
 
-/// Host `BLINCS-128` (`PID = 0x62`) signing key holding the 32-byte seed and `512 KiB` cached
-/// top-layer Merkle tree (`h = 0..=14`).
+/// Host `BLINCS-128` (`PID = 0x63`) signing key holding the 32-byte seed and `1.0 MiB` cached
+/// top-layer internal Merkle tree (`h = 1..=16`).
 #[cfg(feature = "std")]
 #[derive(Clone)]
 pub struct Signet {
@@ -301,7 +302,7 @@ impl Signet {
         Ok(Self::from_seed(&seed))
     }
 
-    /// Deterministically derive a `Signet` (and build its `512 KiB` L2 cache) from a 32-byte seed.
+    /// Deterministically derive a `Signet` (and build its `1.0 MiB` L2 cache) from a 32-byte seed.
     pub fn from_seed(seed: &[u8; SEED_LEN]) -> Self {
         ensure_init();
         let sk = SecretKey::from_seed(seed);
