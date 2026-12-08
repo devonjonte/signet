@@ -141,9 +141,9 @@ fn gen_wots_leaves_tile(
     assert!(rem1.is_empty());
     pub_bulk.compress_many_64(blk1, &sc.ctrs[..n1], &mut sc.mid1[..n1]);
 
-    for i in 0..count {
+    for (i, ctr) in sc.ctrs.iter_mut().take(count).enumerate() {
         let gi = gi_start + u32::try_from(i).expect("i < MAX_WOTS_TILE");
-        sc.ctrs[i] = t_wots_otk(layer, gi, 2, 0);
+        *ctr = t_wots_otk(layer, gi, 2, 0);
     }
     let (blk2, rem2) = sc.mid1[..n1].as_flattened().as_chunks::<64>();
     assert!(rem2.is_empty());
