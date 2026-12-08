@@ -1,12 +1,10 @@
-//! Signet (`BLINCS-BLAKE3-q1e10-128-hc8-f16a10-soa-t3-7-7-7-14`, `PID = 0x5F`) benchmark using bench-hashes'
-//! `clocks` crate: wall time and core cycles together, with background-load detection (`clocks::load`).
+//! `BLINCS-128` (`PID = 0x60`) benchmark using bench-hashes' `clocks` crate: wall time and
+//! core cycles together, with background-load detection (`clocks::load`).
 //! All summaries are integer arithmetic over the run's totals (`sum(wall_ns) / sum(calls)`).
 
-use signet::{Context, Randomness, SEED_LEN, Signet, SignetId};
+use blincs::{Randomness, SEED_LEN, Signet, SignetId};
 use std::hint::black_box;
 use std::io::{self, Cursor};
-
-const BENCH_CTX: Context<'static> = Context::new(b"signet bench v1");
 
 struct Summary {
     calls: u64,
@@ -98,8 +96,8 @@ fn main() {
 
     // Warm up the CPU / SME2 unit.
     for _ in 0..8 {
-        let s = sk.imprint(&rng, BENCH_CTX, b"warmup");
-        vk.verify(BENCH_CTX, b"warmup", &s).unwrap();
+        let s = sk.imprint(&rng, b"warmup");
+        vk.verify(b"warmup", &s).unwrap();
     }
 
     let b = clocks::measure(10, 100_000_000, || {
@@ -117,23 +115,23 @@ fn main() {
         ("100 MiB", 100 * 1024 * 1024),
     ] {
         let msg: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(31) & 0xff) as u8).collect();
-        let sig = sk.imprint(&rng, BENCH_CTX, &msg);
-        vk.verify(BENCH_CTX, &msg, &sig).unwrap();
+        let sig = sk.imprint(&rng, &msg);
+        vk.verify(&msg, &sig).unwrap();
 
         let sign_batches = clocks::measure(12, 150_000_000, || {
-            black_box(sk.imprint(&rng, BENCH_CTX, black_box(&msg)));
+            black_box(sk.imprint(&rng, black_box(&msg)));
         });
         report(&format!("sign slice {label}"), &sign_batches, if len >= 65536 { len as u64 } else { 0 });
 
         let ver_batches = clocks::measure(12, 100_000_000, || {
-            assert!(black_box(vk.verify(BENCH_CTX, black_box(&msg), black_box(&sig))).is_ok());
+            assert!(black_box(vk.verify(black_box(&msg), black_box(&sig))).is_ok());
         });
         report(&format!("verify slice {label}"), &ver_batches, if len >= 65536 { len as u64 } else { 0 });
 
         if len == 64 || len == 262144 || len == 1024 * 1024 || len == 100 * 1024 * 1024 {
             let sr = clocks::measure(10, 150_000_000, || {
                 black_box(
-                    sk.imprint_with(&rng, BENCH_CTX, |sink| {
+                    sk.imprint_with(&rng, |sink| {
                         io::copy(&mut Cursor::new(black_box(&msg)), sink)?;
                         Ok::<(), io::Error>(())
                     })
@@ -144,7 +142,7 @@ fn main() {
 
             let vr = clocks::measure(10, 100_000_000, || {
                 assert!(
-                    black_box(vk.verify_with(BENCH_CTX, black_box(&sig), |sink| {
+                    black_box(vk.verify_with(black_box(&sig), |sink| {
                         io::copy(&mut Cursor::new(black_box(&msg)), sink)?;
                         Ok::<(), io::Error>(())
                     }))

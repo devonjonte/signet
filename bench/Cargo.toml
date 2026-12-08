@@ -1,11 +1,11 @@
 [workspace]
 
 [package]
-name = "signet-bench"
+name = "blincs-bench"
 version = "0.0.0"
 edition = "2024"
 publish = false
 
 [dependencies]
-signet = { path = ".." }
+blincs = { path = ".." }
 clocks = { git = "https://github.com/servil-software-factory/bench-hashes", rev = "cade30fdb71682719f5fa3e586ff96146ae9fc25" }
