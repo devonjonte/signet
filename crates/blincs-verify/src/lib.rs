@@ -11,9 +11,13 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "std")]
+extern crate std;
+
 use blake3_servil_core::throughput::TreeHasher;
 use blake3_servil_core::{Hash, Mode, convenience, initialize};
 use core::array::TryFromSliceError;
+use core::borrow::Borrow;
 use core::error::Error;
 use core::fmt;
 
@@ -117,6 +121,17 @@ const fn t_h_wots(layer: u8, gi: u32, ctr_w: u32) -> u64 {
 }
 
 #[inline]
+fn hash_message_slice(k_1: &[u8; 32], message: &[u8]) -> [u8; 32] {
+    if message.len() <= 64 {
+        *TreeHasher::new(Mode::Keyed(k_1)).on_this_core().compress_at(message, 0).as_bytes()
+    } else if message.len() <= 16_384 {
+        *TreeHasher::new(Mode::Keyed(k_1)).on_this_core().hash(message).as_bytes()
+    } else {
+        *TreeHasher::new(Mode::Keyed(k_1)).hash(message).as_bytes()
+    }
+}
+
+#[inline]
 fn expand_pub_key(pk_seed: &[u8]) -> [u8; 32] {
     let mut key = [0u8; 32];
     key[..PK_SEED_LEN].copy_from_slice(pk_seed);
@@ -137,12 +152,109 @@ impl fmt::Display for InvalidImprint {
 
 impl Error for InvalidImprint {}
 
+/// Single-pass message byte sink passed to [`SignetId::verify_with`] and
+/// [`SignetId::verify_streaming`].
+///
+/// The underlying keyed-BLAKE3 hasher (`Mode::Keyed(&k_1)`) is initialized internally before the
+/// caller's closure runs and `k_1` is never exposed, preventing accidental unkeyed or wrong-mode
+/// hashing. Feed raw message bytes via [`VerifySink::update`] (or `std::io::Write` when the `std`
+/// feature is enabled).
+pub struct VerifySink<'a> {
+    hasher: &'a mut convenience::Hasher,
+    total_bytes: u64,
+    overflowed: bool,
+}
+
+impl fmt::Debug for VerifySink<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VerifySink").field("total_bytes", &self.total_bytes).field("overflowed", &self.overflowed).finish()
+    }
+}
+
+impl<'a> VerifySink<'a> {
+    fn new(hasher: &'a mut convenience::Hasher) -> Self {
+        Self { hasher, total_bytes: 0, overflowed: false }
+    }
+
+    fn push(&mut self, bytes: &[u8]) -> bool {
+        if self.overflowed {
+            return false;
+        }
+        let Some(total) = u64::try_from(bytes.len()).ok().and_then(|n| self.total_bytes.checked_add(n)) else {
+            self.overflowed = true;
+            return false;
+        };
+        self.total_bytes = total;
+        self.hasher.update(bytes);
+        true
+    }
+
+    /// Feed a slice of message bytes into `H_MSG(K_1; M)`.
+    ///
+    /// If the cumulative byte count would exceed `u64::MAX`, the sink enters a sticky overflowed
+    /// state and ignores subsequent writes.
+    pub fn update(&mut self, bytes: &[u8]) {
+        let _ = self.push(bytes);
+    }
+
+    #[doc(hidden)]
+    pub fn __set_total_for_test(&mut self, total: u64) {
+        self.total_bytes = total;
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::io::Write for VerifySink<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if !self.push(buf) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "stream length exceeds u64::MAX"));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Error returned by [`SignetId::verify_with`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerifyError<E> {
+    /// The signature failed cryptographic verification.
+    InvalidImprint,
+    /// The streamed message exceeded `u64::MAX` bytes.
+    StreamTooLong,
+    /// The caller's message producer returned an error.
+    Producer(E),
+}
+
+impl<E: fmt::Display> fmt::Display for VerifyError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidImprint => f.write_str("invalid BLINCS-128 imprint"),
+            Self::StreamTooLong => f.write_str("streamed message exceeds u64::MAX bytes"),
+            Self::Producer(e) => write!(f, "message producer failed: {e}"),
+        }
+    }
+}
+
+impl<E: Error + 'static> Error for VerifyError<E> {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Producer(e) => Some(e),
+            Self::InvalidImprint | Self::StreamTooLong => None,
+        }
+    }
+}
+
 /// Error returned by [`SignetId::verify_streaming`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamVerifyError<E> {
     /// The signature failed cryptographic verification.
     InvalidImprint,
-    /// The caller's forward signature reader returned an error.
+    /// The streamed message exceeded `u64::MAX` bytes.
+    StreamTooLong,
+    /// The caller's forward signature reader or message producer returned an error.
     Reader(E),
 }
 
@@ -150,7 +262,8 @@ impl<E: fmt::Display> fmt::Display for StreamVerifyError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidImprint => f.write_str("invalid BLINCS-128 imprint"),
-            Self::Reader(e) => write!(f, "signature reader failed: {e}"),
+            Self::StreamTooLong => f.write_str("streamed message exceeds u64::MAX bytes"),
+            Self::Reader(e) => write!(f, "signature/message reader failed: {e}"),
         }
     }
 }
@@ -159,7 +272,7 @@ impl<E: Error + 'static> Error for StreamVerifyError<E> {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Reader(e) => Some(e),
-            Self::InvalidImprint => None,
+            Self::InvalidImprint | Self::StreamTooLong => None,
         }
     }
 }
@@ -184,30 +297,58 @@ impl SignetId {
         &self.bytes
     }
 
-    /// Verify a `6,520 B` wire signature over an in-memory `message` using the wide-batched
-    /// wave-major SIMD path.
-    pub fn verify(&self, message: &[u8], sig: &[u8; IMPRINT_LEN]) -> Result<(), InvalidImprint> {
+    /// Verify a `6,520 B` wire signature (`&[u8; IMPRINT_LEN]` or `&blincs::Imprint`) over an
+    /// in-memory `message` using the wide-batched wave-major SIMD path.
+    #[inline]
+    pub fn verify<S: Borrow<[u8; IMPRINT_LEN]> + ?Sized>(&self, message: &[u8], sig: &S) -> Result<(), InvalidImprint> {
+        self.verify_bytes(message, sig.borrow())
+    }
+
+    /// Verify a raw `6,520 B` wire signature over an in-memory `message`.
+    pub fn verify_bytes(&self, message: &[u8], sig: &[u8; IMPRINT_LEN]) -> Result<(), InvalidImprint> {
         let mut r = [0u8; SALT_LEN];
         r.copy_from_slice(&sig[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN]);
         let kv_th = TreeHasher::new(Mode::Keyed(&self.bytes)).on_this_core();
         let k_1 = *kv_th.compress_at(&r, t_k_1()).as_bytes();
-        let mu = if message.len() <= 64 {
-            *TreeHasher::new(Mode::Keyed(&k_1)).on_this_core().compress_at(message, 0).as_bytes()
-        } else {
-            *convenience::hash_with(Mode::Keyed(&k_1), message).as_bytes()
-        };
+        let mu = hash_message_slice(&k_1, message);
         if self.verify_slice_from_mu(&kv_th, &mu, sig) { Ok(()) } else { Err(InvalidImprint) }
     }
 
+    /// Verify a `6,520 B` wire signature (`&[u8; IMPRINT_LEN]` or `&blincs::Imprint`) over a
+    /// streamed message in a single forward pass.
+    pub fn verify_with<E, S: Borrow<[u8; IMPRINT_LEN]> + ?Sized>(
+        &self,
+        sig: &S,
+        mut feed: impl for<'s> FnMut(&mut VerifySink<'s>) -> Result<(), E>,
+    ) -> Result<(), VerifyError<E>> {
+        let sig = sig.borrow();
+        let mut r = [0u8; SALT_LEN];
+        r.copy_from_slice(&sig[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN]);
+        let kv_th = TreeHasher::new(Mode::Keyed(&self.bytes)).on_this_core();
+        let k_1 = *kv_th.compress_at(&r, t_k_1()).as_bytes();
+        let mut hasher = convenience::Hasher::new(Mode::Keyed(&k_1), None);
+        let mut sink = VerifySink::new(&mut hasher);
+        feed(&mut sink).map_err(VerifyError::Producer)?;
+        if sink.overflowed {
+            return Err(VerifyError::StreamTooLong);
+        }
+        let mu = *hasher.finalize().as_bytes();
+        if self.verify_slice_from_mu(&kv_th, &mu, sig) { Ok(()) } else { Err(VerifyError::InvalidImprint) }
+    }
+
     /// Single-pass forward-streaming verification consuming the `6,520 B` signature strictly
-    /// monotonically from byte `0` to `6,520` via `read_exact` (zero signature buffer).
+    /// monotonically from byte `0` to `6,520` via `read_exact` (zero signature buffer) and reading
+    /// the message once through [`VerifySink`] (with `K_1` bound internally so callers cannot hash
+    /// unkeyed or with the wrong BLAKE3 mode).
     ///
-    /// `hash_message_with_k1` receives the 32-byte message key `K_1` (derived immediately after
-    /// reading the first 32 bytes `R` of the signature) and returns `mu = BLAKE3_keyed(K_1, M)`.
+    /// **Early return on invalid input:** fail-fast checks (`parse_subset`, `ctr_w >= 2^21`, and
+    /// WOTS+C digit sum `!= 72`) may return `Err(StreamVerifyError::InvalidImprint)` after reading
+    /// only `136 B` or `392 B` without consuming all `6,520` bytes. Framed transport callers should
+    /// drain or close the stream on error.
     pub fn verify_streaming<E>(
         &self,
         mut read_exact: impl FnMut(&mut [u8]) -> Result<(), E>,
-        hash_message_with_k1: impl FnOnce(&[u8; 32]) -> Result<[u8; 32], E>,
+        feed_message: impl for<'s> FnOnce(&mut VerifySink<'s>) -> Result<(), E>,
     ) -> Result<(), StreamVerifyError<E>> {
         // 1. Read 136 B header [R(32) | pk_seed(24) | ctr_f(4) | ctr_w(12) | ckpts(64)].
         let mut hdr = [0u8; HEADER_LEN];
@@ -217,7 +358,13 @@ impl SignetId {
 
         let kv_th = TreeHasher::new(Mode::Keyed(&self.bytes)).on_this_core();
         let k_1 = *kv_th.compress_at(&r, t_k_1()).as_bytes();
-        let mu = hash_message_with_k1(&k_1).map_err(StreamVerifyError::Reader)?;
+        let mut msg_hasher = convenience::Hasher::new(Mode::Keyed(&k_1), None);
+        let mut msg_sink = VerifySink::new(&mut msg_hasher);
+        feed_message(&mut msg_sink).map_err(StreamVerifyError::Reader)?;
+        if msg_sink.overflowed {
+            return Err(StreamVerifyError::StreamTooLong);
+        }
+        let mu = *msg_hasher.finalize().as_bytes();
 
         let ctr_f = u32::from_le_bytes([hdr[WIRE_CTR_F_OFF], hdr[WIRE_CTR_F_OFF + 1], hdr[WIRE_CTR_F_OFF + 2], hdr[WIRE_CTR_F_OFF + 3]]);
         let x0 = *kv_th.compress_at(&mu, t_h_subset(ctr_f)).as_bytes();
@@ -269,6 +416,14 @@ impl SignetId {
         } else {
             Err(StreamVerifyError::InvalidImprint)
         }
+    }
+
+    /// Internal pre-release verifier for streaming signers that already authenticated `mu`
+    /// under `K_salt` across two passes and cannot replay the caller's stream a third time.
+    #[doc(hidden)]
+    pub fn __verify_prehashed_mu(&self, mu: &[u8; 32], sig: &[u8; IMPRINT_LEN]) -> bool {
+        let kv_th = TreeHasher::new(Mode::Keyed(&self.bytes)).on_this_core();
+        self.verify_slice_from_mu(&kv_th, mu, sig)
     }
 
     fn verify_slice_from_mu(&self, kv_th: &TreeHasher, mu: &[u8; 32], sig: &[u8; IMPRINT_LEN]) -> bool {

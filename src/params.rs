@@ -1,18 +1,12 @@
 use crate::engine::{Dispatch, HashEngine};
 use blake3_servil_core::{Hash, Mode, OutputReader, convenience, initialize};
 
-/// Normative suite identifier for `BLINCS-128` (`PID = 0x63`: `q = 10^9`, `U = 10^{15}` ->
-/// `130.98 b` exact-rational, `116.53 / 76.88 b` at `10× / 100×` overrun, `32 B` `vk = K_V`,
-/// `24 B` `pk_seed` in sig, `d = 3 (7, 8, 16)`, `H = 31`, zero-table `WOTS+C` `w = 4, L = 64, σ = 72`,
-/// `FORS 16 × 2^{10}, gf = 8`, `64 B` XOF PRF, 4-ary `WOTS_OTK` & `h_commit`, standard-BLAKE3
-/// `t < 2^{58}` counter-tweak, wave-major `[20×7, 19×1, 16×2]` streaming wire).
-pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q1e9-128-w4c72-f16a10-t4-7-8-16";
 /// Normative protocol identifier (`PID = 0x63`, primary `BLINCS-128`).
-pub const PID: u8 = 0x63;
+pub(crate) const PID: u8 = blincs_verify::PID;
 /// Byte length of a `Signet` / [`crate::CompactSignet`] persisted master seed (`32` bytes).
 pub const SEED_LEN: usize = 32;
 /// Byte length of a [`crate::SignetId`] wire encoding (`32` bytes: `vk = K_V`).
-pub const SIGNET_ID_LEN: usize = 32;
+pub(crate) const SIGNET_ID_LEN: usize = blincs_verify::SIGNET_ID_LEN;
 
 pub(crate) const N: usize = 16;
 pub(crate) const PK_SEED_LEN: usize = 24;
@@ -419,26 +413,4 @@ impl HtCoords {
 #[inline]
 pub(crate) fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
     Hash::from_bytes(*a) == *b
-}
-
-/// Constant-time equality over four 16-byte checkpoints and the 32-byte verifying key `vk = K_V`
-/// via `blake3-servil-core`'s branchless `Hash::eq` (three non-short-circuiting 32-byte comparisons).
-#[inline]
-pub(crate) fn ct_eq_4_nodes_and_vk(a: &[[u8; N]; 4], b: &[[u8; N]; 4], comp_vk: &[u8; 32], vk: &[u8; 32]) -> bool {
-    let mut x = [0u8; 32];
-    let mut y = [0u8; 32];
-    x[..N].copy_from_slice(&a[0]);
-    x[N..].copy_from_slice(&a[1]);
-    y[..N].copy_from_slice(&b[0]);
-    y[N..].copy_from_slice(&b[1]);
-    let eq0 = ct_eq_32(&x, &y);
-
-    x[..N].copy_from_slice(&a[2]);
-    x[N..].copy_from_slice(&a[3]);
-    y[..N].copy_from_slice(&b[2]);
-    y[N..].copy_from_slice(&b[3]);
-    let eq1 = ct_eq_32(&x, &y);
-
-    let eq2 = ct_eq_32(comp_vk, vk);
-    eq0 & eq1 & eq2
 }

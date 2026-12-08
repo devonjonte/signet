@@ -123,7 +123,10 @@ fn host_signet_compact_signet_and_blincs_verify_four_way_parity() {
                 cursor = end;
                 Ok(())
             },
-            |k_1| Ok(*convenience::hash_with(Mode::Keyed(k_1), msg).as_bytes()),
+            |sink| {
+                sink.update(msg);
+                Ok(())
+            },
         );
         assert_eq!(stream_res, Ok(()));
         assert_eq!(cursor, IMPRINT_LEN, "Streaming verifier must consume all 6,520 bytes exactly once");
@@ -187,7 +190,10 @@ fn exhaustive_negative_tamper_and_suf_cma_checks() {
                 cur += dst.len();
                 Ok(())
             },
-            |k_1| Ok(*convenience::hash_with(Mode::Keyed(k_1), msg).as_bytes()),
+            |sink| {
+                sink.update(msg);
+                Ok(())
+            },
         );
         assert_eq!(sres, Err(blincs_verify::StreamVerifyError::InvalidImprint), "streaming verify accepted flip at {off}");
     }
@@ -303,35 +309,75 @@ fn host_verify_and_sign_fit_in_128kib_thread_stack() {
 }
 
 #[test]
-fn arm_low_stack_wots_matches_host_pingpong_on_kat_signatures() {
+fn differential_verify_slice_with_and_streaming_agree_on_500_mutated_and_boundary_sigs() {
     let seed = canonical_kat_seed();
     let host = Signet::from_seed(&seed);
     let id = host.id();
-    let kv = HashEngine::new(*id.as_bytes(), Dispatch::OnCore);
-    let pub_eng = HashEngine::new(host.pk.pub_key(), Dispatch::OnCore);
+    let msg = b"BLINCS-128 (0x63) differential fuzz & boundary check";
+    let sig = host.imprint_with_opt_rand(&test_opt_rand(42), msg);
 
-    for (i, msg) in [b"".as_slice(), b"BLINCS-128 (0x63) canonical", &[0xEEu8; 1025]].iter().enumerate() {
-        let sig = host.imprint_with_opt_rand(&test_opt_rand(u8::try_from(i + 1).unwrap()), msg);
-        let b = sig.as_bytes();
-        let r: [u8; 32] = b[0..32].try_into().unwrap();
-        let k_1 = kv.compress_at(&r, t_k_1());
-        let mu = *convenience::hash_with(Mode::Keyed(&k_1), msg).as_bytes();
-        let ctr_f = u32::from_le_bytes(b[WIRE_CTR_F_OFF..WIRE_CTR_F_OFF + 4].try_into().unwrap());
-        let sub = parse_subset(&kv.compress_at(&mu, t_h_subset(ctr_f))).unwrap();
-        let gi = [sub.j, sub.j >> 7, sub.j >> 15];
-        let mut digits = [[0u8; 64]; 3];
-        for l in 0..3 {
-            let off = WIRE_CTR_W_OFF + 4 * l;
-            let ctr_w = u32::from_le_bytes(b[off..off + 4].try_into().unwrap());
-            let ckpt: [u8; N] = b[WIRE_CKPTS_OFF + 16 * l..WIRE_CKPTS_OFF + 16 * (l + 1)].try_into().unwrap();
-            let (d, sum) = decode_wots_digits(&pub_eng.compress_at_n(&ckpt, t_h_wots(u8::try_from(l).unwrap(), gi[l], ctr_w)));
-            assert_eq!(sum, WOTS_SIGMA);
-            digits[l] = d;
+    let check_all_agree = |vid: &SignetId, m: &[u8], raw: &[u8; IMPRINT_LEN], expect_ok: bool| {
+        let r_slice = vid.verify(m, raw).is_ok();
+        let r_with = vid
+            .verify_with(raw, |sink| {
+                sink.update(m);
+                Ok::<(), ()>(())
+            })
+            .is_ok();
+        let mut cur = 0usize;
+        let r_stream = vid
+            .verify_streaming(
+                |dst| {
+                    dst.copy_from_slice(&raw[cur..cur + dst.len()]);
+                    cur += dst.len();
+                    Ok::<(), ()>(())
+                },
+                |sink| {
+                    sink.update(m);
+                    Ok(())
+                },
+            )
+            .is_ok();
+        assert_eq!(r_slice, expect_ok);
+        assert_eq!(r_with, expect_ok);
+        assert_eq!(r_stream, expect_ok);
+    };
+
+    check_all_agree(&id, msg, sig.as_bytes(), true);
+
+    // 500 deterministic pseudo-random single- and multi-byte mutations across all 6,520 wire bytes.
+    let mut state = 0x63_D1FF_5EED_u64;
+    for i in 0..500usize {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let off = usize::try_from(state % u64::try_from(IMPRINT_LEN).unwrap()).unwrap();
+        let mask = u8::try_from(((state >> 24) & 0xFF) | 1).unwrap();
+        let mut bad = *sig.as_bytes();
+        bad[off] ^= mask;
+        if i % 5 == 0 {
+            let off2 = (off + 997) % IMPRINT_LEN;
+            bad[off2] ^= 0x80;
         }
-        let wide = crate::one_time::verify_wots_all(&pub_eng, &gi, &digits, &b[WIRE_WOTS_OFF..WIRE_MERKLE_OFF]);
-        let arm = crate::one_time::verify_wots_low_stack(&pub_eng, &gi, &digits, &b[WIRE_WOTS_OFF..WIRE_MERKLE_OFF]);
-        assert_eq!(arm, wide, "ARM low-stack WOTS diverged from wide ping-pong on KAT {i}");
+        check_all_agree(&id, msg, &bad, false);
     }
+
+    // Explicit boundary counters: ctr_w = 2^21, ctr_w = u32::MAX, ctr_f = u32::MAX, vk & msg flips.
+    for l in 0..3 {
+        for bad_cw in [1u32 << 21, u32::MAX] {
+            let mut bad = *sig.as_bytes();
+            let off = WIRE_CTR_W_OFF + l * 4;
+            bad[off..off + 4].copy_from_slice(&bad_cw.to_le_bytes());
+            check_all_agree(&id, msg, &bad, false);
+        }
+    }
+    {
+        let mut bad = *sig.as_bytes();
+        bad[WIRE_CTR_F_OFF..WIRE_CTR_F_OFF + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        check_all_agree(&id, msg, &bad, false);
+    }
+    let mut bad_vk = *id.as_bytes();
+    bad_vk[31] ^= 0x01;
+    check_all_agree(&SignetId::from_bytes(&bad_vk), msg, sig.as_bytes(), false);
+    check_all_agree(&id, b"BLINCS-128 (0x63) differential fuzz & boundary checK", sig.as_bytes(), false);
 }
 
 #[test]
@@ -384,7 +430,7 @@ fn randomness_ratchet_and_sink_overflow_reject_fail_closed() {
     let id = host.id();
     let dummy_sig = Imprint::from_bytes(&[0u8; IMPRINT_LEN]);
     let res = id.verify_with(&dummy_sig, |sink| {
-        sink.set_total_for_test(u64::MAX);
+        sink.__set_total_for_test(u64::MAX);
         sink.update(b"1");
         Ok::<(), ()>(())
     });
@@ -393,6 +439,17 @@ fn randomness_ratchet_and_sink_overflow_reject_fail_closed() {
     let sig = host.imprint_with_opt_rand(&test_opt_rand(9), b"sink write test");
     assert!(id.verify_with(&sig, |sink| { std::io::Write::write_all(sink, b"sink write test") }).is_ok());
     assert!(id.verify_with(&sig, |sink| std::io::Write::write_all(sink, b"wrong bytes")).is_err());
+
+    // Also test Sink::write (std::io::Write) & Sink overflow during imprint_with!
+    let sig_w = host.imprint_with(&rng, |sink| std::io::Write::write_all(sink, b"imprint sink write")).unwrap();
+    assert!(id.verify(b"imprint sink write", &sig_w).is_ok());
+    assert!(id.verify(b"imprint sink wrong", &sig_w).is_err());
+    let imp_ovf = host.imprint_with(&rng, |sink| {
+        sink.set_total_for_test(u64::MAX);
+        sink.update(b"1");
+        Ok::<(), ()>(())
+    });
+    assert!(matches!(imp_ovf, Err(ImprintError::StreamTooLong)));
 
     #[cfg(unix)]
     {

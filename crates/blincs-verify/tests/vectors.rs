@@ -48,7 +48,10 @@ fn rejects_all_zero_and_corrupted_inputs() {
             pos += dst.len();
             Ok(())
         },
-        |_k1| Ok([0u8; 32]),
+        |sink| {
+            sink.update(b"");
+            Ok(())
+        },
     );
     assert_eq!(res, Err(StreamVerifyError::InvalidImprint));
 }
@@ -82,7 +85,10 @@ fn canonical_blincs_0x63_kat_vectors_verify_slice_and_streaming() {
                 cursor += dst.len();
                 Ok(())
             },
-            |k_1| Ok(*convenience::hash_with(Mode::Keyed(k_1), &msg).as_bytes()),
+            |sink| {
+                sink.update(&msg);
+                Ok(())
+            },
         );
         assert_eq!(res, Ok(()), "KAT {i} streaming verify failed");
         assert_eq!(cursor, IMPRINT_LEN);
@@ -109,7 +115,10 @@ fn canonical_blincs_0x63_kat_vectors_verify_slice_and_streaming() {
                     cur = end;
                     Ok(())
                 },
-                |k_1| Ok(*convenience::hash_with(Mode::Keyed(k_1), m).as_bytes()),
+                |sink| {
+                    sink.update(m);
+                    Ok(())
+                },
             );
             match res {
                 Ok(()) => Ok(cur),

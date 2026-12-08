@@ -64,71 +64,31 @@ mod randomness;
 #[cfg(all(test, feature = "std"))]
 mod test;
 
+pub use blincs_verify::{IMPRINT_LEN, InvalidImprint, PID, SIGNET_ID_LEN, SUITE_NAME, SignetId, StreamVerifyError, VerifyError, VerifySink};
 pub use compact::{CompactSignet, TOP_CACHE_SLOTS};
 pub use content::Sink;
-pub use params::{IMPRINT_LEN, PID, SEED_LEN, SIGNET_ID_LEN, SUITE_NAME, TOP_CACHE_LEN};
+pub use params::{SEED_LEN, TOP_CACHE_LEN};
 #[cfg(feature = "std")]
 pub use randomness::Randomness;
 
+#[cfg(all(feature = "std", feature = "glitch-hardening"))]
+use blake3_servil_core::{Hash, convenience};
 #[cfg(feature = "std")]
 use coding::find_subset_counter;
-use content::{hash_message_slice, hash_message_with};
 use core::array::TryFromSliceError;
+use core::borrow::Borrow;
 use core::error::Error;
 use core::fmt;
-use engine::{Dispatch, HashEngine};
+#[cfg(feature = "std")]
+use engine::Dispatch;
 #[cfg(feature = "std")]
 use few_time::fors_sign_host;
-use one_time::verify_core;
 #[cfg(feature = "std")]
 use one_time::{TopCache, build_top_cache, pack_wave_major_wire, sign_hypertree_host};
 #[cfg(feature = "std")]
-use params::{CTX_GENERATE_SIGNET, CTX_PUBLIC_SEED, HtCoords, PublicKey, SecretKey, derive_key, expand_pub_key, first_pk_seed};
-use params::{SALT_LEN, WIRE_SALT_OFF, ct_eq_32, ensure_init, t_k_1};
+use params::{CTX_GENERATE_SIGNET, CTX_PUBLIC_SEED, HtCoords, PublicKey, SALT_LEN, SecretKey, derive_key, ensure_init, expand_pub_key, first_pk_seed};
 #[cfg(feature = "std")]
 use std::io;
-
-/// Error returned when a signature ([`Imprint`]) does not verify under a [`SignetId`] and message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InvalidImprint;
-
-impl fmt::Display for InvalidImprint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("invalid BLINCS-128 imprint")
-    }
-}
-
-impl Error for InvalidImprint {}
-
-/// Error returned by [`SignetId::verify_with`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VerifyError<E> {
-    /// The imprint did not verify against the streamed message.
-    InvalidImprint,
-    /// The streamed message exceeded `u64::MAX` bytes.
-    StreamTooLong,
-    /// The caller's message producer returned an error.
-    Producer(E),
-}
-
-impl<E: fmt::Display> fmt::Display for VerifyError<E> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidImprint => f.write_str("invalid BLINCS-128 imprint"),
-            Self::StreamTooLong => f.write_str("streamed message exceeds u64::MAX bytes"),
-            Self::Producer(e) => write!(f, "message producer failed: {e}"),
-        }
-    }
-}
-
-impl<E: Error + 'static> Error for VerifyError<E> {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Producer(e) => Some(e),
-            Self::InvalidImprint | Self::StreamTooLong => None,
-        }
-    }
-}
 
 /// Error returned by `Signet::imprint_with` and [`CompactSignet::imprint_with_into`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +145,13 @@ impl AsRef<[u8]> for Imprint {
     }
 }
 
+impl Borrow<[u8; IMPRINT_LEN]> for Imprint {
+    #[inline]
+    fn borrow(&self) -> &[u8; IMPRINT_LEN] {
+        &self.0
+    }
+}
+
 impl TryFrom<&[u8]> for Imprint {
     type Error = TryFromSliceError;
 
@@ -198,86 +165,6 @@ impl TryFrom<&[u8]> for Imprint {
 impl fmt::Debug for Imprint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("Imprint").field(&format_args!("{} bytes", IMPRINT_LEN)).finish()
-    }
-}
-
-/// A 32-byte `BLINCS-128` (`PID = 0x63`) verifying key (`vk = K_V`).
-#[derive(Clone, Copy)]
-pub struct SignetId {
-    bytes: [u8; SIGNET_ID_LEN],
-}
-
-impl SignetId {
-    /// Construct a `SignetId` from its 32-byte canonical wire encoding (`vk = K_V`).
-    #[inline]
-    pub fn from_bytes(bytes: &[u8; SIGNET_ID_LEN]) -> Self {
-        ensure_init();
-        Self { bytes: *bytes }
-    }
-
-    /// View the 32-byte canonical wire encoding (`vk = K_V`).
-    #[inline]
-    pub fn as_bytes(&self) -> &[u8; SIGNET_ID_LEN] {
-        &self.bytes
-    }
-
-    /// Verify an [`Imprint`] over an in-memory `message`.
-    #[inline]
-    pub fn verify(&self, message: &[u8], imprint: &Imprint) -> Result<(), InvalidImprint> {
-        self.verify_bytes(message, &imprint.0)
-    }
-
-    /// Verify a raw 6,520-byte wire signature over an in-memory `message`.
-    pub fn verify_bytes(&self, message: &[u8], sig: &[u8; IMPRINT_LEN]) -> Result<(), InvalidImprint> {
-        let kv_eng = HashEngine::new(self.bytes, Dispatch::OnCore);
-        let mut r = [0u8; SALT_LEN];
-        r.copy_from_slice(&sig[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN]);
-        let k_1 = kv_eng.compress_at(&r, t_k_1());
-        let mu = hash_message_slice(&k_1, message);
-        if verify_core(&kv_eng, &self.bytes, &mu, sig) { Ok(()) } else { Err(InvalidImprint) }
-    }
-
-    /// Verify an [`Imprint`] over a streamed message in a single forward pass.
-    pub fn verify_with<E>(&self, imprint: &Imprint, feed: impl for<'s> FnMut(&mut Sink<'s>) -> Result<(), E>) -> Result<(), VerifyError<E>> {
-        let kv_eng = HashEngine::new(self.bytes, Dispatch::OnCore);
-        let mut r = [0u8; SALT_LEN];
-        r.copy_from_slice(&imprint.0[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN]);
-        let k_1 = kv_eng.compress_at(&r, t_k_1());
-        let Some((mu, _)) = hash_message_with(&k_1, feed).map_err(VerifyError::Producer)? else {
-            return Err(VerifyError::StreamTooLong);
-        };
-        if verify_core(&kv_eng, &self.bytes, &mu, &imprint.0) { Ok(()) } else { Err(VerifyError::InvalidImprint) }
-    }
-}
-
-impl PartialEq for SignetId {
-    fn eq(&self, other: &Self) -> bool {
-        ct_eq_32(&self.bytes, &other.bytes)
-    }
-}
-
-impl Eq for SignetId {}
-
-impl AsRef<[u8]> for SignetId {
-    #[inline]
-    fn as_ref(&self) -> &[u8] {
-        &self.bytes
-    }
-}
-
-impl TryFrom<&[u8]> for SignetId {
-    type Error = TryFromSliceError;
-
-    #[inline]
-    fn try_from(slice: &[u8]) -> Result<Self, Self::Error> {
-        let arr: &[u8; SIGNET_ID_LEN] = slice.try_into()?;
-        Ok(Self::from_bytes(arr))
-    }
-}
-
-impl fmt::Debug for SignetId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("SignetId").field(&self.bytes).finish()
     }
 }
 
@@ -341,30 +228,32 @@ impl Signet {
     pub fn imprint_with<E>(&self, randomness: &Randomness, feed: impl for<'s> Fn(&mut Sink<'s>) -> Result<(), E>) -> Result<Imprint, ImprintError<E>> {
         let opt_rand = randomness.draw();
         let (r, mu) = crate::content::derive_r_mu_from_stream(&self.sk, &self.pk, &opt_rand, feed)?;
-        Ok(self.sign_from_r_mu(&r, &mu))
+        let mut out = [0u8; IMPRINT_LEN];
+        self.sign_once(&r, &mu, &mut out);
+        #[cfg(feature = "glitch-hardening")]
+        {
+            let h1 = *convenience::hash(&out).as_bytes();
+            self.sign_once(&r, &mu, &mut out);
+            let h2 = *convenience::hash(&out).as_bytes();
+            assert!(Hash::from_bytes(core::hint::black_box(h1)) == core::hint::black_box(h2), "BLINCS glitch-hardening: two signing passes disagreed");
+        }
+        assert!(self.id().__verify_prehashed_mu(&mu, &out), "BLINCS pre-release self-verify failed");
+        Ok(Imprint(out))
     }
 
     pub(crate) fn imprint_with_opt_rand(&self, opt_rand: &[u8; 32], message: &[u8]) -> Imprint {
-        let (r, mu) = crate::content::derive_r_mu_from_slice(&self.sk, &self.pk, opt_rand, message);
-        self.sign_from_r_mu(&r, &mu)
-    }
-
-    fn sign_from_r_mu(&self, r: &[u8; SALT_LEN], mu: &[u8; 32]) -> Imprint {
         let mut out = [0u8; IMPRINT_LEN];
-        self.sign_once(r, mu, &mut out);
+        let (r, mu) = crate::content::derive_r_mu_from_slice(&self.sk, &self.pk, opt_rand, message);
+        self.sign_once(&r, &mu, &mut out);
         #[cfg(feature = "glitch-hardening")]
         {
-            let mut second = [0u8; IMPRINT_LEN];
-            self.sign_once(r, mu, &mut second);
-            let second = core::hint::black_box(&second);
-            let mut diff = 0u8;
-            for i in 0..IMPRINT_LEN {
-                diff |= out[i] ^ second[i];
-            }
-            assert_eq!(core::hint::black_box(diff), 0, "BLINCS glitch-hardening: two signing passes disagreed");
+            let h1 = *convenience::hash(&out).as_bytes();
+            let (r2, mu2) = crate::content::derive_r_mu_from_slice(&self.sk, &self.pk, opt_rand, message);
+            self.sign_once(&r2, &mu2, &mut out);
+            let h2 = *convenience::hash(&out).as_bytes();
+            assert!(Hash::from_bytes(core::hint::black_box(h1)) == core::hint::black_box(h2), "BLINCS glitch-hardening: two signing passes disagreed");
         }
-        let kv_eng = self.pk.kv_engine(Dispatch::OnCore);
-        assert!(verify_core(&kv_eng, &self.pk.vk_bytes(), mu, &out), "BLINCS pre-release self-verify failed");
+        assert!(self.id().verify_bytes(message, &out).is_ok(), "BLINCS pre-release self-verify failed");
         Imprint(out)
     }
 

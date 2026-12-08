@@ -118,8 +118,7 @@ def main():
         run("doctests", ["cargo", "test", "--workspace", "--doc", *patch_args])
         if not args.blake3_path and not has_git_patch():
             pkg_allow = ["--allow-dirty"] if args.skip_clean_check else []
-            run("cargo package blincs", ["cargo", "package", "-p", "blincs", "--locked", *pkg_allow])
-            run("cargo package blincs-verify", ["cargo", "package", "-p", "blincs-verify", "--locked", *pkg_allow])
+            run("cargo package workspace", ["cargo", "package", "--workspace", "--locked", *pkg_allow])
         else:
             skipped.append("cargo-package (awaiting blake3-servil-core crates.io publish)")
         run(

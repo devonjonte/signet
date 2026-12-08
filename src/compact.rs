@@ -7,13 +7,15 @@
 use crate::coding::find_subset_counter;
 use crate::engine::{Dispatch, HashEngine};
 use crate::few_time::fors_sign_compact;
-use crate::one_time::{verify_core, wots_pk_single, wots_sign_single};
+use crate::one_time::{wots_pk_single, wots_sign_single};
 use crate::params::{
     COMPACT_CACHE_MIN_H, COMPACT_CACHE_SLOTS, COMPACT_CACHE_SUB_LEAVES, CTX_PUBLIC_SEED, FORS_K, H_L0, H_L1, H_L2, HtCoords, IMPRINT_LEN, L2_LEAVES, N,
     PK_SEED_LEN, PublicKey, SALT_LEN, SEED_LEN, SecretKey, TOP_LOW_H, WAVE_OFFS, WIRE_CKPTS_OFF, WIRE_CTR_F_OFF, WIRE_CTR_W_OFF, WIRE_PK_SEED_OFF,
     WIRE_SALT_OFF, WIRE_WOTS_OFF, WOTS_LAYER_LEN, derive_key, ensure_init, expand_pub_key, first_pk_seed, t_ht_node, top_heap_slot,
 };
 use crate::{ImprintError, SignetId, Sink};
+#[cfg(feature = "glitch-hardening")]
+use blake3_servil_core::{Hash, convenience};
 
 /// Number of 16-byte cache slots in [`CompactSignet`]'s serialized top-layer (`h = 7..=16`)
 /// Merkle cache (`1,024` slots = `16,384` bytes; slot `1` is the root; slot `0` is unused).
@@ -125,7 +127,16 @@ impl CompactSignet {
     /// ```
     pub fn imprint_into(&self, opt_rand: &[u8; 32], message: &[u8], read_cache_node: impl Fn(usize) -> [u8; N], out: &mut [u8; IMPRINT_LEN]) {
         let (r, mu) = crate::content::derive_r_mu_from_slice(&self.sk, &self.pk, opt_rand, message);
-        self.sign_from_r_mu(&r, &mu, &read_cache_node, out);
+        self.sign_once(&r, &mu, &read_cache_node, out);
+        #[cfg(feature = "glitch-hardening")]
+        {
+            let h1 = *convenience::hash(out).as_bytes();
+            let (r2, mu2) = crate::content::derive_r_mu_from_slice(&self.sk, &self.pk, opt_rand, message);
+            self.sign_once(&r2, &mu2, &read_cache_node, out);
+            let h2 = *convenience::hash(out).as_bytes();
+            assert!(Hash::from_bytes(core::hint::black_box(h1)) == core::hint::black_box(h2), "BLINCS glitch-hardening: two signing passes disagreed");
+        }
+        assert!(self.id().verify_bytes(message, out).is_ok(), "BLINCS pre-release self-verify failed");
     }
 
     /// Stream-sign a message provided by `feed` into `out` (`feed` is invoked twice: once for
@@ -139,25 +150,16 @@ impl CompactSignet {
         out: &mut [u8; IMPRINT_LEN],
     ) -> Result<(), ImprintError<E>> {
         let (r, mu) = crate::content::derive_r_mu_from_stream(&self.sk, &self.pk, opt_rand, feed)?;
-        self.sign_from_r_mu(&r, &mu, &read_cache_node, out);
-        Ok(())
-    }
-
-    fn sign_from_r_mu(&self, r: &[u8; SALT_LEN], mu: &[u8; 32], read_cache_node: &impl Fn(usize) -> [u8; N], out: &mut [u8; IMPRINT_LEN]) {
-        self.sign_once(r, mu, read_cache_node, out);
+        self.sign_once(&r, &mu, &read_cache_node, out);
         #[cfg(feature = "glitch-hardening")]
         {
-            let mut second = [0u8; IMPRINT_LEN];
-            self.sign_once(r, mu, read_cache_node, &mut second);
-            let second = core::hint::black_box(&second);
-            let mut diff = 0u8;
-            for i in 0..IMPRINT_LEN {
-                diff |= out[i] ^ second[i];
-            }
-            assert_eq!(core::hint::black_box(diff), 0, "BLINCS glitch-hardening: two signing passes disagreed");
+            let h1 = *convenience::hash(out).as_bytes();
+            self.sign_once(&r, &mu, &read_cache_node, out);
+            let h2 = *convenience::hash(out).as_bytes();
+            assert!(Hash::from_bytes(core::hint::black_box(h1)) == core::hint::black_box(h2), "BLINCS glitch-hardening: two signing passes disagreed");
         }
-        let kv_eng = self.pk.kv_engine(Dispatch::OnCore);
-        assert!(verify_core(&kv_eng, &self.pk.vk_bytes(), mu, out), "BLINCS pre-release self-verify failed");
+        assert!(self.id().__verify_prehashed_mu(&mu, out), "BLINCS pre-release self-verify failed");
+        Ok(())
     }
 
     #[inline(never)]
