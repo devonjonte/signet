@@ -59,9 +59,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | Signing key seed (`Signet::seed`) | **32 bytes** |
 | Hash primitive | **Standard BLAKE3 keyed XOF** (`<= 64 B` single-block compressions at seek `64 * t`, `t < 2^58`) |
 | Signing budget | $\ge 128$-bit classical security at **$10^9$ signatures**; degrades gradually ($\ge 64$ bits through $10^{11}$; no counting required) |
-| Representative single-core speed (64 B msg) | **Ryzen 7 9700X:** KeyGen `44.2 ms`, Sign `405 µs`, Verify `3.2–3.6 µs` (**fastest of 14 contenders incl. RSA-2048 & ML-DSA-44**)<br>**Apple M6:** KeyGen `113.0 ms`, Sign `1.09 ms`, Verify `6.54 µs` (**fastest of 14 contenders**) |
-| Host memory footprint | `Signet`: `1.0 MiB` layer-2 Merkle cache (`TopCache`) + reusable thread-local scratch<br>`SignetId::verify`: stack-only (`0 B` heap, `0 B` lookup tables) |
-| Embedded `#![no_std]` footprint | `blincs-verify` (`#![forbid(unsafe_code)]`): `1.6–3.9 KiB` own code (`31.7–60.9 KiB` linked ELF incl. BLAKE3 asm), `3.3–4.5 KiB` peak stack, `0 B` heap, `0 B` static tables<br>`CompactSignet`: `2.1–3.5 KiB` KeyGen / `6.5–7.4 KiB` Sign peak stack, `0 B` heap |
+| Benchmarks & bare-metal footprint | See [`BENCHMARKS.md`](BENCHMARKS.md) and the live generated [`bench-sigs` report](https://devonjonte.github.io/bench-sigs/) for 7-host single-core timings and Cortex-M33/M55 ELF stack & Flash figures |
+| Memory profile | Host `Signet`: `1.0 MiB` layer-2 Merkle cache (`TopCache`) + reusable thread-local scratch; `SignetId::verify` & `blincs-verify`: stack-only (`0 B` heap, `0 B` lookup tables); `#![no_std]` `CompactSignet`: `0 B` heap (`16 KiB` external Flash cache) |
 | Supported platforms | **Host (`std`):** Linux (`x86_64`, `aarch64`, `riscv64`), macOS (`aarch64`)<br>**`#![no_std]`:** bare-metal `x86_64`, `aarch64`, `riscv64`, Arm Cortex-M33/M55 (`thumbv8m.main-none-eabi{,hf}`) |
 
 ## Streaming Large Messages & `#![no_std]` Verification

@@ -331,11 +331,35 @@ if __name__ == "__main__":
             vk = bytes.fromhex(v["vk"])
             sig = bytes.fromhex(v["sig"])
             verify_sig_from_seed_partial(seed, opt_rand, msg, vk, sig)
-            # Negative check: flipping any section byte fails verify
-            for off in (0, 32, 36, 48, 64, 80, 96, 112, 368, 1392, 2416, 3440, 5680, 5984, 6239):
+            # BLINCS_SPEC.tex §6.3: all 24 negative conformance cases per vector (72 total).
+            pub_w = b3.key_words(expand_pub_key(vk[:N]))
+            kv_w = b3.key_words(b3.keyed_xof_block(pub_w, vk[N:], t_k_v()))
+            k_1 = b3.keyed_xof_block(kv_w, sig[0:32], t_k_1())
+            mu = b3.keyed_hash(k_1, msg)
+            orig_cf = struct.unpack_from("<I", sig, 32)[0]
+            j, _ = parse_subset(b3.keyed_xof_block(kv_w, mu, t_h_subset(orig_cf)))
+            bad_cw = next(c for c in range(CTR_W_LIMIT) if decode_wots_digits(b3.keyed_xof_block(pub_w, sig[48:64], t_h_wots(0, j, c))[:N])[1] != WOTS_SIGMA)
+            bad_cf = next(c for c in range(1024) if parse_subset(b3.keyed_xof_block(kv_w, mu, t_h_subset(c))) is None)
+            assert not verify(vk[:-1], msg, sig)
+            assert not verify(vk + b"\x00", msg, sig)
+            assert not verify(vk, msg, sig[:-1])
+            assert not verify(vk, msg, sig + b"\x00")
+            for pos, val in ((36, CTR_W_LIMIT), (36, bad_cw), (32, bad_cf)):
+                bad = bytearray(sig)
+                struct.pack_into("<I", bad, pos, val)
+                assert not verify(vk, msg, bytes(bad)), f"vector {i} accepted bad ctr at {pos}={val}"
+            for off in (0, 31, 32, 36, 48, 64, 80, 96, 112, 368, 1392, 2416, 3440, 6239):
                 bad = bytearray(sig)
                 bad[off] ^= 0x01
                 assert not verify(vk, msg, bytes(bad)), f"vector {i} accepted bit flip at {off}"
-            print(f"OK vector {i} (msg_len={len(msg)}): full Python standard-BLAKE3 oracle + smallest-ctr + 15 negative flips PASSED!")
+            for voff in (0, 31):
+                vbad = bytearray(vk)
+                vbad[voff] ^= 0x01
+                assert not verify(bytes(vbad), msg, sig)
+            mbad = bytearray(msg) if msg else bytearray(b"\x00")
+            if msg:
+                mbad[0] ^= 0x01
+            assert not verify(vk, bytes(mbad), sig)
+            print(f"OK vector {i} (msg_len={len(msg)}): full Python standard-BLAKE3 oracle + smallest-ctr + 24 negative §6.3 cases PASSED!")
     else:
         print("Usage: python3 reference/blincs.py <kat.json>")

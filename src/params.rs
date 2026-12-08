@@ -1,5 +1,5 @@
 use crate::engine::{Dispatch, HashEngine};
-use blake3_servil_core::{Mode, convenience, initialize};
+use blake3_servil_core::{Hash, Mode, convenience, initialize};
 
 /// Normative suite identifier for `BLINCS-128` (`PID = 0x60`: `q = 10^9`, `d = 3 (7, 8, 16)`,
 /// `H = 31`, zero-table `WOTS+C` `w = 4, L = 64, σ = 68`, `FORS 16 × 2^9, gf = 14`,
@@ -387,4 +387,37 @@ impl HtCoords {
         let leaf2 = u16::try_from(gi2 & ((1u32 << H_L2) - 1)).expect("leaf2 < 65536");
         Self { j, gi: [gi0, gi1, gi2], tree: [tree0, tree1, tree2], leaf: [leaf0, leaf1, leaf2] }
     }
+}
+
+/// Constant-time equality over two 32-byte digests via `blake3-servil-core`'s branchless `Hash::eq`.
+#[inline]
+pub(crate) fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    Hash::from_bytes(*a) == *b
+}
+
+/// Constant-time equality over five 16-byte nodes via `blake3-servil-core`'s branchless `Hash::eq`
+/// (three non-short-circuiting 32-byte comparisons).
+#[inline]
+pub(crate) fn ct_eq_5_nodes(a: &[[u8; N]; 5], b: &[[u8; N]; 5]) -> bool {
+    let mut x = [0u8; 32];
+    let mut y = [0u8; 32];
+    x[..N].copy_from_slice(&a[0]);
+    x[N..].copy_from_slice(&a[1]);
+    y[..N].copy_from_slice(&b[0]);
+    y[N..].copy_from_slice(&b[1]);
+    let eq0 = ct_eq_32(&x, &y);
+
+    x[..N].copy_from_slice(&a[2]);
+    x[N..].copy_from_slice(&a[3]);
+    y[..N].copy_from_slice(&b[2]);
+    y[N..].copy_from_slice(&b[3]);
+    let eq1 = ct_eq_32(&x, &y);
+
+    x[..N].copy_from_slice(&a[4]);
+    x[N..].fill(0);
+    y[..N].copy_from_slice(&b[4]);
+    y[N..].fill(0);
+    let eq2 = ct_eq_32(&x, &y);
+
+    eq0 & eq1 & eq2
 }

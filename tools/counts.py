@@ -8,7 +8,7 @@ Ratcheted zero-tolerance counts over shipped Rust files (`src/*.rs` excluding `s
 `#[cfg(test)]` items/blocks, stripping comments and string literals):
   unsafe_blocks      `unsafe` keyword occurrences outside the audited OS CSPRNG wrapper in
                      `src/randomness.rs` (0 outside `src/randomness.rs`; <= 4 documented in
-                     `src/randomness.rs`, and `crates/signet-verify` keeps `#![forbid(unsafe_code)]`)
+                     `src/randomness.rs`, and `crates/blincs-verify` keeps `#![forbid(unsafe_code)]`)
   debug_asserts      `debug_assert*!` invocations (invariants must hold in release builds too)
   truncation_allows  `allow(...cast_possible_truncation...)` attributes
   print_macros       `print!` / `println!` / `eprint!` / `eprintln!` / `dbg!`

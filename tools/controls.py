@@ -42,7 +42,7 @@ CONTROLS = [
     (
         "imprint_with rejects producer mutating length or bytes across passes",
         "src/lib.rs",
-        "        if len1 != recheck.total_bytes || r != recheck.recheck_salt {\n            return Err(ImprintError::StreamChanged);\n        }",
+        "        if len1 != recheck.total_bytes || !ct_eq_32(&r, &recheck.recheck_salt) {\n            return Err(ImprintError::StreamChanged);\n        }",
         "        let _ = (len1, recheck.total_bytes, recheck.recheck_salt);",
         "streaming_imprint_with_and_verify_with_reject_mutation",
         [],
@@ -106,8 +106,8 @@ CONTROLS = [
     (
         "blincs-verify streaming constant-time 5-way checkpoint and root check",
         "crates/blincs-verify/src/lib.rs",
-        "        if diff == 0 { Ok(()) } else { Err(StreamVerifyError::InvalidImprint) }",
-        "        let _ = diff;\n        Ok(())",
+        "        if ct_eq_5_nodes(&[computed_val0, cur_l0, cur_l1, cur_l2_lo, cur_l2_hi], &[ckpts[0], ckpts[1], ckpts[2], ckpts[3], self.root]) {\n            Ok(())\n        } else {\n            Err(StreamVerifyError::InvalidImprint)\n        }",
+        "        let _ = (computed_val0, cur_l0, cur_l1, cur_l2_lo, cur_l2_hi, ckpts, self.root);\n        Ok(())",
         "canonical_blincs_0x60_kat_vectors_verify_slice_and_streaming",
         ["-p", "blincs-verify"],
     ),
@@ -118,6 +118,22 @@ CONTROLS = [
         "    let _ = GRIND_F_MASK;",
         "canonical_blincs_0x60_kat_vectors_verify_slice_and_streaming",
         ["-p", "blincs-verify"],
+    ),
+    (
+        "Host verify_core enforces constant-time 5-way checkpoint and root check",
+        "src/one_time.rs",
+        "    ct_eq_5_nodes(&[computed_val0, cur_l0, cur_l1, cur_l2_lo, cur_l2_hi], &[ckpts[0], ckpts[1], ckpts[2], ckpts[3], *pk.root()])",
+        "    let _ = (computed_val0, cur_l0, cur_l1, cur_l2_lo, cur_l2_hi, ckpts, pk.root());\n    true",
+        "blincs_spec_tables7_8_e2e_kats_and_72_negative_conformance_cases",
+        [],
+    ),
+    (
+        "CompactSignet::imprint_with_into rejects pass-2 stream mutation via ct_eq_32",
+        "src/compact.rs",
+        "        if len1 != recheck.total_bytes || !ct_eq_32(&r, &recheck.recheck_salt) {\n            return Err(ImprintError::StreamChanged);\n        }",
+        "        let _ = (len1, recheck.total_bytes, recheck.recheck_salt);",
+        "streaming_imprint_with_and_verify_with_reject_mutation",
+        [],
     ),
 ]
 

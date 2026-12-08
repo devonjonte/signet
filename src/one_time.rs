@@ -8,7 +8,7 @@ use crate::few_time::fold_h_commit;
 use crate::params::{
     CKPT_COUNT, CTR_W_LIMIT, FORS_A, FORS_K, FORS_T, H_L0, H_L1, HT_LAYERS, HtCoords, IMPRINT_LEN, N, PublicKey, SecretKey, TOP_HIGH_H, TOP_LOW_H, WAVE_LANES,
     WIRE_CKPTS_OFF, WIRE_CTR_F_OFF, WIRE_CTR_W_OFF, WIRE_FORS_LEAVES_OFF, WIRE_MERKLE_OFF, WIRE_WOTS_OFF, WOTS_LAYER_LEN, WOTS_LEN, WOTS_SIGMA, WOTS_STEPS,
-    t_fors_leaf, t_fors_node, t_h_subset, t_h_wots, t_ht_node, t_wots_chain, t_wots_otk,
+    ct_eq_5_nodes, t_fors_leaf, t_fors_node, t_h_subset, t_h_wots, t_ht_node, t_wots_chain, t_wots_otk,
 };
 #[cfg(feature = "std")]
 use crate::params::{H_L2, HOST_TOP_SLOTS, L2_LEAVES, SALT_LEN, WIRE_SALT_OFF, WOTS_PAIRS, top_heap_slot};
@@ -871,14 +871,6 @@ pub(crate) fn verify_core(pk: &PublicKey, mu: &[u8; 32], sig: &[u8; IMPRINT_LEN]
     // Phase 5: 4-ary h_commit (16 -> 4 -> 1).
     let computed_val0 = fold_h_commit(&pub_eng, coords.j, &cur_fors);
 
-    // Phase 6: Constant-time 5-way checkpoint + root check!
-    let mut diff = 0u8;
-    for i in 0..N {
-        diff |= computed_val0[i] ^ ckpts[0][i];
-        diff |= cur_l0[i] ^ ckpts[1][i];
-        diff |= cur_l1[i] ^ ckpts[2][i];
-        diff |= cur_l2_lo[i] ^ ckpts[3][i];
-        diff |= cur_l2_hi[i] ^ pk.root()[i];
-    }
-    diff == 0
+    // Phase 6: Constant-time 5-way checkpoint + root check via blake3-servil-core Hash::eq.
+    ct_eq_5_nodes(&[computed_val0, cur_l0, cur_l1, cur_l2_lo, cur_l2_hi], &[ckpts[0], ckpts[1], ckpts[2], ckpts[3], *pk.root()])
 }

@@ -12,7 +12,7 @@
 #![forbid(unsafe_code)]
 
 use blake3_servil_core::throughput::TreeHasher;
-use blake3_servil_core::{Mode, convenience, initialize};
+use blake3_servil_core::{Hash, Mode, convenience, initialize};
 use core::array::TryFromSliceError;
 use core::error::Error;
 use core::fmt;
@@ -256,17 +256,13 @@ impl SignetId {
         let [cur_l0, cur_l1, cur_l2_lo, cur_l2_hi] =
             stream_merkle_waves(&pub_th, j, &tree, &leaf, &fors_idx, &mut cur_fors, &ht_leaves, &ckpts[3], &mut read_exact)?;
 
-        // 5. 4-ary h_commit + constant-time 5-way checkpoint & root check.
+        // 5. 4-ary h_commit + constant-time 5-way checkpoint & root check via blake3-servil-core Hash::eq.
         let computed_val0 = fold_h_commit(&pub_th, j, &cur_fors);
-        let mut diff = 0u8;
-        for i in 0..N {
-            diff |= computed_val0[i] ^ ckpts[0][i];
-            diff |= cur_l0[i] ^ ckpts[1][i];
-            diff |= cur_l1[i] ^ ckpts[2][i];
-            diff |= cur_l2_lo[i] ^ ckpts[3][i];
-            diff |= cur_l2_hi[i] ^ self.root[i];
+        if ct_eq_5_nodes(&[computed_val0, cur_l0, cur_l1, cur_l2_lo, cur_l2_hi], &[ckpts[0], ckpts[1], ckpts[2], ckpts[3], self.root]) {
+            Ok(())
+        } else {
+            Err(StreamVerifyError::InvalidImprint)
         }
-        if diff == 0 { Ok(()) } else { Err(StreamVerifyError::InvalidImprint) }
     }
 
     fn verify_slice_from_mu(&self, kv_th: &TreeHasher, mu: &[u8; 32], sig: &[u8; IMPRINT_LEN]) -> bool {
@@ -301,15 +297,7 @@ impl SignetId {
         let [cur_l0, cur_l1, cur_l2_lo, cur_l2_hi] = verify_merkle_waves_slice(&pub_th, j, &tree, &leaf, &fors_idx, &mut cur_fors, &ht_leaves, &ckpts[3], sig);
 
         let computed_val0 = fold_h_commit(&pub_th, j, &cur_fors);
-        let mut diff = 0u8;
-        for i in 0..N {
-            diff |= computed_val0[i] ^ ckpts[0][i];
-            diff |= cur_l0[i] ^ ckpts[1][i];
-            diff |= cur_l1[i] ^ ckpts[2][i];
-            diff |= cur_l2_lo[i] ^ ckpts[3][i];
-            diff |= cur_l2_hi[i] ^ self.root[i];
-        }
-        diff == 0
+        ct_eq_5_nodes(&[computed_val0, cur_l0, cur_l1, cur_l2_lo, cur_l2_hi], &[ckpts[0], ckpts[1], ckpts[2], ckpts[3], self.root])
     }
 }
 
@@ -801,11 +789,7 @@ fn verify_merkle_waves_slice(
 
 impl PartialEq for SignetId {
     fn eq(&self, other: &Self) -> bool {
-        let mut diff = 0u8;
-        for i in 0..SIGNET_ID_LEN {
-            diff |= self.bytes[i] ^ other.bytes[i];
-        }
-        diff == 0
+        Hash::from_bytes(self.bytes) == other.bytes
     }
 }
 
@@ -926,4 +910,31 @@ fn fold_h_commit(pub_th: &TreeHasher, j: u32, roots: &[[u8; N]; FORS_K]) -> [u8;
     let mut out = [0u8; N];
     out.copy_from_slice(&full[..N]);
     out
+}
+
+/// Constant-time equality over five 16-byte nodes via `blake3-servil-core`'s branchless `Hash::eq`
+/// (three non-short-circuiting 32-byte comparisons).
+#[inline]
+fn ct_eq_5_nodes(a: &[[u8; N]; 5], b: &[[u8; N]; 5]) -> bool {
+    let mut x = [0u8; 32];
+    let mut y = [0u8; 32];
+    x[..N].copy_from_slice(&a[0]);
+    x[N..].copy_from_slice(&a[1]);
+    y[..N].copy_from_slice(&b[0]);
+    y[N..].copy_from_slice(&b[1]);
+    let eq0 = Hash::from_bytes(x) == y;
+
+    x[..N].copy_from_slice(&a[2]);
+    x[N..].copy_from_slice(&a[3]);
+    y[..N].copy_from_slice(&b[2]);
+    y[N..].copy_from_slice(&b[3]);
+    let eq1 = Hash::from_bytes(x) == y;
+
+    x[..N].copy_from_slice(&a[4]);
+    x[N..].fill(0);
+    y[..N].copy_from_slice(&b[4]);
+    y[N..].fill(0);
+    let eq2 = Hash::from_bytes(x) == y;
+
+    eq0 & eq1 & eq2
 }

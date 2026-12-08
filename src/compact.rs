@@ -13,7 +13,7 @@ use crate::one_time::{verify_core, wots_pk_single, wots_sign_single};
 use crate::params::{
     COMPACT_CACHE_MIN_H, COMPACT_CACHE_SLOTS, COMPACT_CACHE_SUB_LEAVES, CTX_PUBLIC_SEED, FORS_K, H_L0, H_L1, H_L2, HtCoords, IMPRINT_LEN, L2_LEAVES, N,
     PublicKey, SALT_LEN, SEED_LEN, SecretKey, TOP_LOW_H, WAVE_OFFS, WIRE_CKPTS_OFF, WIRE_CTR_F_OFF, WIRE_CTR_W_OFF, WIRE_SALT_OFF, WIRE_WOTS_OFF,
-    WOTS_LAYER_LEN, derive_key, ensure_init, expand_pub_key, first_n, t_ht_node, top_heap_slot,
+    WOTS_LAYER_LEN, ct_eq_32, derive_key, ensure_init, expand_pub_key, first_n, t_ht_node, top_heap_slot,
 };
 use crate::{ImprintError, SignetId, Sink};
 
@@ -102,12 +102,27 @@ impl CompactSignet {
         SignetId::from_pk(self.pk)
     }
 
-    /// Sign an in-memory `message` into `out` using caller-supplied `opt_rand` (32 B fresh CSPRNG
-    /// entropy, or `[0u8; 32]` for deterministic hedged signing) and a reader for the `16 KiB`
-    /// top-layer cache (`h = 7..=16`).
+    /// Sign an in-memory `message` into `out` using caller-supplied `opt_rand` and a reader for the
+    /// `16 KiB` top-layer cache (`h = 7..=16`).
     ///
-    /// Pass `None` for `read_cache_node` only in test environments; in production pass the Flash
-    /// cache reader so layer-2 signing recomputes only 128 leaves instead of 65,536.
+    /// Per `BLINCS_SPEC.tex` §5.2 R2, production callers must draw 32 fresh bytes for `opt_rand`
+    /// from a 256-bit-strength cryptographic RBG on every signing call and abort on any RNG error
+    /// or incomplete fill (fixed `opt_rand` values are reserved for deterministic conformance test
+    /// vectors). `read_cache_node` reads the persisted Flash cache so layer-2 signing recomputes
+    /// only 128 leaves instead of 65,536.
+    ///
+    /// **Crash-Only contract:** `imprint_into` writes directly into `out` to minimize embedded
+    /// stack RAM and panics if the `h = 7` cache check, `glitch-hardening` check, or pre-release
+    /// `verify_core` fails. Build with `panic = "abort"` and never wrap signing in
+    /// `std::panic::catch_unwind` (or `AssertUnwindSafe`) to inspect `out` after a panic:
+    ///
+    /// ```compile_fail
+    /// use blincs::{CompactSignet, IMPRINT_LEN};
+    ///
+    /// fn cannot_catch_unwind(sk: &CompactSignet, out: &mut [u8; IMPRINT_LEN]) {
+    ///     let _ = std::panic::catch_unwind(|| sk.imprint_into(&[0u8; 32], b"hi", |_| [0u8; 16], out));
+    /// }
+    /// ```
     pub fn imprint_into(&self, opt_rand: &[u8; 32], message: &[u8], read_cache_node: impl Fn(usize) -> [u8; N], out: &mut [u8; IMPRINT_LEN]) {
         let vk = self.pk.vk_bytes();
         let k_salt = self.sk.derive_k_salt(&vk, opt_rand);
@@ -136,7 +151,7 @@ impl CompactSignet {
         let Some(recheck) = hash_message_with_recheck(&k_1, &k_salt, &feed).map_err(ImprintError::Producer)? else {
             return Err(ImprintError::StreamTooLong);
         };
-        if len1 != recheck.total_bytes || r != recheck.recheck_salt {
+        if len1 != recheck.total_bytes || !ct_eq_32(&r, &recheck.recheck_salt) {
             return Err(ImprintError::StreamChanged);
         }
         self.sign_from_r_mu(&r, &recheck.digest, &read_cache_node, out);

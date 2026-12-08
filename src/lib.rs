@@ -84,7 +84,7 @@ use one_time::verify_core;
 use one_time::{TopCache, build_top_cache, pack_wave_major_wire, sign_hypertree_host};
 #[cfg(feature = "std")]
 use params::{CTX_GENERATE_SIGNET, CTX_PUBLIC_SEED, HtCoords, SecretKey, derive_key, expand_pub_key, first_n};
-use params::{N, PublicKey, SALT_LEN, WIRE_SALT_OFF, ensure_init};
+use params::{N, PublicKey, SALT_LEN, WIRE_SALT_OFF, ct_eq_32, ensure_init};
 #[cfg(feature = "std")]
 use std::io;
 
@@ -265,11 +265,7 @@ impl SignetId {
 
 impl PartialEq for SignetId {
     fn eq(&self, other: &Self) -> bool {
-        let mut diff = 0u8;
-        for i in 0..SIGNET_ID_LEN {
-            diff |= self.bytes[i] ^ other.bytes[i];
-        }
-        diff == 0
+        ct_eq_32(&self.bytes, &other.bytes)
     }
 }
 
@@ -344,6 +340,10 @@ impl Signet {
     }
 
     /// Sign an in-memory `message` with hedged randomness from `randomness`.
+    ///
+    /// **Crash-Only contract:** signing panics immediately on an OS CSPRNG error, a pre-release
+    /// `verify_core` mismatch, or a `glitch-hardening` pass mismatch. Build production signers
+    /// with `panic = "abort"` and never wrap signing in `std::panic::catch_unwind`.
     pub fn imprint(&self, randomness: &Randomness, message: &[u8]) -> Imprint {
         let opt_rand = randomness.draw();
         self.imprint_with_opt_rand(&opt_rand, message)
@@ -362,7 +362,7 @@ impl Signet {
         let Some(recheck) = hash_message_with_recheck(&k_1, &k_salt, &feed).map_err(ImprintError::Producer)? else {
             return Err(ImprintError::StreamTooLong);
         };
-        if len1 != recheck.total_bytes || r != recheck.recheck_salt {
+        if len1 != recheck.total_bytes || !ct_eq_32(&r, &recheck.recheck_salt) {
             return Err(ImprintError::StreamChanged);
         }
         Ok(self.sign_from_r_mu(&r, &recheck.digest))

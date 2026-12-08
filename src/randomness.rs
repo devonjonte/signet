@@ -60,7 +60,7 @@ pub(crate) fn read_os_randomness() -> io::Result<[u8; 32]> {
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        compile_error!("signet `std` requires Linux (`getrandom(2)`) or macOS (`getentropy(2)`); for bare-metal targets build with `default-features = false`")
+        compile_error!("blincs `std` requires Linux (`getrandom(2)`) or macOS (`getentropy(2)`); for bare-metal targets build with `default-features = false`")
     }
 }
 
@@ -117,7 +117,7 @@ pub(crate) fn read_exact_seed(file: &mut impl Read) -> io::Result<[u8; SEED_FILE
         }
     }
     if filled != SEED_FILE_LEN {
-        return Err(io::Error::new(ErrorKind::InvalidData, "Signet randomness state file must be exactly 32 bytes"));
+        return Err(io::Error::new(ErrorKind::InvalidData, "BLINCS randomness state file must be exactly 32 bytes"));
     }
     Ok(buf[..SEED_FILE_LEN].try_into().unwrap())
 }
@@ -139,25 +139,25 @@ fn open_private_regular_file(path: &Path) -> io::Result<File> {
     let file = {
         use std::os::unix::fs::OpenOptionsExt;
         OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(path).map_err(|e| {
-            if e.raw_os_error() == Some(ELOOP) { io::Error::new(ErrorKind::InvalidInput, "Signet randomness state path must not be a symlink") } else { e }
+            if e.raw_os_error() == Some(ELOOP) { io::Error::new(ErrorKind::InvalidInput, "BLINCS randomness state path must not be a symlink") } else { e }
         })?
     };
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let file = {
         if fs::symlink_metadata(path)?.file_type().is_symlink() {
-            return Err(io::Error::new(ErrorKind::InvalidInput, "Signet randomness state path must not be a symlink"));
+            return Err(io::Error::new(ErrorKind::InvalidInput, "BLINCS randomness state path must not be a symlink"));
         }
         File::open(path)?
     };
     let meta = file.metadata()?;
     if !meta.file_type().is_file() {
-        return Err(io::Error::new(ErrorKind::InvalidInput, "Signet randomness state path must be a regular file"));
+        return Err(io::Error::new(ErrorKind::InvalidInput, "BLINCS randomness state path must be a regular file"));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         if meta.permissions().mode() & 0o077 != 0 {
-            return Err(io::Error::new(ErrorKind::PermissionDenied, "Signet randomness state file must have no group or world permission bits"));
+            return Err(io::Error::new(ErrorKind::PermissionDenied, "BLINCS randomness state file must have no group or world permission bits"));
         }
     }
     Ok(file)
@@ -165,14 +165,14 @@ fn open_private_regular_file(path: &Path) -> io::Result<File> {
 
 fn parent_dir(path: &Path) -> io::Result<&Path> {
     let Some(parent) = path.parent() else {
-        return Err(io::Error::new(ErrorKind::InvalidInput, "Signet randomness state path has no parent directory"));
+        return Err(io::Error::new(ErrorKind::InvalidInput, "BLINCS randomness state path has no parent directory"));
     };
     Ok(if parent.as_os_str().is_empty() { Path::new(".") } else { parent })
 }
 
 fn temp_sibling_path(path: &Path) -> io::Result<PathBuf> {
     let parent = parent_dir(path)?;
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("signet-salt");
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("blincs-salt");
     let nonce = first_n(&read_os_randomness()?);
     let mut suffix = String::with_capacity(2 * N);
     for &b in &nonce {
@@ -212,7 +212,7 @@ struct RatchetState {
 /// replaces the file with a new 32-byte successor). One `Randomness` handle can be shared across
 /// threads via `Arc` or `&`.
 ///
-/// On every signing call, Signet draws 32 fresh bytes from the OS CSPRNG (panicking if the OS
+/// On every signing call, `blincs` draws 32 fresh bytes from the OS CSPRNG (panicking if the OS
 /// reports an error), mixes them into a ratcheting in-memory key (overwriting the key on every
 /// draw for forward secrecy), and derives per-signature randomness. Re-initialize via
 /// [`Randomness::initialize`] in child processes after `fork()` or after restoring a VM snapshot.
@@ -297,13 +297,13 @@ impl Randomness {
     }
 
     pub(crate) fn draw_with_os(&self, os_result: io::Result<[u8; 32]>) -> [u8; 32] {
-        let os_bytes = os_result.expect("Signet: OS cryptographic randomness failed");
+        let os_bytes = os_result.expect("BLINCS: OS cryptographic randomness failed");
         self.ratchet_draw(false, os_bytes)
     }
 
     /// Draw a fresh 32-byte per-imprint `opt_rand` by mixing fresh OS cryptographic randomness
     /// into the fast-key-erasure ratcheting `run_key`. Panics fail-closed if the OS RNG fails
-    /// (`BLINCS_SPEC.pdf` §5 item 3).
+    /// (`BLINCS_SPEC.tex` §5.2 R2).
     pub(crate) fn draw(&self) -> [u8; 32] {
         self.draw_with_os(read_os_randomness())
     }

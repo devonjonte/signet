@@ -133,7 +133,7 @@ impl Write for Sink<'_> {
     }
 }
 
-/// Hash a raw message slice `M` directly under 32-byte key `key` (`H_SALT` or `H_MSG`, `BLINCS_SPEC.pdf` §2).
+/// Hash a raw message slice `M` directly under 32-byte key `key` (`H_SALT` or `H_MSG`, `BLINCS_SPEC.tex` §2).
 pub(crate) fn hash_message_slice(key: &[u8; 32], message: &[u8]) -> [u8; 32] {
     ensure_init();
     #[cfg(feature = "std")]
