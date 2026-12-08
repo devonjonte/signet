@@ -191,7 +191,11 @@ impl SignetId {
         r.copy_from_slice(&sig[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN]);
         let kv_th = TreeHasher::new(Mode::Keyed(&self.bytes)).on_this_core();
         let k_1 = *kv_th.compress_at(&r, t_k_1()).as_bytes();
-        let mu = *convenience::hash_with(Mode::Keyed(&k_1), message).as_bytes();
+        let mu = if message.len() <= 64 {
+            *TreeHasher::new(Mode::Keyed(&k_1)).on_this_core().compress_at(message, 0).as_bytes()
+        } else {
+            *convenience::hash_with(Mode::Keyed(&k_1), message).as_bytes()
+        };
         if self.verify_slice_from_mu(&kv_th, &mu, sig) { Ok(()) } else { Err(InvalidImprint) }
     }
 
@@ -458,7 +462,7 @@ fn stream_merkle_waves<E>(
     Ok([cur[16], cur[17], cur[18], cur[19]])
 }
 
-#[inline(never)]
+#[cfg_attr(target_arch = "arm", inline(never))]
 #[allow(clippy::type_complexity)]
 fn verify_phase1_slice(
     pub_th: &TreeHasher,
@@ -670,7 +674,7 @@ fn verify_wots_slice(pub_th: &TreeHasher, gi: &[u32; HT_LAYERS], digits: &[[u8; 
     ht_leaves
 }
 
-#[inline(never)]
+#[cfg_attr(target_arch = "arm", inline(never))]
 #[allow(clippy::too_many_arguments)]
 fn verify_merkle_waves_slice(
     pub_th: &TreeHasher,
