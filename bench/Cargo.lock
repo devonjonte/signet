@@ -4,72 +4,35 @@ version = 4
 
 [[package]]
 name = "blake3-servil-core"
-version = "0.13.0+2ad2359fe4811f3c4cd8d11d3fd25dac7e30e8df"
+version = "0.17.0+968b9db7b7d6c46bd3c50d5bea9b2d32b3f27a33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bca9e3f552cef6f98aa61b2b24cb96b994260fc62fadef6bb1f2b730685f0f7c"
+checksum = "a87dc4716cea0fd19badb111fb6fd9f7869b9d232ad9c752a258e7a43c92b71c"
 dependencies = [
  "blake3-servil-version",
 ]
 
 [[package]]
 name = "blake3-servil-version"
-version = "0.13.0+2ad2359fe4811f3c4cd8d11d3fd25dac7e30e8df"
+version = "0.17.0+968b9db7b7d6c46bd3c50d5bea9b2d32b3f27a33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "abae203947816a677e8d17532a06120aecc57bdf9bb7a2f82cfb674b31d33532"
+checksum = "956a3e53e4339fde51cb12bbcd38c79d6eed15ad0c304544bd2e0c46172b4181"
 
 [[package]]
-name = "cfg-if"
-version = "1.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+name = "blincs"
+version = "0.1.0"
+dependencies = [
+ "blake3-servil-core",
+]
+
+[[package]]
+name = "blincs-bench"
+version = "0.0.0"
+dependencies = [
+ "blincs",
+ "clocks",
+]
 
 [[package]]
 name = "clocks"
 version = "0.1.0"
 source = "git+https://github.com/servil-software-factory/bench-hashes?rev=cade30fdb71682719f5fa3e586ff96146ae9fc25#cade30fdb71682719f5fa3e586ff96146ae9fc25"
-
-[[package]]
-name = "constant_time_eq"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
-
-[[package]]
-name = "getrandom"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
-dependencies = [
- "cfg-if",
- "libc",
- "r-efi",
-]
-
-[[package]]
-name = "libc"
-version = "0.2.191"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
-
-[[package]]
-name = "r-efi"
-version = "6.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
-
-[[package]]
-name = "signet"
-version = "0.1.0"
-dependencies = [
- "blake3-servil-core",
- "constant_time_eq",
- "getrandom",
-]
-
-[[package]]
-name = "signet-bench"
-version = "0.0.0"
-dependencies = [
- "clocks",
- "signet",
-]
