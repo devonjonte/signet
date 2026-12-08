@@ -127,7 +127,7 @@ pub(crate) fn read_exact_seed(file: &mut impl Read) -> io::Result<[u8; SEED_FILE
     any(target_arch = "x86", target_arch = "x86_64", target_arch = "riscv32", target_arch = "riscv64", target_arch = "loongarch64", target_arch = "s390x")
 ))]
 const O_NOFOLLOW: i32 = 0o0040_0000;
-#[cfg(all(target_os = "linux", any(target_arch = "arm", target_arch = "aarch64")))]
+#[cfg(all(target_os = "linux", any(target_arch = "arm", target_arch = "aarch64", target_arch = "powerpc", target_arch = "powerpc64")))]
 const O_NOFOLLOW: i32 = 0o0010_0000;
 #[cfg(target_os = "macos")]
 const O_NOFOLLOW: i32 = 0x0100;
@@ -142,57 +142,43 @@ const O_NOFOLLOW: i32 = 0x0100;
         target_arch = "loongarch64",
         target_arch = "s390x",
         target_arch = "arm",
-        target_arch = "aarch64"
+        target_arch = "aarch64",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
     )
 ))]
 const ELOOP: i32 = 40;
 #[cfg(target_os = "macos")]
 const ELOOP: i32 = 62;
 
-fn open_private_regular_file(path: &Path) -> io::Result<File> {
-    #[cfg(any(
-        target_os = "macos",
-        all(
-            target_os = "linux",
-            any(
-                target_arch = "x86",
-                target_arch = "x86_64",
-                target_arch = "riscv32",
-                target_arch = "riscv64",
-                target_arch = "loongarch64",
-                target_arch = "s390x",
-                target_arch = "arm",
-                target_arch = "aarch64"
-            )
+#[cfg(not(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "loongarch64",
+            target_arch = "s390x",
+            target_arch = "arm",
+            target_arch = "aarch64",
+            target_arch = "powerpc",
+            target_arch = "powerpc64"
         )
-    ))]
+    )
+)))]
+compile_error!(
+    "blincs `std` requires an explicit atomic O_NOFOLLOW + ELOOP ABI definition (Linux on supported arches or macOS); use `default-features = false` for `#![no_std]`"
+);
+
+fn open_private_regular_file(path: &Path) -> io::Result<File> {
     let file = {
         use std::os::unix::fs::OpenOptionsExt;
         OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(path).map_err(|e| {
             if e.raw_os_error() == Some(ELOOP) { io::Error::new(ErrorKind::InvalidInput, "BLINCS randomness state path must not be a symlink") } else { e }
         })?
-    };
-    #[cfg(not(any(
-        target_os = "macos",
-        all(
-            target_os = "linux",
-            any(
-                target_arch = "x86",
-                target_arch = "x86_64",
-                target_arch = "riscv32",
-                target_arch = "riscv64",
-                target_arch = "loongarch64",
-                target_arch = "s390x",
-                target_arch = "arm",
-                target_arch = "aarch64"
-            )
-        )
-    )))]
-    let file = {
-        if fs::symlink_metadata(path)?.file_type().is_symlink() {
-            return Err(io::Error::new(ErrorKind::InvalidInput, "BLINCS randomness state path must not be a symlink"));
-        }
-        File::open(path)?
     };
     let meta = file.metadata()?;
     if !meta.file_type().is_file() {
@@ -274,6 +260,7 @@ impl fmt::Debug for Randomness {
 impl Randomness {
     /// Create a new private 32-byte randomness state file at `path` (`0600` on Unix) durably.
     ///
+    /// Store state files inside a private, non-world-writable directory owned by the signer user.
     /// Fails with `AlreadyExists` if `path` already exists, never overwriting an existing state
     /// file or unrelated path. Stages the complete 32-byte file, syncs it, publishes atomically
     /// via no-replace `hard_link`, removes the staging link, and syncs the parent directory.
@@ -292,15 +279,18 @@ impl Randomness {
         File::open(parent_dir(path)?)?.sync_all()
     }
 
-    /// Read the existing 32-byte state file at `path`, mix it with OS randomness (`getrandom`),
-    /// the process ID, and the monotonic clock, atomically rotate `path` to a fresh 32-byte
-    /// successor via sibling temp file + `rename` (no locks, last-writer-wins under concurrent
-    /// startups), and return the in-memory generator.
+    /// Read the existing 32-byte state file at `path`, mix it with OS randomness (`getrandom` /
+    /// `getentropy`), the process ID, and the monotonic clock, durably and atomically rotate
+    /// `path` to a fresh 32-byte successor via synced sibling temp file + `rename` + parent
+    /// directory `sync_all` (no locks, last-writer-wins under concurrent startups), and return the
+    /// in-memory generator.
     ///
-    /// Rejects missing paths, symlinks, non-regular files, files with group/world permission bits
-    /// (`mode & 0o077 != 0` on Unix), and files whose length is not exactly 32 bytes. Runtime
-    /// rotation prioritizes lock-free atomic replacement over `fsync`; on crash before writeback,
-    /// the prior 32-byte state file remains intact and is re-mixed with fresh OS entropy on restart.
+    /// Store state files inside a private, non-world-writable directory owned by the signer user.
+    /// Rejects missing paths, symlinks (`O_NOFOLLOW`), non-regular files, files with group/world
+    /// permission bits (`mode & 0o077 != 0` on Unix), and files whose length is not exactly 32
+    /// bytes. Because the temp file is synced before `rename` and the parent directory is synced
+    /// afterward, power loss preserves either the complete prior 32-byte seed or the complete new
+    /// 32-byte seed (never a zero-length truncated file).
     pub fn initialize(path: impl AsRef<Path>) -> io::Result<Self> {
         ensure_init();
         let path = path.as_ref();
@@ -312,11 +302,12 @@ impl Randomness {
         let (next_seed, run_key, keygen_key) = expand_pool(&pool);
 
         let tmp = temp_sibling_path(path)?;
-        write_temp_seed(&tmp, &next_seed, false)?;
+        write_temp_seed(&tmp, &next_seed, true)?;
         if let Err(e) = fs::rename(&tmp, path) {
             let _ = fs::remove_file(&tmp);
             return Err(e);
         }
+        File::open(parent_dir(path)?)?.sync_all()?;
 
         Ok(Self { state: Mutex::new(RatchetState { run_key, keygen_key, count: 0 }) })
     }

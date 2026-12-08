@@ -105,6 +105,16 @@ def main():
         run("rustdoc (no_std)", ["cargo", "doc", "--no-default-features", "--no-deps", *patch_args], extra_env={"RUSTDOCFLAGS": "-D warnings"})
         run("nextest", ["cargo", "nextest", "run", "--workspace", *patch_args])
         run("nextest (glitch-hardening)", ["cargo", "nextest", "run", "--workspace", "--features", "glitch-hardening", *patch_args])
+        run(
+            "no_std unit tests (-D warnings)",
+            ["cargo", "test", "--no-default-features", "--lib", *patch_args],
+            extra_env={"RUSTFLAGS": "-D warnings"},
+        )
+        run(
+            "no_std unit tests (glitch-hardening, -D warnings)",
+            ["cargo", "test", "--no-default-features", "--features", "glitch-hardening", "--lib", *patch_args],
+            extra_env={"RUSTFLAGS": "-D warnings"},
+        )
         run("doctests", ["cargo", "test", "--workspace", "--doc", *patch_args])
         if not args.blake3_path and not has_git_patch():
             pkg_allow = ["--allow-dirty"] if args.skip_clean_check else []

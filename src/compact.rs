@@ -5,14 +5,13 @@
 //! same `(seed, opt_rand, message)`.
 
 use crate::coding::find_subset_counter;
-use crate::content::{hash_message_slice, hash_message_with, hash_message_with_recheck};
 use crate::engine::{Dispatch, HashEngine};
 use crate::few_time::fors_sign_compact;
 use crate::one_time::{verify_core, wots_pk_single, wots_sign_single};
 use crate::params::{
     COMPACT_CACHE_MIN_H, COMPACT_CACHE_SLOTS, COMPACT_CACHE_SUB_LEAVES, CTX_PUBLIC_SEED, FORS_K, H_L0, H_L1, H_L2, HtCoords, IMPRINT_LEN, L2_LEAVES, N,
     PK_SEED_LEN, PublicKey, SALT_LEN, SEED_LEN, SecretKey, TOP_LOW_H, WAVE_OFFS, WIRE_CKPTS_OFF, WIRE_CTR_F_OFF, WIRE_CTR_W_OFF, WIRE_PK_SEED_OFF,
-    WIRE_SALT_OFF, WIRE_WOTS_OFF, WOTS_LAYER_LEN, ct_eq_32, derive_key, ensure_init, expand_pub_key, first_pk_seed, t_ht_node, top_heap_slot,
+    WIRE_SALT_OFF, WIRE_WOTS_OFF, WOTS_LAYER_LEN, derive_key, ensure_init, expand_pub_key, first_pk_seed, t_ht_node, top_heap_slot,
 };
 use crate::{ImprintError, SignetId, Sink};
 
@@ -125,11 +124,7 @@ impl CompactSignet {
     /// }
     /// ```
     pub fn imprint_into(&self, opt_rand: &[u8; 32], message: &[u8], read_cache_node: impl Fn(usize) -> [u8; N], out: &mut [u8; IMPRINT_LEN]) {
-        let vk = self.pk.vk_bytes();
-        let k_salt = self.sk.derive_k_salt(&vk, opt_rand);
-        let r = hash_message_slice(&k_salt, message);
-        let k_1 = self.pk.derive_k1(&r);
-        let mu = hash_message_slice(&k_1, message);
+        let (r, mu) = crate::content::derive_r_mu_from_slice(&self.sk, &self.pk, opt_rand, message);
         self.sign_from_r_mu(&r, &mu, &read_cache_node, out);
     }
 
@@ -143,19 +138,8 @@ impl CompactSignet {
         read_cache_node: impl Fn(usize) -> [u8; N],
         out: &mut [u8; IMPRINT_LEN],
     ) -> Result<(), ImprintError<E>> {
-        let vk = self.pk.vk_bytes();
-        let k_salt = self.sk.derive_k_salt(&vk, opt_rand);
-        let Some((r, len1)) = hash_message_with(&k_salt, &feed).map_err(ImprintError::Producer)? else {
-            return Err(ImprintError::StreamTooLong);
-        };
-        let k_1 = self.pk.derive_k1(&r);
-        let Some(recheck) = hash_message_with_recheck(&k_1, &k_salt, &feed).map_err(ImprintError::Producer)? else {
-            return Err(ImprintError::StreamTooLong);
-        };
-        if len1 != recheck.total_bytes || !ct_eq_32(&r, &recheck.recheck_salt) {
-            return Err(ImprintError::StreamChanged);
-        }
-        self.sign_from_r_mu(&r, &recheck.digest, &read_cache_node, out);
+        let (r, mu) = crate::content::derive_r_mu_from_stream(&self.sk, &self.pk, opt_rand, feed)?;
+        self.sign_from_r_mu(&r, &mu, &read_cache_node, out);
         Ok(())
     }
 

@@ -14,10 +14,12 @@
 //! - **Threading & memory:** `Signet` and `Randomness` are `Send + Sync` and run strictly on the
 //!   calling thread (zero background threads). Secret material is not zeroized on drop; it stays
 //!   in process memory until exit.
-//! - **Embedded `#![no_std]`:** disable default features (`default-features = false`) for
-//!   [`CompactSignet`] (`4 KiB` Flash top-tree cache `h = 7..=14`), or use standalone
-//!   `blincs-verify` for verify-only code (`0 B` lookup tables, `#![forbid(unsafe_code)]`,
-//!   single-pass forward-streaming verification).
+//! - **Platform support:** `std` (`Signet`, `Randomness`) supports Linux (`getrandom(2)` +
+//!   `O_NOFOLLOW`) and macOS (`getentropy(2)` + `O_NOFOLLOW`). Embedded `#![no_std]`
+//!   (`default-features = false` for [`CompactSignet`] with `4 KiB` Flash top-tree cache
+//!   `h = 7..=14`, or standalone `blincs-verify` with `0 B` lookup tables, `#![forbid(unsafe_code)]`,
+//!   and single-pass forward-streaming verification) builds on any Rust target including Arm
+//!   Cortex-M33/M55 and WASM.
 //!
 //! Applications needing domain separation across protocols prepend their own protocol tag to the
 //! message bytes. Enable Cargo feature **`glitch-hardening`** (off by default) on physically
@@ -69,8 +71,6 @@ pub use randomness::Randomness;
 
 #[cfg(feature = "std")]
 use coding::find_subset_counter;
-#[cfg(feature = "std")]
-use content::hash_message_with_recheck;
 use content::{hash_message_slice, hash_message_with};
 use core::array::TryFromSliceError;
 use core::error::Error;
@@ -339,27 +339,12 @@ impl Signet {
     /// under `K_salt` to reject concurrent stream mutation).
     pub fn imprint_with<E>(&self, randomness: &Randomness, feed: impl for<'s> Fn(&mut Sink<'s>) -> Result<(), E>) -> Result<Imprint, ImprintError<E>> {
         let opt_rand = randomness.draw();
-        let vk = self.pk.vk_bytes();
-        let k_salt = self.sk.derive_k_salt(&vk, &opt_rand);
-        let Some((r, len1)) = hash_message_with(&k_salt, &feed).map_err(ImprintError::Producer)? else {
-            return Err(ImprintError::StreamTooLong);
-        };
-        let k_1 = self.pk.derive_k1(&r);
-        let Some(recheck) = hash_message_with_recheck(&k_1, &k_salt, &feed).map_err(ImprintError::Producer)? else {
-            return Err(ImprintError::StreamTooLong);
-        };
-        if len1 != recheck.total_bytes || !ct_eq_32(&r, &recheck.recheck_salt) {
-            return Err(ImprintError::StreamChanged);
-        }
-        Ok(self.sign_from_r_mu(&r, &recheck.digest))
+        let (r, mu) = crate::content::derive_r_mu_from_stream(&self.sk, &self.pk, &opt_rand, feed)?;
+        Ok(self.sign_from_r_mu(&r, &mu))
     }
 
     pub(crate) fn imprint_with_opt_rand(&self, opt_rand: &[u8; 32], message: &[u8]) -> Imprint {
-        let vk = self.pk.vk_bytes();
-        let k_salt = self.sk.derive_k_salt(&vk, opt_rand);
-        let r = hash_message_slice(&k_salt, message);
-        let k_1 = self.pk.derive_k1(&r);
-        let mu = hash_message_slice(&k_1, message);
+        let (r, mu) = crate::content::derive_r_mu_from_slice(&self.sk, &self.pk, opt_rand, message);
         self.sign_from_r_mu(&r, &mu)
     }
 

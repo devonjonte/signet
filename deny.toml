@@ -1,0 +1,32 @@
+# Supply-chain dependency policy for BLINCS (`blincs` + `blincs-verify`).
+# Enforced in CI via `cargo deny check`.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+unsound = "all"
+unmaintained = "all"
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+
+[licenses]
+version = 2
+include-dev = true
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "TGPPL-1.0",
+]
+confidence-threshold = 0.8

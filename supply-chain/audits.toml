@@ -1,0 +1,29 @@
+
+# cargo-vet audits file
+
+[criteria.agent-safe-to-deploy]
+description = """
+Reviewed by AI agents (not a human auditor) to the safe-to-deploy standard:
+no serious security vulnerability to production software exposed to adversarial input.
+Does not imply built-in safe-to-deploy, so downstream importers opt in explicitly via criteria-map.
+"""
+implies = "agent-safe-to-run"
+
+[criteria.agent-safe-to-run]
+description = """
+Reviewed by AI agents (not a human auditor) to the safe-to-run standard:
+safe to compile and run in development, test, or build environments.
+Does not imply built-in safe-to-run, so downstream importers opt in explicitly via criteria-map.
+"""
+
+[[audits.blake3-servil-core]]
+who = "John Servil <johnservil@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "0.17.0+968b9db7b7d6c46bd3c50d5bea9b2d32b3f27a33"
+notes = "Published from servil-software-factory/BLAKE3@10bd9188 (tag v0.17.0+blake3-ce013aad...): 394/394 Z3-proved counter-tweak + assembly kernels against Lean 4 BLAKE3 spec, 26/26 long-proofs PASS, 20/20 CI PASS, byte-reproducible .crate SHA-256/BLAKE3 verified, two-family cumulative RC audit PASS (openai/gpt-5.4 + google/gemini-3.1-pro-preview)."
+
+[[audits.blake3-servil-version]]
+who = "John Servil <johnservil@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "0.17.0+968b9db7b7d6c46bd3c50d5bea9b2d32b3f27a33"
+notes = "Single-file version constant crate generated from servil-software-factory/BLAKE3@10bd9188 (tag v0.17.0+blake3-ce013aad...); #![no_std], zero unsafe, zero dependencies, 13/13 release-check.py & dual-family RC audit PASS."

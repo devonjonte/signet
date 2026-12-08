@@ -1,0 +1,11 @@
+
+# cargo-vet config file
+
+[cargo-vet]
+version = "0.10"
+
+[policy.blincs]
+criteria = "agent-safe-to-deploy"
+
+[policy.blincs-verify]
+criteria = "agent-safe-to-deploy"

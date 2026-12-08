@@ -24,22 +24,38 @@ jobs:
           components: rustfmt, clippy
           targets: thumbv8m.main-none-eabihf
 
-      - name: Install cargo-nextest (SHA-256 verified)
+      - name: Install CI tools (SHA-256 + BLAKE3 verified)
+        run: sh tools/ci-tools.sh nextest cargo-deny cargo-vet
+
+      - name: Supply-chain policy (cargo-deny + zero-exemption cargo-vet)
         run: |
-          set -euo pipefail
-          URL="https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz"
-          EXPECTED="d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a"
-          curl -fsSL "$URL" -o /tmp/nextest.tar.gz
-          echo "$EXPECTED  /tmp/nextest.tar.gz" | sha256sum -c -
-          mkdir -p "$HOME/.cargo/bin"
-          tar xzf /tmp/nextest.tar.gz -C "$HOME/.cargo/bin"
-          rm /tmp/nextest.tar.gz
-          cargo nextest --version
+          cargo deny check
+          cargo vet --locked
 
       - name: Run full landing gate (tools/land.py)
-        run: |
-          python3 tools/land.py --skip-clean-check
+        run: python3 tools/land.py --skip-clean-check
 
       - name: Run causal RED->GREEN check on pull requests
         if: github.event_name == 'pull_request'
         run: python3 tools/causal_check.py --base "${{ github.event.pull_request.base.sha }}"
+
+  check-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: stable
+
+      - name: Install cargo-nextest (SHA-256 + BLAKE3 verified)
+        run: sh tools/ci-tools.sh nextest
+
+      - name: Run workspace, glitch-hardening, no_std, and doctests on Apple Silicon macOS
+        run: |
+          cargo nextest run --workspace --locked
+          cargo nextest run --workspace --features glitch-hardening --locked
+          RUSTFLAGS="-D warnings" cargo test --no-default-features --lib --locked
+          cargo test --workspace --doc --locked

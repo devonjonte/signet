@@ -739,7 +739,7 @@ pub(crate) fn verify_wots_all(pub_eng: &HashEngine, gis: &[u32; HT_LAYERS], digi
 
 /// Low-stack WOTS+C verification for 32-bit ARM targets (Cortex-M33/M55): processes each layer
 /// in 16-chain (`256 B` = 4 OTK quad) chunks to keep peak stack RAM tiny.
-#[cfg(any(target_arch = "arm", test))]
+#[cfg(any(target_arch = "arm", all(test, feature = "std")))]
 #[inline(never)]
 pub(crate) fn verify_wots_low_stack(
     pub_eng: &HashEngine,
