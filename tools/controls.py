@@ -98,8 +98,8 @@ CONTROLS = [
     (
         "blincs-verify streaming rejects WOTS+C digit sum != 72",
         "crates/blincs-verify/src/lib.rs",
-        "            if sum != WOTS_SIGMA {\n                return Err(StreamVerifyError::InvalidImprint);\n            }",
-        "            let _ = (sum, WOTS_SIGMA);",
+        "            if wots_digit_sum(&hwots_digests[l]) != WOTS_SIGMA {\n                return Err(StreamVerifyError::InvalidImprint);\n            }",
+        "            let _ = (wots_digit_sum(&hwots_digests[l]), WOTS_SIGMA);",
         "canonical_blincs_0x63_kat_vectors_verify_slice_and_streaming",
         ["-p", "blincs-verify"],
     ),

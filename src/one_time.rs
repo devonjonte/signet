@@ -2,7 +2,7 @@
 //! with `1.0 MiB` cached top layer (`h = 1..=16`), wave-major `[20×7, 19×1, 16×2]` `6,520 B` wire
 //! packing, and zero-copy ping-pong lockstep verification for `BLINCS-128` (`PID = 0x63`).
 
-use crate::coding::{decode_wots_digits, find_wots_counter, parse_subset};
+use crate::coding::{find_wots_counter, parse_subset, unpack_wots_digits, wots_digit_sum};
 use crate::engine::{Dispatch, HashEngine};
 use crate::few_time::fold_h_commit;
 use crate::params::{
@@ -16,9 +16,9 @@ use crate::params::{H_L1, H_L2, HOST_TOP_SLOTS, L2_LEAVES, PublicKey, SALT_LEN, 
 use std::cell::RefCell;
 
 #[cfg(all(feature = "std", target_os = "macos"))]
-const HOST_KG_TILE: usize = 256;
+const HOST_KG_TILE: usize = 64;
 #[cfg(all(feature = "std", not(target_os = "macos")))]
-const HOST_KG_TILE: usize = 128;
+const HOST_KG_TILE: usize = 256;
 
 #[cfg(feature = "std")]
 const MAX_WOTS_TILE: usize = HOST_KG_TILE;
@@ -157,7 +157,6 @@ pub(crate) fn build_top_cache(sk: &SecretKey, pub_key: [u8; 32]) -> TopCache {
     let pub_oc = HashEngine::new(pub_key, Dispatch::OnCore);
     let mut nodes = vec![[0u8; N]; HOST_TOP_SLOTS];
     let mut tile_leaves = vec![[0u8; N]; HOST_KG_TILE];
-    let mut tile_parents = vec![[0u8; N]; HOST_KG_TILE / 2];
 
     WotsTileScratch::with(|sc| {
         for chunk_idx in 0..(L2_LEAVES / HOST_KG_TILE) {
@@ -167,22 +166,20 @@ pub(crate) fn build_top_cache(sk: &SecretKey, pub_key: [u8; 32]) -> TopCache {
             let (pairs, rem) = tile_leaves.as_flattened().as_chunks::<32>();
             assert!(rem.is_empty());
             let base_u = u16::try_from(chunk_idx * (HOST_KG_TILE / 2)).expect("base_u < 32768");
-            pub_bulk.compress_many_32_seq(pairs, t_ht_node(2, 0, 1, base_u), &mut tile_parents);
             let h1_dst = top_heap_slot(1, usize::from(base_u));
-            nodes[h1_dst..h1_dst + HOST_KG_TILE / 2].copy_from_slice(&tile_parents);
+            pub_bulk.compress_many_32_seq(pairs, t_ht_node(2, 0, 1, base_u), &mut nodes[h1_dst..h1_dst + HOST_KG_TILE / 2]);
         }
     });
 
-    let mut next_lvl = vec![[0u8; N]; L2_LEAVES / 4];
     for h in 2..=H_L2 {
         let n_parents = 1usize << (H_L2 - h);
         let child_off = top_heap_slot(h - 1, 0);
         let parent_off = top_heap_slot(h, 0);
-        let (pairs, rem) = nodes[child_off..child_off + 2 * n_parents].as_flattened().as_chunks::<32>();
+        let (parents_buf, children_buf) = nodes.split_at_mut(child_off);
+        let (pairs, rem) = children_buf[..2 * n_parents].as_flattened().as_chunks::<32>();
         assert!(rem.is_empty());
         let eng = if n_parents >= 32 { &pub_bulk } else { &pub_oc };
-        eng.compress_many_32_seq(pairs, t_ht_node(2, 0, u8::try_from(h).expect("h <= 16"), 0), &mut next_lvl[..n_parents]);
-        nodes[parent_off..parent_off + n_parents].copy_from_slice(&next_lvl[..n_parents]);
+        eng.compress_many_32_seq(pairs, t_ht_node(2, 0, u8::try_from(h).expect("h <= 16"), 0), &mut parents_buf[parent_off..parent_off + n_parents]);
     }
     TopCache { nodes }
 }
@@ -244,7 +241,14 @@ fn build_dyn_trees_l0_l1(
     let mut l1_leaves = [[0u8; N]; L1_LEAVES];
 
     WotsTileScratch::with(|sc| {
-        gen_wots_leaves_tile(sc, sk, pub_bulk, 0, tree0 << H_L0, L0_LEAVES, Some(leaf0), Some(prf_l0), &mut l0_a);
+        let l0_base = tree0 << H_L0;
+        let l0_tile = HOST_KG_TILE.min(L0_LEAVES);
+        for chunk in 0..(L0_LEAVES / l0_tile) {
+            let off = chunk * l0_tile;
+            let cap = if leaf0 >= off && leaf0 < off + l0_tile { Some(leaf0 - off) } else { None };
+            let prf_dst = if cap.is_some() { Some(&mut *prf_l0) } else { None };
+            gen_wots_leaves_tile(sc, sk, pub_bulk, 0, l0_base + u32::try_from(off).expect("off < 128"), l0_tile, cap, prf_dst, &mut l0_a[off..off + l0_tile]);
+        }
         let l1_base = tree1 << H_L1;
         let l1_tile = HOST_KG_TILE.min(L1_LEAVES);
         for chunk in 0..(L1_LEAVES / l1_tile) {
@@ -620,11 +624,11 @@ pub(crate) fn verify_core(kv_eng: &HashEngine, vk: &[u8; SIGNET_ID_LEN], mu: &[u
 
     let mut digits = [[0u8; WOTS_LEN]; HT_LAYERS];
     for l in 0..HT_LAYERS {
-        let (d, sum) = decode_wots_digits(&p1_out[FORS_K + l]);
-        if sum != WOTS_SIGMA {
+        let digest = &p1_out[FORS_K + l];
+        if wots_digit_sum(digest) != WOTS_SIGMA {
             return false;
         }
-        digits[l] = d;
+        digits[l] = unpack_wots_digits(digest);
     }
 
     // Phase 2 & 3: Zero-copy ping-pong WOTS+C chains + 4-ary WOTS_OTK (or low-stack ARM path).
