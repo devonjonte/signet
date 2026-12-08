@@ -6,7 +6,7 @@
 //! deterministic reproducibility across implementations.
 
 use crate::engine::HashEngine;
-use crate::params::{CTR_W_LIMIT, FORS_A, FORS_K, FORS_MASK, GRIND_F_MASK, HYPER_MASK, N, WOTS_LEN, WOTS_SIGMA, t_h_subset, t_h_wots};
+use crate::params::{CTR_W_LIMIT, FORS_K, FORS_MASK, GRIND_F_MASK, HYPER_MASK, N, WOTS_LEN, WOTS_SIGMA, t_h_subset, t_h_wots};
 
 /// Decoded `H_SUBSET` challenge: 31-bit hypertree/FORS index `j` and `k = 16` 10-bit FORS leaf indices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,28 +25,28 @@ pub(crate) fn wots_digit_sum(hash16: &[u8; N]) -> u16 {
     u16::try_from(sum).expect("sum of 64 base-4 digits <= 192")
 }
 
+/// Unpack 64 base-4 digits (`0..=3`) from a 16-byte `H_WOTS` digest without summing.
+#[inline]
+pub(crate) fn unpack_wots_digits(hash16: &[u8; N]) -> [u8; WOTS_LEN] {
+    let mut digits = [0u8; WOTS_LEN];
+    for (byte_idx, &b) in hash16.iter().enumerate() {
+        digits[4 * byte_idx] = b & 3;
+        digits[4 * byte_idx + 1] = (b >> 2) & 3;
+        digits[4 * byte_idx + 2] = (b >> 4) & 3;
+        digits[4 * byte_idx + 3] = (b >> 6) & 3;
+    }
+    digits
+}
+
 /// Unpack 64 base-4 digits (`0..=3`) from a 16-byte `H_WOTS` digest and return `(digits, sum)`.
 #[inline]
 pub(crate) fn decode_wots_digits(hash16: &[u8; N]) -> ([u8; WOTS_LEN], u16) {
-    let mut digits = [0u8; WOTS_LEN];
-    let mut sum = 0u16;
-    for (byte_idx, &b) in hash16.iter().enumerate() {
-        let d0 = b & 3;
-        let d1 = (b >> 2) & 3;
-        let d2 = (b >> 4) & 3;
-        let d3 = (b >> 6) & 3;
-        digits[4 * byte_idx] = d0;
-        digits[4 * byte_idx + 1] = d1;
-        digits[4 * byte_idx + 2] = d2;
-        digits[4 * byte_idx + 3] = d3;
-        sum += u16::from(d0) + u16::from(d1) + u16::from(d2) + u16::from(d3);
-    }
-    (digits, sum)
+    (unpack_wots_digits(hash16), wots_digit_sum(hash16))
 }
 
 /// Parse `H_SUBSET` output (`32 B`) if the 8-bit grinding predicate `x0[4] == 0` holds.
 /// Bit layout: `j` (31 b) in `le32(x0[0..4]) & (2^31 - 1)`, `gf` (8 b) in `x0[4]`,
-/// and `16 × 10 = 160` exact bits in `x0[12..32]` (`20` bytes).
+/// and `16 × 10 = 160` exact bits in `x0[12..32]` (`20` bytes = four 5-byte / 40-bit groups).
 #[inline]
 pub(crate) fn parse_subset(x0: &[u8; 32]) -> Option<SubsetChallenge> {
     let gf = u16::from(x0[4]) & GRIND_F_MASK;
@@ -54,16 +54,15 @@ pub(crate) fn parse_subset(x0: &[u8; 32]) -> Option<SubsetChallenge> {
         return None;
     }
     let j = u32::from_le_bytes([x0[0], x0[1], x0[2], x0[3]]) & HYPER_MASK;
+    let mask = u64::from(FORS_MASK);
     let mut fors_idx = [0u16; FORS_K];
-    for (m, slot) in fors_idx.iter_mut().enumerate() {
-        let bit = m * FORS_A;
-        let byte = 12 + (bit >> 3);
-        let shift = bit & 7;
-        let w0 = u32::from(x0[byte]);
-        let w1 = if byte + 1 < 32 { u32::from(x0[byte + 1]) } else { 0 };
-        let w2 = if byte + 2 < 32 { u32::from(x0[byte + 2]) } else { 0 };
-        let val = ((w0 | (w1 << 8) | (w2 << 16)) >> shift) & u32::from(FORS_MASK);
-        *slot = u16::try_from(val).expect("val <= FORS_MASK");
+    for g in 0..4 {
+        let o = 12 + g * 5;
+        let v = u64::from(x0[o]) | (u64::from(x0[o + 1]) << 8) | (u64::from(x0[o + 2]) << 16) | (u64::from(x0[o + 3]) << 24) | (u64::from(x0[o + 4]) << 32);
+        fors_idx[4 * g] = u16::try_from(v & mask).expect("masked <= FORS_MASK");
+        fors_idx[4 * g + 1] = u16::try_from((v >> 10) & mask).expect("masked <= FORS_MASK");
+        fors_idx[4 * g + 2] = u16::try_from((v >> 20) & mask).expect("masked <= FORS_MASK");
+        fors_idx[4 * g + 3] = u16::try_from((v >> 30) & mask).expect("masked <= FORS_MASK");
     }
     Some(SubsetChallenge { j, fors_idx })
 }
@@ -114,9 +113,9 @@ pub(crate) fn find_subset_counter(kv_engine: &HashEngine, mu: &[u8; 32]) -> (u32
 
 /// Find the **normative smallest** `ctr_w < 2^21` whose `H_WOTS` digest sums to `WOTS_SIGMA = 72`.
 pub(crate) fn find_wots_counter(pub_engine: &HashEngine, layer: u8, gi: u32, val: &[u8; N]) -> (u32, [u8; WOTS_LEN]) {
-    // 256 = 8x32 AVX-512 = 8x32 SME2 = 32x8 AVX2 (4 KiB L1D-hot over E[ctr_w] = 829.24).
+    // 128 = 4x32 AVX-512 = 8x16 SME2 = 16x8 AVX2 (2 KiB L1D-hot, halving overshoot over E[ctr_w] = 829.24).
     #[cfg(feature = "std")]
-    const BATCH_U32: u32 = 256;
+    const BATCH_U32: u32 = 128;
     #[cfg(not(feature = "std"))]
     const BATCH_U32: u32 = 16;
     const BATCH: usize = BATCH_U32 as usize;

@@ -250,10 +250,10 @@ impl SignetId {
         let mut ht_leaves = [[0u8; N]; HT_LAYERS];
         for l in 0..HT_LAYERS {
             let l_u8 = u8::try_from(l).expect("l < 3");
-            let (digits, sum) = decode_wots_digits(&hwots_digests[l]);
-            if sum != WOTS_SIGMA {
+            if wots_digit_sum(&hwots_digests[l]) != WOTS_SIGMA {
                 return Err(StreamVerifyError::InvalidImprint);
             }
+            let digits = unpack_wots_digits(&hwots_digests[l]);
             ht_leaves[l] = stream_wots_layer(&pub_th, l_u8, gi[l], &digits, &mut read_exact)?;
         }
 
@@ -516,11 +516,11 @@ fn verify_phase1_slice(
 
     let mut digits = [[0u8; WOTS_LEN]; HT_LAYERS];
     for l in 0..HT_LAYERS {
-        let (d, sum) = decode_wots_digits(&p1_out[FORS_K + l]);
-        if sum != WOTS_SIGMA {
+        let digest = &p1_out[FORS_K + l];
+        if wots_digit_sum(digest) != WOTS_SIGMA {
             return None;
         }
-        digits[l] = d;
+        digits[l] = unpack_wots_digits(digest);
     }
 
     let mut cur_fors = [[0u8; N]; FORS_K];
@@ -859,16 +859,15 @@ fn parse_subset(x0: &[u8; 32]) -> Option<(u32, [u16; FORS_K])> {
         return None;
     }
     let j = u32::from_le_bytes([x0[0], x0[1], x0[2], x0[3]]) & HYPER_MASK;
+    let mask = u64::from(FORS_MASK);
     let mut fors_idx = [0u16; FORS_K];
-    for (m, slot) in fors_idx.iter_mut().enumerate() {
-        let bit = m * FORS_A;
-        let byte = 12 + (bit >> 3);
-        let shift = bit & 7;
-        let w0 = u32::from(x0[byte]);
-        let w1 = if byte + 1 < 32 { u32::from(x0[byte + 1]) } else { 0 };
-        let w2 = if byte + 2 < 32 { u32::from(x0[byte + 2]) } else { 0 };
-        let val = ((w0 | (w1 << 8) | (w2 << 16)) >> shift) & u32::from(FORS_MASK);
-        *slot = u16::try_from(val).expect("val <= FORS_MASK");
+    for g in 0..4 {
+        let o = 12 + g * 5;
+        let v = u64::from(x0[o]) | (u64::from(x0[o + 1]) << 8) | (u64::from(x0[o + 2]) << 16) | (u64::from(x0[o + 3]) << 24) | (u64::from(x0[o + 4]) << 32);
+        fors_idx[4 * g] = u16::try_from(v & mask).expect("masked <= FORS_MASK");
+        fors_idx[4 * g + 1] = u16::try_from((v >> 10) & mask).expect("masked <= FORS_MASK");
+        fors_idx[4 * g + 2] = u16::try_from((v >> 20) & mask).expect("masked <= FORS_MASK");
+        fors_idx[4 * g + 3] = u16::try_from((v >> 30) & mask).expect("masked <= FORS_MASK");
     }
     Some((j, fors_idx))
 }
@@ -887,21 +886,23 @@ fn ht_coords(j: u32) -> ([u32; HT_LAYERS], [u32; HT_LAYERS], [u16; HT_LAYERS]) {
 }
 
 #[inline]
-fn decode_wots_digits(hash16: &[u8; N]) -> ([u8; WOTS_LEN], u16) {
+fn wots_digit_sum(hash16: &[u8; N]) -> u16 {
+    let lo = u64::from_le_bytes([hash16[0], hash16[1], hash16[2], hash16[3], hash16[4], hash16[5], hash16[6], hash16[7]]);
+    let hi = u64::from_le_bytes([hash16[8], hash16[9], hash16[10], hash16[11], hash16[12], hash16[13], hash16[14], hash16[15]]);
+    let sum = lo.count_ones() + hi.count_ones() + (lo & 0xAAAA_AAAA_AAAA_AAAA).count_ones() + (hi & 0xAAAA_AAAA_AAAA_AAAA).count_ones();
+    u16::try_from(sum).expect("sum of 64 base-4 digits <= 192")
+}
+
+#[inline]
+fn unpack_wots_digits(hash16: &[u8; N]) -> [u8; WOTS_LEN] {
     let mut digits = [0u8; WOTS_LEN];
-    let mut sum = 0u16;
     for (byte_idx, &b) in hash16.iter().enumerate() {
-        let d0 = b & 3;
-        let d1 = (b >> 2) & 3;
-        let d2 = (b >> 4) & 3;
-        let d3 = (b >> 6) & 3;
-        digits[4 * byte_idx] = d0;
-        digits[4 * byte_idx + 1] = d1;
-        digits[4 * byte_idx + 2] = d2;
-        digits[4 * byte_idx + 3] = d3;
-        sum += u16::from(d0) + u16::from(d1) + u16::from(d2) + u16::from(d3);
+        digits[4 * byte_idx] = b & 3;
+        digits[4 * byte_idx + 1] = (b >> 2) & 3;
+        digits[4 * byte_idx + 2] = (b >> 4) & 3;
+        digits[4 * byte_idx + 3] = (b >> 6) & 3;
     }
-    (digits, sum)
+    digits
 }
 
 #[inline]
