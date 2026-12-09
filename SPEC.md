@@ -10,7 +10,7 @@
 |---|---|
 | Suite identifier | `BLINCS-BLAKE3-q1e9-128-w4c72-f16a10-t4-7-8-16` |
 | Protocol identifier byte (`PID`) | `0x63` (`0x60`/`0x62` retired; `0x61` allocated to BonsaiX) |
-| Signing budget ($q_s$) & multi-user security | $q_s = 10^9$ signatures/keypair, $U = 10^{15}$ concurrent users ($10^{24}$ total signatures): exact-rational **`130.98` bits** at $U = 10^{15}$, `133.25` bits at $U = 2^{40}$, `141.77` bits at $U = 1$; gradual overrun safety `116.53` b at $10^{10}$ (`10×`), `76.88` b at $10^{11}$ (`100×`) |
+| Signing budget ($q_s$) & multi-user security | $q_s = 10^9$ signatures/keypair, $U = 10^{15}$ concurrent users ($10^{24}$ total signatures): exact-rational **`130.77` bits** at $U = 10^{15}$, `133.07` bits at $U = 2^{40}$, `141.77` bits at $U = 1$; gradual overrun floor `116.4` b at $10^{10}$ (`10×`), `76.8` b at $10^{11}$ (`100×`) |
 | Public node, chain state, forest leaf secret width ($n$) | `16` bytes (`128` bits) |
 | Secret seed $S$, verifying key $v = K_V$, salt $R$, `opt_rand`, digest $\mu$, subset digest $X_0$ width ($\kappa$) | `32` bytes (`256` bits) |
 | Public seed `pk_seed` (carried in every signature, bound via $K_V$) | `24` bytes (`192` bits; $U = 10^{15}$ birthday collision $2^{-93.3}$) |
@@ -124,4 +124,4 @@ Additionally, raw message hashing uses `H_SALT`: `Keyed(K_salt, M) -> R (32 B)` 
 
 ## 7. Conformance Test Vectors
 
-Canonical test vectors in `test_vectors/blincs_0x63_kat.json` (`SHA-256: 7f155069d19f0be57db545e6ff30df30401f26f9434b65ffaf41010d835b0295`, `BLAKE3: 35bd7794043fbed687de89f34075d6f596288c3d44bee535821af924e45c5694`) pin `vk = K_V`, `pk_seed`, and full 6,520-byte deterministic signatures across `Signet`, `CompactSignet`, `blincs-verify` (slice + streaming), pure-Python `reference/blincs.py`, and independent C11 alongside 78 negative tamper & canonicality checks (`ctr_w >= 2^21`, non-canonical sum, `pk_seed` flip, checkpoint mismatch, leaf/WOTS/Merkle bit flips).
+Canonical test vectors in `test_vectors/blincs_0x63_kat.json` (`SHA-256: 7f155069d19f0be57db545e6ff30df30401f26f9434b65ffaf41010d835b0295`, `BLAKE3: 35bd7794043fbed687de89f34075d6f596288c3d44bee535821af924e45c5694`) pin `vk = K_V`, `pk_seed`, and full 6,520-byte deterministic signatures across `Signet`, `CompactSignet`, `blincs-verify` (slice + streaming), pure-Python `reference/blincs.py`, and independent C11 alongside all 93 normative §6.3 negative tamper & canonicality checks (`ctr_w >= 2^21` before hashing `M`, non-canonical sum, `pk_seed` flips, checkpoint mismatches, and 22 wire offsets per vector, plus extra `vk[31]` flips = 96 checks total).

@@ -4,7 +4,7 @@
 Runs every check required before pushing or merging:
   - clean working tree (unless --skip-clean-check)
   - Python BLAKE3 official 35-vector check
-  - BLINCS-128 (PID = 0x63) canonical KAT digests (SHA-256 + BLAKE3) and Python oracle (3 vectors + 78 negative cases)
+  - BLINCS-128 (PID = 0x63) canonical KAT digests (SHA-256 + BLAKE3) and Python oracle (3 vectors + all 93 §6.3 negative cases)
   - shipped-code safety counts + self-test (0 unsafe outside randomness.rs, 0 debug_assert!, 0 truncation allows, 0 Drop)
   - static domain separation + SPEC.md table & SecretKey boundary check (tools/domain_sep.py)
   - cargo fetch --locked + Cargo.lock BLAKE3 & SHA-256 hashsets
@@ -85,7 +85,7 @@ def main():
 
     run("BLAKE3 official test vectors (Python)", [sys.executable, "reference/blake3.py"])
     check_kat_digests()
-    run("BLINCS-128 (0x63) canonical KAT + 78 negative cases (Python)", [sys.executable, "reference/blincs.py", "test_vectors/blincs_0x63_kat.json"])
+    run("BLINCS-128 (0x63) canonical KAT + 93+ negative cases (Python)", [sys.executable, "reference/blincs.py", "test_vectors/blincs_0x63_kat.json"])
     run("Shipped-code safety counts", [sys.executable, "tools/counts.py"])
     run("Shipped-code safety counts self-test", [sys.executable, "tools/counts.py", "--self-test"])
     run("Static domain separation & SecretKey boundary", [sys.executable, "tools/domain_sep.py"])

@@ -306,22 +306,30 @@ impl SignetId {
 
     /// Verify a raw `6,520 B` wire signature over an in-memory `message`.
     pub fn verify_bytes(&self, message: &[u8], sig: &[u8; IMPRINT_LEN]) -> Result<(), InvalidImprint> {
+        let Some(ctr_w) = parse_ctr_w(sig) else {
+            return Err(InvalidImprint);
+        };
         let mut r = [0u8; SALT_LEN];
         r.copy_from_slice(&sig[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN]);
         let kv_th = TreeHasher::new(Mode::Keyed(&self.bytes)).on_this_core();
         let k_1 = *kv_th.compress_at(&r, t_k_1()).as_bytes();
         let mu = hash_message_slice(&k_1, message);
-        if self.verify_slice_from_mu(&kv_th, &mu, sig) { Ok(()) } else { Err(InvalidImprint) }
+        if self.verify_slice_from_mu(&kv_th, &mu, &ctr_w, sig) { Ok(()) } else { Err(InvalidImprint) }
     }
 
     /// Verify a `6,520 B` wire signature (`&[u8; IMPRINT_LEN]` or `&blincs::Imprint`) over a
     /// streamed message in a single forward pass.
+    ///
+    /// Out-of-range WOTS+C counters (`ctr_w[l] >= 2^21`) are rejected before invoking `feed`.
     pub fn verify_with<E, S: Borrow<[u8; IMPRINT_LEN]> + ?Sized>(
         &self,
         sig: &S,
         mut feed: impl for<'s> FnMut(&mut VerifySink<'s>) -> Result<(), E>,
     ) -> Result<(), VerifyError<E>> {
         let sig = sig.borrow();
+        let Some(ctr_w) = parse_ctr_w(sig) else {
+            return Err(VerifyError::InvalidImprint);
+        };
         let mut r = [0u8; SALT_LEN];
         r.copy_from_slice(&sig[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN]);
         let kv_th = TreeHasher::new(Mode::Keyed(&self.bytes)).on_this_core();
@@ -333,7 +341,7 @@ impl SignetId {
             return Err(VerifyError::StreamTooLong);
         }
         let mu = *hasher.finalize().as_bytes();
-        if self.verify_slice_from_mu(&kv_th, &mu, sig) { Ok(()) } else { Err(VerifyError::InvalidImprint) }
+        if self.verify_slice_from_mu(&kv_th, &mu, &ctr_w, sig) { Ok(()) } else { Err(VerifyError::InvalidImprint) }
     }
 
     /// Single-pass forward-streaming verification consuming the `6,520 B` signature strictly
@@ -341,10 +349,11 @@ impl SignetId {
     /// the message once through [`VerifySink`] (with `K_1` bound internally so callers cannot hash
     /// unkeyed or with the wrong BLAKE3 mode).
     ///
-    /// **Early return on invalid input:** fail-fast checks (`parse_subset`, `ctr_w >= 2^21`, and
-    /// WOTS+C digit sum `!= 72`) may return `Err(StreamVerifyError::InvalidImprint)` after reading
-    /// only `136 B` or `392 B` without consuming all `6,520` bytes. Framed transport callers should
-    /// drain or close the stream on error.
+    /// **Early return on invalid input:** fail-fast checks (`ctr_w >= 2^21` before invoking
+    /// `feed_message`, `parse_subset`, and WOTS+C digit sum `!= 72`) may return
+    /// `Err(StreamVerifyError::InvalidImprint)` after reading only `136 B` or `392 B` without
+    /// consuming all `6,520` bytes. Framed transport callers should drain or close the stream on
+    /// error.
     pub fn verify_streaming<E>(
         &self,
         mut read_exact: impl FnMut(&mut [u8]) -> Result<(), E>,
@@ -353,6 +362,9 @@ impl SignetId {
         // 1. Read 136 B header [R(32) | pk_seed(24) | ctr_f(4) | ctr_w(12) | ckpts(64)].
         let mut hdr = [0u8; HEADER_LEN];
         read_exact(&mut hdr).map_err(StreamVerifyError::Reader)?;
+        let Some(ctr_w) = parse_ctr_w(&hdr) else {
+            return Err(StreamVerifyError::InvalidImprint);
+        };
         let mut r = [0u8; SALT_LEN];
         r.copy_from_slice(&hdr[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN]);
 
@@ -373,14 +385,6 @@ impl SignetId {
         };
         let (gi, tree, leaf) = ht_coords(j);
 
-        let mut ctr_w = [0u32; HT_LAYERS];
-        for (l, slot) in ctr_w.iter_mut().enumerate() {
-            let off = WIRE_CTR_W_OFF + l * 4;
-            *slot = u32::from_le_bytes([hdr[off], hdr[off + 1], hdr[off + 2], hdr[off + 3]]);
-            if *slot >= CTR_W_LIMIT {
-                return Err(StreamVerifyError::InvalidImprint);
-            }
-        }
         let mut ckpts = [[0u8; N]; CKPT_COUNT];
         for (c, slot) in ckpts.iter_mut().enumerate() {
             let off = WIRE_CKPTS_OFF + c * N;
@@ -422,11 +426,14 @@ impl SignetId {
     /// under `K_salt` across two passes and cannot replay the caller's stream a third time.
     #[doc(hidden)]
     pub fn __verify_prehashed_mu(&self, mu: &[u8; 32], sig: &[u8; IMPRINT_LEN]) -> bool {
+        let Some(ctr_w) = parse_ctr_w(sig) else {
+            return false;
+        };
         let kv_th = TreeHasher::new(Mode::Keyed(&self.bytes)).on_this_core();
-        self.verify_slice_from_mu(&kv_th, mu, sig)
+        self.verify_slice_from_mu(&kv_th, mu, &ctr_w, sig)
     }
 
-    fn verify_slice_from_mu(&self, kv_th: &TreeHasher, mu: &[u8; 32], sig: &[u8; IMPRINT_LEN]) -> bool {
+    fn verify_slice_from_mu(&self, kv_th: &TreeHasher, mu: &[u8; 32], ctr_w: &[u32; HT_LAYERS], sig: &[u8; IMPRINT_LEN]) -> bool {
         let ctr_f = u32::from_le_bytes([sig[WIRE_CTR_F_OFF], sig[WIRE_CTR_F_OFF + 1], sig[WIRE_CTR_F_OFF + 2], sig[WIRE_CTR_F_OFF + 3]]);
         let x0 = *kv_th.compress_at(mu, t_h_subset(ctr_f)).as_bytes();
         let Some((j, fors_idx)) = parse_subset(&x0) else {
@@ -434,14 +441,6 @@ impl SignetId {
         };
         let (gi, tree, leaf) = ht_coords(j);
 
-        let mut ctr_w = [0u32; HT_LAYERS];
-        for (l, slot) in ctr_w.iter_mut().enumerate() {
-            let off = WIRE_CTR_W_OFF + l * 4;
-            *slot = u32::from_le_bytes([sig[off], sig[off + 1], sig[off + 2], sig[off + 3]]);
-            if *slot >= CTR_W_LIMIT {
-                return false;
-            }
-        }
         let mut ckpts = [[0u8; N]; CKPT_COUNT];
         for (c, slot) in ckpts.iter_mut().enumerate() {
             let off = WIRE_CKPTS_OFF + c * N;
@@ -451,7 +450,7 @@ impl SignetId {
         let pub_key = expand_pub_key(&sig[WIRE_PK_SEED_OFF..WIRE_PK_SEED_OFF + PK_SEED_LEN]);
         let pub_th = TreeHasher::new(Mode::Keyed(&pub_key)).on_this_core();
 
-        let Some((mut cur_fors, digits)) = verify_phase1_slice(&pub_th, j, &fors_idx, &gi, &ctr_w, &ckpts, sig) else {
+        let Some((mut cur_fors, digits)) = verify_phase1_slice(&pub_th, j, &fors_idx, &gi, ctr_w, &ckpts, sig) else {
             return false;
         };
 
@@ -462,6 +461,19 @@ impl SignetId {
         let computed_vk = *pub_th.compress_at(&cur_l2_hi, t_k_v()).as_bytes();
         ct_eq_4_nodes_and_vk(&[computed_val0, cur_l0, cur_l1, cur_l2_lo], &ckpts, &computed_vk, &self.bytes)
     }
+}
+
+#[inline]
+fn parse_ctr_w(hdr: &[u8]) -> Option<[u32; HT_LAYERS]> {
+    let mut ctr_w = [0u32; HT_LAYERS];
+    for (l, slot) in ctr_w.iter_mut().enumerate() {
+        let off = WIRE_CTR_W_OFF + l * 4;
+        *slot = u32::from_le_bytes([hdr[off], hdr[off + 1], hdr[off + 2], hdr[off + 3]]);
+        if *slot >= CTR_W_LIMIT {
+            return None;
+        }
+    }
+    Some(ctr_w)
 }
 
 type StreamPhase1Out = ([[u8; N]; FORS_K], [[u8; N]; HT_LAYERS]);

@@ -1,6 +1,6 @@
 use blake3_servil_core::throughput::TreeHasher;
 use blake3_servil_core::{Mode, convenience};
-use blincs_verify::{IMPRINT_LEN, InvalidImprint, PID, SIGNET_ID_LEN, SUITE_NAME, SignetId, StreamVerifyError};
+use blincs_verify::{IMPRINT_LEN, InvalidImprint, PID, SIGNET_ID_LEN, SUITE_NAME, SignetId, StreamVerifyError, VerifyError};
 
 fn hex_decode(hex: &str) -> Vec<u8> {
     assert_eq!(hex.len() % 2, 0);
@@ -160,9 +160,31 @@ fn canonical_blincs_0x63_kat_vectors_verify_slice_and_streaming() {
         let mut bad_ctr_w_lim = sig;
         bad_ctr_w_lim[60..64].copy_from_slice(&(1u32 << 21).to_le_bytes());
         assert_eq!(id.verify(&msg, &bad_ctr_w_lim), Err(InvalidImprint));
-        let (err, read) = verify_stream(&id, &msg, &bad_ctr_w_lim).unwrap_err();
-        assert_eq!(err, StreamVerifyError::InvalidImprint);
-        assert!(read <= 136);
+        // Must reject ctr_w >= 2^21 before hashing M (never invokes message producer).
+        let mut fed = false;
+        assert_eq!(
+            id.verify_with(&bad_ctr_w_lim, |_sink| -> Result<(), ()> {
+                fed = true;
+                Ok(())
+            }),
+            Err(VerifyError::InvalidImprint)
+        );
+        assert!(!fed, "verify_with must reject ctr_w >= 2^21 before invoking feed");
+        let mut cur_lim = 0usize;
+        let res_lim: Result<(), StreamVerifyError<&'static str>> = id.verify_streaming(
+            |buf| {
+                buf.copy_from_slice(&bad_ctr_w_lim[cur_lim..cur_lim + buf.len()]);
+                cur_lim += buf.len();
+                Ok(())
+            },
+            |_sink| {
+                fed = true;
+                Ok(())
+            },
+        );
+        assert_eq!(res_lim, Err(StreamVerifyError::InvalidImprint));
+        assert_eq!(cur_lim, 136);
+        assert!(!fed, "verify_streaming must reject ctr_w >= 2^21 before invoking feed_message");
         neg_cases += 1;
 
         let bad_cw = (0..(1u32 << 21))
@@ -194,8 +216,8 @@ fn canonical_blincs_0x63_kat_vectors_verify_slice_and_streaming() {
         assert!(read <= 136);
         neg_cases += 1;
 
-        // 3. Single-bit flips at all 16 normative wire offsets (including pk_seed at 32 & 55).
-        for off in [0usize, 31, 32, 55, 56, 60, 72, 88, 104, 120, 136, 392, 1416, 2440, 3464, IMPRINT_LEN - 1] {
+        // 3. Single-bit flips at all 22 normative §6.3 wire offsets (including pk_seed at 32, 44, 55).
+        for off in [0usize, 15, 31, 32, 44, 55, 56, 60, 64, 68, 72, 88, 104, 120, 136, 391, 392, 1416, 2440, 3464, 5000, IMPRINT_LEN - 1] {
             let mut bad = sig;
             bad[off] ^= 0x01;
             assert_eq!(id.verify(&msg, &bad), Err(InvalidImprint), "KAT {i} slice accepted flip at {off}");
@@ -229,7 +251,8 @@ fn canonical_blincs_0x63_kat_vectors_verify_slice_and_streaming() {
         assert_eq!(verify_stream(&id, &msg_bad, &sig).unwrap_err().0, StreamVerifyError::InvalidImprint);
         neg_cases += 1;
 
-        assert_eq!(neg_cases, 26);
+        // 31 normative BLINCS_SPEC §6.3 cases per vector (93 total) + extra v[31] flip = 32/vector.
+        assert_eq!(neg_cases, 32);
 
         // Additional interior wave-0 HT lanes (L0, L1, L2_lo, L2_hi -> isolates comp_vk == vk!),
         // wave-7 special 19-lane HT slots (5960 = L1[7], 5976 = L2_lo[7], 5992 = L2_hi[7]), and wave-8/9 boundaries.

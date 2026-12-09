@@ -58,7 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | Signature (`Imprint`) | **6,520 bytes** (`6.37 KiB`, carrying `24 B` `pk_seed` bound via `K_V`, wave-major `[20×7, 19×1, 16×2]` layout) |
 | Signing key seed (`Signet::seed`) | **32 bytes** |
 | Hash primitive | **Standard BLAKE3 keyed XOF** (`<= 64 B` single-block compressions at seek `64 * t`, `t < 2^58`; 64-byte XOF secret PRF blocks) |
-| Signing budget | $\ge 128$-bit exact-rational security at **$q_s = 10^9$ signatures across $U = 10^{15}$ concurrent users** (`130.98` bits at $U = 10^{15}$, `141.77` bits at $U = 1$, gradual overrun safety `116.53` b at `10×` and `76.88` b at `100×`; no counting required) |
+| Signing budget | $\ge 128$-bit exact-rational security at **$q_s = 10^9$ signatures across $U = 10^{15}$ concurrent users** (`130.77` bits at $U = 10^{15}$, `133.07` bits at $U = 2^{40}$, `141.77` bits at $U = 1$, gradual overrun floor `116.4` b at `10×` and `76.8` b at `100×`; no counting required) |
 | Benchmarks & bare-metal footprint | See [`BENCHMARKS.md`](BENCHMARKS.md) and the live generated [`bench-sigs` report](https://devonjonte.github.io/bench-sigs/) for 7-host single-core timings (including empirical p99 Sign) and Cortex-M33/M55 ELF stack & Flash figures |
 | Memory profile | Host `Signet`: `1.0 MiB` layer-2 internal Merkle cache (`TopCache`, `h = 1..=16`) + reusable thread-local scratch; `SignetId::verify` & `blincs-verify`: stack-only (`0 B` heap, `0 B` lookup tables); `#![no_std]` `CompactSignet`: `0 B` heap (`16 KiB` external Flash cache) |
 | Supported platforms | **Host (`std`):** Linux (`x86_64`, `aarch64`, `riscv64`), macOS (`aarch64`)<br>**`#![no_std]`:** bare-metal `x86_64`, `aarch64`, `riscv64`, Arm Cortex-M33/M55 (`thumbv8m.main-none-eabi{,hf}`) |

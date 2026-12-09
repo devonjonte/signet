@@ -662,7 +662,7 @@ fn blincs_spec_table5_15_domain_kats_and_table6_5_chunk_kats() {
 }
 
 #[test]
-fn blincs_spec_tables7_8_e2e_kats_and_78_negative_conformance_cases() {
+fn blincs_spec_tables7_8_e2e_kats_and_93_negative_conformance_cases() {
     let kat = include_str!("../test_vectors/blincs_0x63_kat.json");
     let seeds = extract_json_strings(kat, "seed");
     let opts = extract_json_strings(kat, "opt_rand");
@@ -695,7 +695,7 @@ fn blincs_spec_tables7_8_e2e_kats_and_78_negative_conformance_cases() {
         "66478a1b4850d6a7a06ce074997c6f7ccb8efa44608e529ffbd4948d4882946b",
         "3e1a6a902b967fa0396f5aee91a40d984088ceecf3136c640b252d5000832d7b",
     ];
-    let spec_neg_offsets = [0usize, 31, 32, 55, 56, 60, 72, 88, 104, 120, 136, 392, 1416, 2440, 3464, IMPRINT_LEN - 1];
+    let spec_neg_offsets = [0usize, 15, 31, 32, 44, 55, 56, 60, 64, 68, 72, 88, 104, 120, 136, 391, 392, 1416, 2440, 3464, 5000, IMPRINT_LEN - 1];
     let mut neg_checked = 0usize;
 
     let verify_both = |vid: &SignetId, m: &[u8], s: &[u8; IMPRINT_LEN]| {
@@ -724,7 +724,7 @@ fn blincs_spec_tables7_8_e2e_kats_and_78_negative_conformance_cases() {
         assert_eq!(&compact_sig, &want_sig, "KAT vector {i} CompactSignet mismatch");
         assert_eq!(verify_both(&id, &msg, &want_sig), (Ok(()), Ok(())));
 
-        // All 26 negative conformance cases per vector (78 total) on both verify_bytes & verify_with.
+        // All 31 normative §6.3 negative conformance cases per vector (93 total) + v[31] = 32/vector.
         assert!(SignetId::try_from(&id.as_bytes()[..31]).is_err());
         neg_checked += 1;
         let mut v33 = [0u8; 33];
@@ -785,7 +785,7 @@ fn blincs_spec_tables7_8_e2e_kats_and_78_negative_conformance_cases() {
         assert_eq!(verify_both(&id, &m_bad, &want_sig), (Err(InvalidImprint), Err(VerifyError::InvalidImprint)));
         neg_checked += 1;
     }
-    assert_eq!(neg_checked, 78);
+    assert_eq!(neg_checked, 96);
 }
 
 #[test]

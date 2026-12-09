@@ -343,7 +343,7 @@ if __name__ == "__main__":
             vk = bytes.fromhex(v["vk"])
             sig = bytes.fromhex(v["sig"])
             verify_sig_from_seed_partial(seed, opt_rand, msg, vk, sig)
-            # Negative conformance cases (26 per vector = 78 total, including pk_seed binding).
+            # Negative conformance cases: all 31 normative §6.3 cases per vector (93 total) + v[31].
             pub_w = b3.key_words(expand_pub_key(sig[WIRE_PK_SEED_OFF : WIRE_PK_SEED_OFF + PK_SEED_LEN]))
             kv_w = b3.key_words(vk)
             k_1 = b3.keyed_xof_block(kv_w, sig[0:32], t_k_1())
@@ -360,7 +360,7 @@ if __name__ == "__main__":
                 bad = bytearray(sig)
                 struct.pack_into("<I", bad, pos, val)
                 assert not verify(vk, msg, bytes(bad)), f"vector {i} accepted bad ctr at {pos}={val}"
-            for off in (0, 31, 32, 55, 56, 60, 72, 88, 104, 120, 136, 392, 1416, 2440, 3464, IMPRINT_LEN - 1):
+            for off in (0, 15, 31, 32, 44, 55, 56, 60, 64, 68, 72, 88, 104, 120, 136, 391, 392, 1416, 2440, 3464, 5000, IMPRINT_LEN - 1):
                 bad = bytearray(sig)
                 bad[off] ^= 0x01
                 assert not verify(vk, msg, bytes(bad)), f"vector {i} accepted bit flip at {off}"
@@ -372,6 +372,6 @@ if __name__ == "__main__":
             if msg:
                 mbad[0] ^= 0x01
             assert not verify(vk, bytes(mbad), sig)
-            print(f"OK vector {i} (msg_len={len(msg)}): full Python standard-BLAKE3 oracle + smallest-ctr + 26 negative cases PASSED!")
+            print(f"OK vector {i} (msg_len={len(msg)}): full Python standard-BLAKE3 oracle + smallest-ctr + 32 negative cases (all 31 §6.3) PASSED!")
     else:
         print("Usage: python3 reference/blincs.py <kat.json>")

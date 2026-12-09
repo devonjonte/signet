@@ -83,7 +83,7 @@ impl CompactSignet {
 
     /// Reconstruct a `CompactSignet` instantaneously from a persisted `(seed, id)` pair without
     /// recomputing the top layer. Any mismatch between `seed` and `id` fails closed inside
-    /// pre-release `verify_core` on signing (and in the `h = 7` cache check).
+    /// pre-release self-verification on signing (and in the `h = 7` cache check).
     pub fn from_seed_and_id(seed: &[u8; SEED_LEN], id: SignetId) -> Self {
         ensure_init();
         let sk = SecretKey::from_seed(seed);
@@ -115,7 +115,7 @@ impl CompactSignet {
     ///
     /// **Crash-Only contract:** `imprint_into` writes directly into `out` to minimize embedded
     /// stack RAM and panics if the `h = 7` cache check, `glitch-hardening` check, or pre-release
-    /// `verify_core` fails. Build with `panic = "abort"` and never wrap signing in
+    /// self-verification fails. Build with `panic = "abort"` and never wrap signing in
     /// `std::panic::catch_unwind` (or `AssertUnwindSafe`) to inspect `out` after a panic:
     ///
     /// ```compile_fail

@@ -34,8 +34,8 @@ CONTROLS = [
     (
         "Unified SignetId::verify_bytes enforces verify_slice_from_mu() result",
         "crates/blincs-verify/src/lib.rs",
-        "        if self.verify_slice_from_mu(&kv_th, &mu, sig) { Ok(()) } else { Err(InvalidImprint) }",
-        "        let _ = (&kv_th, &mu, sig);\n        Ok(())",
+        "        if self.verify_slice_from_mu(&kv_th, &mu, &ctr_w, sig) { Ok(()) } else { Err(InvalidImprint) }",
+        "        let _ = (&kv_th, &mu, &ctr_w, sig);\n        Ok(())",
         "exhaustive_negative_tamper_and_suf_cma_checks",
         [],
     ),
@@ -88,10 +88,10 @@ CONTROLS = [
         [],
     ),
     (
-        "blincs-verify streaming rejects ctr_w >= CTR_W_LIMIT (2^21)",
+        "blincs-verify rejects ctr_w >= CTR_W_LIMIT (2^21) before hashing M",
         "crates/blincs-verify/src/lib.rs",
-        "            if *slot >= CTR_W_LIMIT {\n                return Err(StreamVerifyError::InvalidImprint);\n            }",
-        "            let _ = (*slot, CTR_W_LIMIT);",
+        "        if *slot >= CTR_W_LIMIT {\n            return None;\n        }",
+        "        let _ = (*slot, CTR_W_LIMIT);",
         "canonical_blincs_0x63_kat_vectors_verify_slice_and_streaming",
         ["-p", "blincs-verify"],
     ),
@@ -132,7 +132,7 @@ CONTROLS = [
         "crates/blincs-verify/src/lib.rs",
         "        ct_eq_4_nodes_and_vk(&[computed_val0, cur_l0, cur_l1, cur_l2_lo], &ckpts, &computed_vk, &self.bytes)",
         "        let _ = (computed_val0, cur_l0, cur_l1, cur_l2_lo, ckpts, computed_vk, self.bytes);\n        true",
-        "blincs_spec_tables7_8_e2e_kats_and_78_negative_conformance_cases",
+        "blincs_spec_tables7_8_e2e_kats_and_93_negative_conformance_cases",
         [],
     ),
     (

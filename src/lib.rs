@@ -9,8 +9,8 @@
 //!   compression at counter `t < 2^58`, bit-for-bit identical to standard unmodified BLAKE3 keyed
 //!   XOF sought to byte offset `64 * t` (64-byte XOF blocks for secret PRF domains `0x4`/`0x8`).
 //! - **Signing budget:** `>= 130` bits exact-rational security at $q_s = 10^9$ signatures across
-//!   $U = 10^{15}$ concurrent users (`130.98` bits at $U = 10^{15}$, `141.77` bits at $U = 1$),
-//!   degrading gracefully on budget overrun (`116.53` bits at $10^{10}$, `76.88` bits at $10^{11}$);
+//!   $U = 10^{15}$ concurrent users (`130.77` bits at $U = 10^{15}$, `133.07` bits at $U = 2^{40}$, `141.77` bits at $U = 1$),
+//!   degrading gracefully on budget overrun (`116.4` bits at $10^{10}$, `76.8` bits at $10^{11}$);
 //!   no counters or mutable signing state required.
 //! - **Threading & memory:** `Signet` and `Randomness` are `Send + Sync` and run strictly on the
 //!   calling thread (zero background threads). Secret material is not zeroized on drop; it stays
@@ -216,7 +216,7 @@ impl Signet {
     /// Sign an in-memory `message` with hedged randomness from `randomness`.
     ///
     /// **Crash-Only contract:** signing panics immediately on an OS CSPRNG error, a pre-release
-    /// `verify_core` mismatch, or a `glitch-hardening` pass mismatch. Build production signers
+    /// self-verification failure, or a `glitch-hardening` pass mismatch. Build production signers
     /// with `panic = "abort"` and never wrap signing in `std::panic::catch_unwind`.
     pub fn imprint(&self, randomness: &Randomness, message: &[u8]) -> Imprint {
         let opt_rand = randomness.draw();
