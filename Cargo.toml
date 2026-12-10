@@ -19,7 +19,7 @@ cast_possible_wrap = "deny"
 name = "blincs"
 version = "0.1.0"
 edition = "2024"
-description = "BLINCS-128 (PID = 0x62): stateless hash-based post-quantum signatures on standard BLAKE3."
+description = "BLINCS (SLINCS-128[BLAKE3], PID = 0x67): stateless hash-based post-quantum signatures on standard BLAKE3."
 repository = "https://github.com/servil-software-factory/blincs"
 license = "MIT OR Apache-2.0 OR TGPPL-1.0" # OR BOSL-1.0, see LICENSE-BOSL.txt
 readme = "README.md"
@@ -43,19 +43,17 @@ include = [
 
 [features]
 default = ["std"]
-# Host `std` support: enables heap-cached wide-SIMD `Signet`, on-disk `Randomness`, and `std::io::Write` for `Sink`.
+# Host `std` support: enables heap-cached wide-SIMD `Signet`, on-disk `Randomness`, and `std::io::Write` for `Sink`/`VerifySink`.
 # Disable (`default-features = false`) for `#![no_std]` zero-allocation Cortex-M4/M33/M55 `CompactSignet` & `SignetId`.
-std = []
+std = ["blincs-verify/std"]
 # Opt-in physical fault/glitch countermeasure for signing: executes two independent signing passes
-# and checks constant-time equality before pre-release Verify. Recommended for physically exposed
-# deployments (such as Cortex-M / HSM signers).
+# and checks constant-time 256-bit digest equality before pre-release Verify (zero extra 6.5 KiB
+# stack buffer on Cortex-M). Recommended for physically exposed deployments (Cortex-M / HSM signers).
 glitch-hardening = []
 
 [dependencies]
-blake3-servil-core = { version = "=0.17.0", default-features = false }
-
-[dev-dependencies]
-blincs-verify = { path = "crates/blincs-verify" }
+blake3-servil-core = { git = "https://github.com/servil-software-factory/BLAKE3.git", rev = "acf0233417bf87e95c388b08ef8e58b6ed63912d", default-features = false }
+blincs-verify = { version = "=0.1.0", path = "crates/blincs-verify", default-features = false }
 
 # Tests run at release speed with debug assertions and overflow checks on.
 [profile.test]

@@ -1,17 +1,17 @@
-# Benchmarks: `BLINCS-128` (`PID = 0x62`)
+# Benchmarks: `BLINCS` (`SLINCS-128[BLAKE3]`, `PID = 0x67`)
 
-`blincs` runs strictly single-threaded on the calling thread via **`blake3-servil-core`** (general-purpose Z3-proved counter-tweak single-block primitives across AVX-512, AVX2, Apple SME2, AArch64 NEON, and Arm Helium MVE; zero worker threads, zero background runtime).
+`blincs` runs strictly single-threaded on the calling thread via **`blake3-servil-core`** (general-purpose Z3-proved standard `t = 0` `Packed<8/24/40>` and `chain24_addr8` primitives across AVX-512 `x32`/`x16`, AVX2, Apple SME2, AArch64 NEON `8+3 p11`, and Arm Helium MVE; zero worker threads, zero background runtime).
 
 To avoid bitrot from copying numbers into hand-maintained prose, this file points directly to the authoritative, automatically generated and reproducible sources for every benchmark and footprint figure:
 
-## 1. Exact BLAKE3 Compression Counts & BitZ/BEEP $\mathbb{F}_2$-R1CS
+## 1. Exact BLAKE3 Compression Counts
 
-- **Verifier count (exact, zero variance):** see [`SPEC.md` §5](SPEC.md) for the closed-form compression breakdown (`511` compressions on 0–64 B messages, `5.26M` BitZ/BEEP $\mathbb{F}_2$-R1CS hash-core constraints, zero lookup tables).
-- **Exact-rational QROM/ITSR security & compression budget:** tracked in [`servil-software-factory/blincs#22`](https://github.com/servil-software-factory/blincs/issues/22) and [`servil-software-factory/blincs-paper`](https://github.com/servil-software-factory/blincs-paper).
+- **Exact closed-form counts (`PID = 0x67`, `[7, 7, 8, 12]`, `FORS 15 × 2^{10}`, `w = 4, L = 68`):** see [`SPEC.md` §5](SPEC.md) (`1,253,375` KeyGen, `195,377` Sign, `893.9` mean Verify, zero grinding loops, zero lookup tables).
+- **Exact Poissonized security & formal proof ledger:** tracked in [`servil-software-factory/blincs#28`](https://github.com/servil-software-factory/blincs/issues/28) and [`servil-software-factory/blincs-paper`](https://github.com/servil-software-factory/blincs-paper).
 
-## 2. Multi-Host Real-Silicon Timings (Single Core, Including Empirical p99 Sign)
+## 2. Multi-Host Real-Silicon Timings (Single Core)
 
-All multi-host measurements across 7 CPU families (`Ryzen 7 9700X`, `EPYC 9255`, `Apple M6`, `Apple M4`, `Xeon Gold 6330`, `2× EPYC 7443`, `AmpereOne`) and 14 signature schemes are generated directly from pinned raw TSVs (`--when-quiet --layout-pad 0,512,1024,1536`, with full source commit and `git archive | b3sum` provenance):
+All multi-host measurements across 7 CPU families (`Ryzen 7 9700X`, `EPYC 9255`, `Apple M6`, `Apple M4`, `Xeon Gold 6330`, `2× EPYC 7443`, `AmpereOne`) and all signature contenders are generated directly from pinned raw TSVs (`--when-quiet --layout-pad 0,512,1024,1536`, with full source commit and `git archive | b3sum` provenance):
 
 - **Live interactive multi-host trade-off map:** **[https://devonjonte.github.io/bench-sigs/](https://devonjonte.github.io/bench-sigs/)**
 - **Generated printable PDF report (with full provenance appendix):** **[https://devonjonte.github.io/bench-sigs/bench-sigs-report.pdf](https://devonjonte.github.io/bench-sigs/bench-sigs-report.pdf)**
@@ -20,7 +20,7 @@ All multi-host measurements across 7 CPU families (`Ryzen 7 9700X`, `EPYC 9255`,
 
 ## 3. Bare-Metal Arm Cortex-M33 & Cortex-M55 Helium MVE Footprint (`#![no_std]`)
 
-Exact linked ELF Flash size, static RAM (`0 B` lookup tables), and full call-graph peak stack (via `-Z emit-stack-sizes` + disassembly call-graph traversal on `thumbv8m.main-none-eabihf`, `opt-level = "s"`, `lto = true`, `panic = "abort"`, `-C target-cpu=cortex-m33` and `-C target-cpu=cortex-m55`) are reported in Section 6 of the generated [`bench-sigs` map](https://devonjonte.github.io/bench-sigs/) and [PDF report](https://devonjonte.github.io/bench-sigs/bench-sigs-report.pdf).
+Exact linked ELF Flash size, static RAM (`0 B` lookup tables), and full call-graph peak stack (`thumbv8m.main-none-eabihf`, `opt-level = "s"`, `lto = true`, `panic = "abort"`, `-C target-cpu=cortex-m33` and `-C target-cpu=cortex-m55`) are reported in Section 6 of the generated [`bench-sigs` map](https://devonjonte.github.io/bench-sigs/) and [PDF report](https://devonjonte.github.io/bench-sigs/bench-sigs-report.pdf).
 
 Cross-compile and verify both `#![no_std]` bare-metal targets locally with:
 

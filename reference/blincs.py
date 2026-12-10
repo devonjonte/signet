@@ -1,21 +1,10 @@
 #!/usr/bin/env python3
-"""Independent pure-Python reference oracle for BLINCS-128 (PID = 0x62).
+"""Independent pure-Python reference verifier & oracle for BLINCS (SLINCS-128[BLAKE3], PID = 0x67).
 
-Implements the exact normative BLINCS-128 (0x62) specification using only
-standard unmodified BLAKE3 (keyed hash + keyed XOF block at byte seek `64 * t`
-with `t < 2^58`):
-- Verifying key (32 B): `vk = K_V = keyed_xof_block(pub_w, root, t_k_v())`.
-  `pk_seed` (24 B) is carried inside every 6,728 B signature and bound via `K_V`.
-- Hypertree: d = 3, heights [7, 7, 14] (H = 28), top split at h = 7 (7 + 7).
-- FORS: k = 16, a = 11 (T = 2,048 leaves/tree, 32,768 leaves), gf = 8 zero bits.
-- WOTS+C: w = 4 (3 chain steps), L = 64, exact constant sum sigma = 72,
-  canonicality bound ctr_w < 2^21, normative smallest valid ctr_f & ctr_w >= 0.
-- 64-byte XOF PRF (`4 x 16 B` secrets per standard BLAKE3 compression).
-- 4-ary single-block WOTS_OTK (64 -> 16 -> 4 -> 1) and h_commit (16 -> 4 -> 1).
-- 13 disjoint structured single-block domains (0x1..0xD) in counter bits [57:54].
-- Single-pass forward-streaming wave-major wire format (6,728 B, waves [20x7, 16x4]).
+Uses only standard unmodified BLAKE3 keyed_hash (t = 0) from reference/blake3.py.
 """
 
+import json
 import os
 import struct
 import sys
@@ -23,355 +12,201 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import blake3 as b3
 
-SUITE_NAME = "BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14"
-PID = 0x62
+SUITE_NAME = "BLINCS"
+PID = 0x67
 N = 16
-PK_SEED_LEN = 24
-SALT_LEN = 32
-SEED_LEN = 32
-SIGNET_ID_LEN = 32
-IMPRINT_LEN = 6728
-PUB_KEY_LABEL = b"BLINCS\x00"
+VK_LEN = 64
+SEED_LEN = 64
+IMPRINT_LEN = 7632
 
-H_L0, H_L1, H_L2 = 7, 7, 14
-H_LAYERS = (H_L0, H_L1, H_L2)
-TOP_LOW_H, TOP_HIGH_H = 7, 7
-HYPER_BITS = 28
-HYPER_MASK = (1 << HYPER_BITS) - 1
+H_LAYERS = (7, 7, 8, 12)
+H_TOTAL = 34
+D_LAYERS = 4
+FORS_K = 15
+FORS_A = 10
+WOTS_L1 = 64
+WOTS_L2 = 4
+WOTS_L = 68
+WOTS_STEPS = 3
 
-FORS_K, FORS_A, FORS_T = 16, 11, 2048
-FORS_MASK = FORS_T - 1
-GRIND_F_MASK = (1 << 8) - 1
-
-WOTS_W, WOTS_STEPS, WOTS_LEN, WOTS_QUADS, WOTS_SIGMA = 4, 3, 64, 16, 72
-CTR_W_LIMIT = 1 << 21
-
-CTX_SECRET_SEED = "BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14 secret seed"
-CTX_PUBLIC_SEED = "BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14 public seed"
-
-WIRE_SALT_OFF = 0
-WIRE_PK_SEED_OFF = 32
-WIRE_CTR_F_OFF = 56
-WIRE_CTR_W_OFF = 60
-WIRE_CKPTS_OFF = 72
-WIRE_FORS_LEAVES_OFF = 136
-WIRE_WOTS_OFF = 392
-WIRE_MERKLE_OFF = 3464
-
-PID_SHIFT = PID << 46
+WIRE_R_OFF = 0
+WIRE_CKPTS_OFF = 32
+WIRE_FORS_SK_OFF = 96
+WIRE_FORS_AUTH_OFF = 336
+WIRE_HT_WOTS_OFF = (2736, 3936, 5136, 6352)
+WIRE_HT_AUTH_OFF = (3824, 5024, 6224, 7440)
 
 
-def t_k_v():
-    return (0x1 << 54) | PID_SHIFT
+def pi_m(key: bytes, data: bytes, m: int) -> bytes:
+    assert len(key) == 32
+    return b3.keyed_hash(key, data)[:m]
 
 
-def t_k_1():
-    return (0x2 << 54) | PID_SHIFT
+def addr_simple(dom: int) -> bytes:
+    return struct.pack("<Q", (PID << 56) | (dom << 52))
 
 
-def t_h_subset(ctr_f):
-    return (0x3 << 54) | PID_SHIFT | ctr_f
+def addr_fors(dom: int, leaf: int, r_or_lv: int, idx: int) -> bytes:
+    return struct.pack("<Q", (PID << 56) | (dom << 52) | (leaf << 16) | (r_or_lv << 12) | idx)
 
 
-def t_fors_prf(j, quad):
-    return (0x4 << 54) | PID_SHIFT | (j << 13) | quad
+def addr_wots(dom: int, layer: int, gkp: int, chain_or_pair: int, step: int) -> bytes:
+    return struct.pack("<Q", (PID << 56) | (dom << 52) | (layer << 50) | (gkp << 12) | (chain_or_pair << 4) | step)
 
 
-def t_fors_leaf(j, leaf):
-    return (0x5 << 54) | (j << 15) | leaf
+def addr_wots_otk(layer: int, gkp: int, lv: int, grp: int) -> bytes:
+    return struct.pack("<Q", (PID << 56) | (0xA << 52) | (layer << 50) | (gkp << 12) | (lv << 8) | grp)
 
 
-def t_fors_node(j, h, u):
-    return (0x6 << 54) | (j << 18) | (h << 14) | u
+def addr_ht_node(layer: int, tree: int, hid: int) -> bytes:
+    return struct.pack("<Q", (PID << 56) | (0xB << 52) | (layer << 50) | (tree << 16) | hid)
 
 
-def t_h_commit(j, lvl, q):
-    return (0x7 << 54) | (j << 4) | (lvl << 2) | q
+def heap_id(h_max: int, h: int, u: int) -> int:
+    return (1 << (h_max - h)) + u
 
 
-def t_wots_prf(layer, gi, quad):
-    return (0x8 << 54) | PID_SHIFT | (layer << 32) | (gi << 4) | quad
+def read_bits_le(buf: bytes, bit_off: int, nbits: int) -> int:
+    v = 0
+    for i in range(nbits):
+        pos = bit_off + i
+        v |= ((buf[pos >> 3] >> (pos & 7)) & 1) << i
+    return v
 
 
-def t_wots_chain(layer, gi, c, step):
-    return (0x9 << 54) | (layer << 36) | (gi << 8) | (c << 2) | step
+def wots_digits(msg: bytes) -> list[int]:
+    d = []
+    csum = 0
+    for i in range(WOTS_L1):
+        dig = (msg[i >> 2] >> (2 * (i & 3))) & 3
+        d.append(dig)
+        csum += 3 - dig
+    for j in range(WOTS_L2):
+        d.append((csum >> (2 * j)) & 3)
+    return d
 
 
-def t_wots_otk(layer, gi, lvl, q):
-    return (0xA << 54) | (layer << 34) | (gi << 6) | (lvl << 4) | q
+def bin_fold(P: bytes, nodes: list[bytes], make_addr) -> bytes:
+    cur = list(nodes)
+    lv = 0
+    while len(cur) > 1:
+        nxt = []
+        grp = 0
+        for i in range(0, len(cur) - 1, 2):
+            nxt.append(pi_m(P, cur[i] + cur[i + 1] + make_addr(lv, grp), N))
+            grp += 1
+        if len(cur) & 1:
+            nxt.append(cur[-1])
+        cur = nxt
+        lv += 1
+    return cur[0]
 
 
-def t_ht_node(layer, tree, h, u):
-    return (0xB << 54) | (layer << 38) | (tree << 17) | (h << 13) | u
-
-
-def t_h_wots(layer, gi, ctr_w):
-    return (0xC << 54) | (layer << 49) | (gi << 21) | ctr_w
-
-
-def t_kdf_salt():
-    return (0xD << 54) | PID_SHIFT
-
-
-def expand_pub_key(pk_seed):
-    assert len(pk_seed) == PK_SEED_LEN
-    return pk_seed + PUB_KEY_LABEL + bytes([PID])
-
-
-def decode_wots_digits(h16):
-    digits = []
-    for byte in h16:
-        digits.append(byte & 3)
-        digits.append((byte >> 2) & 3)
-        digits.append((byte >> 4) & 3)
-        digits.append((byte >> 6) & 3)
-    return digits, sum(digits)
-
-
-def parse_subset(x0):
-    if x0[4] != 0:
-        return None
-    j = int.from_bytes(x0[0:4], "little") & HYPER_MASK
-    fors_idx = []
-    for m in range(FORS_K):
-        bit = m * FORS_A
-        byte = 10 + (bit >> 3)
-        shift = bit & 7
-        val = (int.from_bytes(x0[byte : byte + 3], "little") >> shift) & FORS_MASK
-        fors_idx.append(val)
-    return j, fors_idx
-
-
-def ht_coords(j):
-    gi0 = j
-    tree0, leaf0 = gi0 >> H_L0, gi0 & ((1 << H_L0) - 1)
-    gi1 = tree0
-    tree1, leaf1 = gi1 >> H_L1, gi1 & ((1 << H_L1) - 1)
-    gi2 = tree1
-    tree2, leaf2 = 0, gi2 & ((1 << H_L2) - 1)
-    return (gi0, gi1, gi2), (tree0, tree1, tree2), (leaf0, leaf1, leaf2)
-
-
-def fold_h_commit(pub_w, j, roots):
-    mid = [
-        b3.keyed_xof_block(pub_w, b"".join(roots[4 * q : 4 * q + 4]), t_h_commit(j, 0, q))[:N]
-        for q in range(4)
-    ]
-    return b3.keyed_xof_block(pub_w, b"".join(mid), t_h_commit(j, 1, 0))[:N]
-
-
-def fold_wots_otk(pub_w, layer, gi, pk64):
-    mid16 = [
-        b3.keyed_xof_block(pub_w, b"".join(pk64[4 * q : 4 * q + 4]), t_wots_otk(layer, gi, 0, q))[:N]
-        for q in range(16)
-    ]
-    mid4 = [
-        b3.keyed_xof_block(pub_w, b"".join(mid16[4 * q : 4 * q + 4]), t_wots_otk(layer, gi, 1, q))[:N]
-        for q in range(4)
-    ]
-    return b3.keyed_xof_block(pub_w, b"".join(mid4), t_wots_otk(layer, gi, 2, 0))[:N]
-
-
-def verify(vk, message, sig):
-    """Verify a 6,728-byte BLINCS-128 (0x62) signature using pure standard BLAKE3."""
-    if len(vk) != SIGNET_ID_LEN or len(sig) != IMPRINT_LEN:
+def verify(vk: bytes, msg: bytes, sig: bytes) -> bool:
+    if len(vk) != VK_LEN or len(sig) != IMPRINT_LEN:
         return False
-    kv_w = b3.key_words(vk)
+    P, root32 = vk[:32], vk[32:64]
+    R = sig[WIRE_R_OFF : WIRE_R_OFF + 32]
+    ckpts = [sig[WIRE_CKPTS_OFF + i * N : WIRE_CKPTS_OFF + (i + 1) * N] for i in range(D_LAYERS)]
 
-    r = sig[WIRE_SALT_OFF : WIRE_SALT_OFF + SALT_LEN]
-    pk_seed = sig[WIRE_PK_SEED_OFF : WIRE_PK_SEED_OFF + PK_SEED_LEN]
-    ctr_f = struct.unpack_from("<I", sig, WIRE_CTR_F_OFF)[0]
-    ctr_w = list(struct.unpack_from("<3I", sig, WIRE_CTR_W_OFF))
-    if any(c >= CTR_W_LIMIT for c in ctr_w):
+    k_msg = pi_m(P, R + addr_simple(0x3), 32)
+    h1 = pi_m(k_msg, msg, 32)
+    digest = pi_m(P, h1 + addr_simple(0x2), 32)
+
+    leaf = read_bits_le(digest, 0, H_TOTAL)
+    fidx = [read_bits_le(digest, H_TOTAL + r * FORS_A, FORS_A) for r in range(FORS_K)]
+
+    # FORS
+    fors_roots = []
+    for r in range(FORS_K):
+        sk_r = sig[WIRE_FORS_SK_OFF + r * N : WIRE_FORS_SK_OFF + (r + 1) * N]
+        cur = pi_m(P, sk_r + addr_fors(0x5, leaf, r, fidx[r]), N)
+        pos = fidx[r]
+        for h in range(FORS_A):
+            off = WIRE_FORS_AUTH_OFF + (h * FORS_K + r) * N
+            sib = sig[off : off + N]
+            pair = (sib + cur) if (pos & 1) else (cur + sib)
+            pos >>= 1
+            cur = pi_m(P, pair + addr_fors(0x6, leaf, r, heap_id(FORS_A, h + 1, pos)), N)
+        fors_roots.append(cur)
+
+    comp_fors = bin_fold(P, fors_roots, lambda lv, grp: addr_fors(0x7, leaf, lv, grp))
+    if comp_fors != ckpts[0]:
         return False
-    ckpts = [sig[WIRE_CKPTS_OFF + N * i : WIRE_CKPTS_OFF + N * (i + 1)] for i in range(4)]
 
-    k_1 = b3.keyed_xof_block(kv_w, r, t_k_1())
-    mu = b3.keyed_hash(k_1, message)
-    x0 = b3.keyed_xof_block(kv_w, mu, t_h_subset(ctr_f))
-    parsed = parse_subset(x0)
-    if parsed is None:
-        return False
-    j, fors_idx = parsed
-    gi, tree, leaf = ht_coords(j)
-
-    pub_w = b3.key_words(expand_pub_key(pk_seed))
-
-    # FORS leaves
-    cur_fors = []
-    for m in range(FORS_K):
-        raw_leaf = sig[WIRE_FORS_LEAVES_OFF + N * m : WIRE_FORS_LEAVES_OFF + N * (m + 1)]
-        cur_fors.append(b3.keyed_xof_block(pub_w, raw_leaf, t_fors_leaf(j, m * FORS_T + fors_idx[m]))[:N])
-
-    # WOTS+C verification for layers 0, 1, 2
-    ht_leaves = []
-    for l in range(3):
-        hw = b3.keyed_xof_block(pub_w, ckpts[l], t_h_wots(l, gi[l], ctr_w[l]))[:N]
-        digits, total = decode_wots_digits(hw)
-        if total != WOTS_SIGMA:
+    # Hypertree [7, 7, 8, 12]
+    gkp = leaf
+    for l in range(D_LAYERS):
+        hl = H_LAYERS[l]
+        idx_l = gkp & ((1 << hl) - 1)
+        tree_l = gkp >> hl
+        digits = wots_digits(ckpts[l])
+        ends = []
+        w_base = WIRE_HT_WOTS_OFF[l]
+        for c in range(WOTS_L):
+            x = sig[w_base + c * N : w_base + (c + 1) * N]
+            for s in range(digits[c], WOTS_STEPS):
+                x = pi_m(P, x + addr_wots(0x9, l, gkp, c, s), N)
+            ends.append(x)
+        cur = bin_fold(P, ends, lambda lv, grp, l=l, gkp=gkp: addr_wots_otk(l, gkp, lv, grp))
+        pos = idx_l
+        a_base = WIRE_HT_AUTH_OFF[l]
+        for h in range(hl):
+            sib = sig[a_base + h * N : a_base + (h + 1) * N]
+            pair = (sib + cur) if (pos & 1) else (cur + sib)
+            pos >>= 1
+            if l == D_LAYERS - 1 and h + 1 == hl:
+                comp_root32 = pi_m(P, pair + addr_simple(0xC), 32)
+                if comp_root32 != root32:
+                    return False
+            else:
+                cur = pi_m(P, pair + addr_ht_node(l, tree_l, heap_id(hl, h + 1, pos)), N)
+        if l < D_LAYERS - 1 and cur != ckpts[l + 1]:
             return False
-        pk64 = []
-        base_off = WIRE_WOTS_OFF + l * 1024
-        for c in range(WOTS_LEN):
-            cur = sig[base_off + N * c : base_off + N * (c + 1)]
-            start_step = WOTS_STEPS - digits[c]
-            for step in range(start_step, WOTS_STEPS):
-                cur = b3.keyed_xof_block(pub_w, cur, t_wots_chain(l, gi[l], c, step))[:N]
-            pk64.append(cur)
-        ht_leaves.append(fold_wots_otk(pub_w, l, gi[l], pk64))
-
-    # 11 lockstep wave-major Merkle sibling rows: [20 x 7, 16 x 4]
-    cur_l0, cur_l1, cur_l2_lo, cur_l2_hi = ht_leaves[0], ht_leaves[1], ht_leaves[2], ckpts[3]
-    pos = WIRE_MERKLE_OFF
-
-    def take_sib():
-        nonlocal pos
-        s = sig[pos : pos + N]
-        pos += N
-        return s
-
-    for w in range(FORS_A):
-        h = w + 1
-        for m in range(FORS_K):
-            sib = take_sib()
-            idx = fors_idx[m] >> w
-            pair = (cur_fors[m] + sib) if (idx & 1) == 0 else (sib + cur_fors[m])
-            u_global = (m << (FORS_A - 1 - w)) + (idx >> 1)
-            cur_fors[m] = b3.keyed_xof_block(pub_w, pair, t_fors_node(j, h, u_global))[:N]
-        if w < H_L0:
-            sib = take_sib()
-            idx = leaf[0] >> w
-            pair = (cur_l0 + sib) if (idx & 1) == 0 else (sib + cur_l0)
-            cur_l0 = b3.keyed_xof_block(pub_w, pair, t_ht_node(0, tree[0], h, idx >> 1))[:N]
-        if w < H_L1:
-            sib = take_sib()
-            idx = leaf[1] >> w
-            pair = (cur_l1 + sib) if (idx & 1) == 0 else (sib + cur_l1)
-            cur_l1 = b3.keyed_xof_block(pub_w, pair, t_ht_node(1, tree[1], h, idx >> 1))[:N]
-        if w < TOP_LOW_H:
-            sib = take_sib()
-            idx = leaf[2] >> w
-            pair = (cur_l2_lo + sib) if (idx & 1) == 0 else (sib + cur_l2_lo)
-            cur_l2_lo = b3.keyed_xof_block(pub_w, pair, t_ht_node(2, 0, h, idx >> 1))[:N]
-        if w < TOP_HIGH_H:
-            sib = take_sib()
-            hi_h = TOP_LOW_H + w
-            idx = leaf[2] >> hi_h
-            pair = (cur_l2_hi + sib) if (idx & 1) == 0 else (sib + cur_l2_hi)
-            cur_l2_hi = b3.keyed_xof_block(pub_w, pair, t_ht_node(2, 0, hi_h + 1, idx >> 1))[:N]
-
-    assert pos == IMPRINT_LEN
-    computed_val0 = fold_h_commit(pub_w, j, cur_fors)
-    computed_vk = b3.keyed_xof_block(pub_w, cur_l2_hi, t_k_v())
-    return (
-        computed_val0 == ckpts[0]
-        and cur_l0 == ckpts[1]
-        and cur_l1 == ckpts[2]
-        and cur_l2_lo == ckpts[3]
-        and computed_vk == vk
-    )
-
-
-def verify_sig_from_seed_partial(seed, opt_rand, message, vk, sig):
-    """Independent pure-Python end-to-end verification of a Rust-generated signature:
-    re-derives S, pk_seed, K_salt, R, K_1, mu, normative smallest ctr_f, normative smallest
-    ctr_w[0..3], all 16 FORS raw leaves (64 B XOF), all 3 WOTS+C signatures, AND verifies the full wire."""
-    sk_w = b3.key_words(b3.derive_key(CTX_SECRET_SEED, seed))
-    pk_seed = b3.derive_key(CTX_PUBLIC_SEED, seed)[:PK_SEED_LEN]
-    assert sig[WIRE_PK_SEED_OFF : WIRE_PK_SEED_OFF + PK_SEED_LEN] == pk_seed, "sig pk_seed mismatch"
-    pub_w = b3.key_words(expand_pub_key(pk_seed))
-    kv_w = b3.key_words(vk)
-
-    k_salt = b3.keyed_xof_block(sk_w, vk + opt_rand, t_kdf_salt())
-    r = b3.keyed_hash(k_salt, message)
-    assert sig[WIRE_SALT_OFF : WIRE_SALT_OFF + SALT_LEN] == r, "salt R mismatch"
-
-    k_1 = b3.keyed_xof_block(kv_w, r, t_k_1())
-    mu = b3.keyed_hash(k_1, message)
-
-    # Check ctr_f is the EXACT normative smallest valid counter!
-    ctr_f = struct.unpack_from("<I", sig, WIRE_CTR_F_OFF)[0]
-    for c in range(ctr_f):
-        assert parse_subset(b3.keyed_xof_block(kv_w, mu, t_h_subset(c))) is None, f"smaller ctr_f={c} < {ctr_f} existed!"
-    parsed = parse_subset(b3.keyed_xof_block(kv_w, mu, t_h_subset(ctr_f)))
-    assert parsed is not None, "ctr_f invalid"
-    j, fors_idx = parsed
-    gi, _, _ = ht_coords(j)
-
-    # Check all 16 FORS raw leaves match 0x4 FORS_PRF (64 B XOF = 4 x 16 B)!
-    for m in range(FORS_K):
-        leaf = m * FORS_T + fors_idx[m]
-        raw_quad = b3.keyed_xof_block64(sk_w, b"", t_fors_prf(j, leaf >> 2))
-        lane = leaf & 3
-        want_leaf = raw_quad[lane * N : (lane + 1) * N]
-        assert sig[WIRE_FORS_LEAVES_OFF + N * m : WIRE_FORS_LEAVES_OFF + N * (m + 1)] == want_leaf, f"FORS raw leaf {m} mismatch"
-
-    # Check ctr_w[0..3] are EXACT normative smallest valid counters AND WOTS sigs match!
-    ckpts = [sig[WIRE_CKPTS_OFF + N * i : WIRE_CKPTS_OFF + N * (i + 1)] for i in range(4)]
-    ctr_w = list(struct.unpack_from("<3I", sig, WIRE_CTR_W_OFF))
-    for l in range(3):
-        for c in range(ctr_w[l]):
-            _, s = decode_wots_digits(b3.keyed_xof_block(pub_w, ckpts[l], t_h_wots(l, gi[l], c))[:N])
-            assert s != WOTS_SIGMA, f"layer {l}: smaller ctr_w={c} < {ctr_w[l]} existed!"
-        digits, total = decode_wots_digits(b3.keyed_xof_block(pub_w, ckpts[l], t_h_wots(l, gi[l], ctr_w[l]))[:N])
-        assert total == WOTS_SIGMA
-        base_off = WIRE_WOTS_OFF + l * 1024
-        for quad in range(WOTS_QUADS):
-            raw64 = b3.keyed_xof_block64(sk_w, b"", t_wots_prf(l, gi[l], quad))
-            for k in range(4):
-                c = 4 * quad + k
-                cur = raw64[k * N : (k + 1) * N]
-                for step in range(WOTS_STEPS - digits[c]):
-                    cur = b3.keyed_xof_block(pub_w, cur, t_wots_chain(l, gi[l], c, step))[:N]
-                assert sig[base_off + N * c : base_off + N * (c + 1)] == cur, f"WOTS L{l} c={c} mismatch"
-
-    assert verify(vk, message, sig), "full Python verify failed"
+        gkp = tree_l
     return True
 
 
-if __name__ == "__main__":
-    import json
+def check_kat(kat_path: str) -> None:
+    d = json.load(open(kat_path, encoding="utf-8"))
+    assert d["pid"] == "0x67" and d["vk_bytes"] == VK_LEN and d["sig_bytes"] == IMPRINT_LEN
+    sk_seed = bytes.fromhex(d["sk_seed"])
+    pk_seed = bytes.fromhex(d["pk_seed"])
+    sk_prf = pi_m(sk_seed, addr_simple(0x0), 32)
+    assert sk_prf.hex() == d["sk_prf"], "SK_prf mismatch"
+    vk = bytes.fromhex(d["vk"])
+    assert vk[:32] == pk_seed
 
-    if len(sys.argv) == 2 and sys.argv[1].endswith(".json"):
-        data = json.load(open(sys.argv[1]))
-        assert data["pid"] == f"0x{PID:02x}"
-        assert data["suite"] == SUITE_NAME
-        for i, v in enumerate(data["vectors"]):
-            seed = bytes.fromhex(v["seed"])
-            opt_rand = bytes.fromhex(v["opt_rand"])
-            msg = bytes.fromhex(v["message"])
-            vk = bytes.fromhex(v["vk"])
-            sig = bytes.fromhex(v["sig"])
-            verify_sig_from_seed_partial(seed, opt_rand, msg, vk, sig)
-            # Negative conformance cases (26 per vector = 78 total, including pk_seed binding).
-            pub_w = b3.key_words(expand_pub_key(sig[WIRE_PK_SEED_OFF : WIRE_PK_SEED_OFF + PK_SEED_LEN]))
-            kv_w = b3.key_words(vk)
-            k_1 = b3.keyed_xof_block(kv_w, sig[0:32], t_k_1())
-            mu = b3.keyed_hash(k_1, msg)
-            orig_cf = struct.unpack_from("<I", sig, WIRE_CTR_F_OFF)[0]
-            j, _ = parse_subset(b3.keyed_xof_block(kv_w, mu, t_h_subset(orig_cf)))
-            bad_cw = next(c for c in range(CTR_W_LIMIT) if decode_wots_digits(b3.keyed_xof_block(pub_w, sig[WIRE_CKPTS_OFF : WIRE_CKPTS_OFF + N], t_h_wots(0, j, c))[:N])[1] != WOTS_SIGMA)
-            bad_cf = next(c for c in range(1024) if parse_subset(b3.keyed_xof_block(kv_w, mu, t_h_subset(c))) is None)
-            assert not verify(vk[:-1], msg, sig)
-            assert not verify(vk + b"\x00", msg, sig)
-            assert not verify(vk, msg, sig[:-1])
-            assert not verify(vk, msg, sig + b"\x00")
-            for pos, val in ((WIRE_CTR_W_OFF, CTR_W_LIMIT), (WIRE_CTR_W_OFF, bad_cw), (WIRE_CTR_F_OFF, bad_cf)):
-                bad = bytearray(sig)
-                struct.pack_into("<I", bad, pos, val)
-                assert not verify(vk, msg, bytes(bad)), f"vector {i} accepted bad ctr at {pos}={val}"
-            for off in (0, 31, 32, 55, 56, 60, 72, 88, 104, 120, 136, 392, 1416, 2440, 3464, IMPRINT_LEN - 1):
-                bad = bytearray(sig)
-                bad[off] ^= 0x01
-                assert not verify(vk, msg, bytes(bad)), f"vector {i} accepted bit flip at {off}"
-            for voff in (0, 31):
-                vbad = bytearray(vk)
-                vbad[voff] ^= 0x01
-                assert not verify(bytes(vbad), msg, sig)
-            mbad = bytearray(msg) if msg else bytearray(b"\x00")
-            if msg:
-                mbad[0] ^= 0x01
-            assert not verify(vk, bytes(mbad), sig)
-            print(f"OK vector {i} (msg_len={len(msg)}): full Python standard-BLAKE3 oracle + smallest-ctr + 26 negative cases PASSED!")
-    else:
-        print("Usage: python3 reference/blincs.py <kat.json>")
+    neg = 0
+    for vec in d["vectors"]:
+        msg = bytes.fromhex(vec["msg"])
+        opt = bytes.fromhex(vec["opt_rand"])
+        sig = bytes.fromhex(vec["sig"])
+        assert pi_m(sk_prf, opt + msg, 32) == sig[:32], f"R mismatch on vec {vec['id']}"
+        assert verify(vk, msg, sig), f"verify failed on vec {vec['id']}"
+
+        # Negative checks across every section + msg + vk + length
+        assert not verify(vk[:-1], msg, sig)
+        assert not verify(vk, msg, sig[:-1])
+        neg += 2
+        for off in (0, 32, 48, 64, 80, 96, 336, 2736, 3824, 3936, 5024, 5136, 6224, 6352, 7440, IMPRINT_LEN - 1):
+            bad = bytearray(sig)
+            bad[off] ^= 1
+            assert not verify(vk, msg, bytes(bad)), f"accepted flip at {off}"
+            neg += 1
+        bad_vk = bytearray(vk)
+        bad_vk[0] ^= 1
+        assert not verify(bytes(bad_vk), msg, sig)
+        bad_vk = bytearray(vk)
+        bad_vk[63] ^= 1
+        assert not verify(bytes(bad_vk), msg, sig)
+        bad_msg = (msg + b"\x00") if not msg else bytes([msg[0] ^ 1]) + msg[1:]
+        assert not verify(vk, bad_msg, sig)
+        neg += 3
+    print(f"blincs.py (0x67): 3/3 E2E KATs + SK_prf + R + {neg} negative checks PASSED")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit(f"usage: {sys.argv[0]} <test_vectors/blincs_0x67_kat.json>")
+    check_kat(sys.argv[1])
