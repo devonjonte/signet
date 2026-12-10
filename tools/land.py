@@ -14,7 +14,6 @@ Runs every check required before pushing or merging:
   - cargo nextest run --workspace + glitch-hardening + cargo test --doc
   - bare-metal Arm Cortex-M33 & Cortex-M55 MVE builds (`blincs-verify` + `no_std` `blincs` CompactSignet)
   - 19 planted-fault positive controls in an isolated disposable copy (tools/controls.py)
-  - 7 Causal Testing self-tests (tools/test_causal_check.py)
 """
 
 import argparse
@@ -143,7 +142,6 @@ def main():
             extra_env={"RUSTFLAGS": "-D warnings -C target-cpu=cortex-m55"},
         )
         run("planted-fault controls", [sys.executable, "tools/controls.py"])
-        run("causal_check self-tests", [sys.executable, "tools/test_causal_check.py"])
     else:
         skipped.append("rust-gates")
 

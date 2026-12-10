@@ -17,5 +17,5 @@
 
 ```sh
 python3 tools/land.py
-python3 tools/causal_check.py --base origin/main
+cargo causal --base origin/main --locked
 ```

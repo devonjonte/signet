@@ -32,8 +32,6 @@ test_vectors/           Checked-in canonical 6,728-byte BLINCS-128 (0x62) KAT ve
 tools/
   require_nextest.rs    Sentinel test failing plain `cargo test`
   cargo_lock_hashsets.py BLAKE3 + SHA-256 hashset verification over Cargo.lock
-  causal_check.py       Causal Testing Half 1: deterministic RED->GREEN test/code diff split check
-  test_causal_check.py  Planted-fault self-tests for causal_check.py
   controls.py           19 handcrafted planted-fault positive controls (executed inside a disposable copy)
   counts.py             Shipped-code safety counts (0 unsafe outside src/randomness.rs, 0 debug_assert!, 0 truncation allows, 0 Drop)
   domain_sep.py         Static SPEC-table & key-role boundary check (7 CTX_* + 13 DOM_* 0x1..=0xD)
@@ -48,7 +46,7 @@ audits/                 Unedited cross-family review reports
 - **Types carry their rules:** keep invariants behind private fields, checked constructors, and purpose-built newtypes so invalid states are unwriteable; fail stop in release builds on broken invariants.
 - **Crash-only:** zero explicit `Drop` implementations and no shutdown hooks; verification uses only stack buffers (zero heap allocation, zero lookup tables).
 - **Minimal audited `unsafe` / zero third-party deps:** root `blincs` enforces `#![deny(unsafe_code)]` (allowing only the audited Linux `getrandom(2)` / macOS `getentropy(2)` FFI wrapper in `src/randomness.rs`, checked by `tools/counts.py`), while `crates/blincs-verify` enforces `#![forbid(unsafe_code)]`. Neither crate has any third-party dependencies beyond `blake3-servil-core`.
-- **Causal Testing (SSF Manual Ch. 2):** deterministic `RED -> GREEN` split checks (`tools/causal_check.py`) plus single-round cross-family AI semantic fault planting (Rule 2) and handcrafted planted-fault controls (`tools/controls.py`). Declare a `Causal-Mode:` commit trailer when a commit is not a standard bug fix (`fix`, `api`, `perf`, `refactor`).
+- **Causal Testing (SSF Manual Ch. 2):** deterministic `RED -> GREEN` split checks via [`cargo-causal`](https://github.com/servil-software-factory/cargo-causal) plus single-round cross-family AI semantic fault planting (Rule 2) and handcrafted planted-fault controls (`tools/controls.py`). Declare a `Causal-Mode:` commit trailer (or PR-body line) when a commit is not a standard bug fix (`fix`, `api`, `perf`, `refactor`).
 - **Terminology:** the algorithm is **BLINCS-128** (`PID = 0x62`, suite `BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14`); the crates are **`blincs`** and **`blincs-verify`**; the Rust types are **`Signet`** / **`CompactSignet`** (signing key), **`SignetId`** (32-byte verifying key `vk = K_V`), **`Imprint`** (6,728-byte signature), **`Sink`**, and **`Randomness`**.
 - **Two hashes:** whenever recording or checking a file digest, record both SHA-256 and BLAKE3.
 - **Measurement:** time changes with `bench/` or [`devonjonte/bench-sigs`](https://github.com/devonjonte/bench-sigs) (`clocks`: wall time, core cycles, clock speed, empirical p99 Sign, and background load together) on quiet dedicated hardware.
@@ -59,5 +57,5 @@ Install [`cargo-nextest`](https://nexte.st), then run:
 
 ```sh
 python3 tools/land.py
-python3 tools/causal_check.py --base origin/main
+cargo causal --base origin/main --locked
 ```
