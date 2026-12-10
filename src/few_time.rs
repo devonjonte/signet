@@ -9,16 +9,10 @@ use blake3_servil_core::throughput::TreeHasher;
 #[cfg(feature = "std")]
 pub(crate) struct ForsSig {
     pub(crate) fors_sk: [[u8; N]; FORS_K],
-    pub(crate) fors_auth: [[[u8; N]; FORS_K]; FORS_A], // wave-major [h=0..10][r=0..15]
+    pub(crate) fors_auth: [[[u8; N]; FORS_K]; FORS_A], // wave-major [h=0..9][r=0..14]
     pub(crate) fors_root: [u8; N],
 }
 
-/// Host wide-SIMD FORS signing (`15 × 2^{10}` leaves):
-/// - Generates each tree's `512` 32-byte `0x4` secret pairs via `Packed<8>` (`hash_many`)
-/// - Hashes all `1,024` `0x5` leaves via `chain24_addr8(steps = 1)`
-/// - Folds levels `h = 1..=5` (`512 -> 256 -> 128 -> 64 -> 32`, exact multiples of 32/16/8) per
-///   tree in `Packed<40>` inside L1D, and batches the upper levels `h = 6..=10` across all 15
-///   trees simultaneously (`240 -> 120 -> 60 -> 30 -> 15` lanes) for full SIMD utilization.
 #[cfg(feature = "std")]
 struct ForsScratch {
     pairs: std::vec::Vec<[u8; 32]>,
@@ -59,6 +53,12 @@ fn with_fors_scratch<R>(f: impl FnOnce(&mut ForsScratch) -> R) -> R {
     })
 }
 
+/// Host wide-SIMD FORS signing (`15 × 2^{10}` leaves):
+/// - Generates each tree's `512` 32-byte `0x4` secret pairs via `Packed<8>` (`hash_many`)
+/// - Hashes all `1,024` `0x5` leaves via `chain24_addr8(steps = 1)`
+/// - Folds levels `h = 1..=5` (`512 -> 256 -> 128 -> 64 -> 32`, exact multiples of 32/16/8) per
+///   tree in `Packed<40>` inside L1D, and batches the upper levels `h = 6..=10` across all 15
+///   trees simultaneously (`240 -> 120 -> 60 -> 30 -> 15` lanes) for full SIMD utilization.
 #[cfg(feature = "std")]
 pub(crate) fn fors_sign_host(sk: &SecretKey, pk: &PublicKey, leaf: u64, fidx: &[u16; FORS_K]) -> ForsSig {
     with_fors_scratch(|sc| fors_sign_host_with(sk, pk, leaf, fidx, sc))
@@ -151,11 +151,15 @@ fn fors_sign_host_with(sk: &SecretKey, pk: &PublicKey, leaf: u64, fidx: &[u16; F
         per_tree = parent_cnt;
     }
 
+    // Scrub raw FORS secret pairs before returning scratch to thread-local storage.
+    sc.pairs.fill([0u8; 32]);
+    core::hint::black_box(&sc.pairs);
+
     let mut fors_roots = [[0u8; N]; FORS_K];
     for r in 0..FORS_K {
         fors_roots[r] = top_nodes[r][0];
     }
-    let fors_root = bin_fold_fors(&pub_th, leaf, &fors_roots);
+    let fors_root = bin_fold_fors(&pub_th, leaf, &mut fors_roots);
     ForsSig { fors_sk, fors_auth, fors_root }
 }
 
@@ -215,5 +219,5 @@ pub(crate) fn fors_sign_compact(
         *root_slot = root;
     }
 
-    bin_fold_fors(pub_th, leaf, &fors_roots)
+    bin_fold_fors(pub_th, leaf, &mut fors_roots)
 }

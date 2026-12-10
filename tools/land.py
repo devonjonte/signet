@@ -76,10 +76,16 @@ def main():
         run("nextest", ["cargo", "nextest", "run", "--workspace", "--locked"])
         run("nextest (glitch-hardening)", ["cargo", "nextest", "run", "--workspace", "--features", "glitch-hardening", "--locked"])
         run("doctests", ["cargo", "test", "--workspace", "--doc", "--locked"])
-        run("bare-metal Cortex-M33 (blincs no_std)", ["cargo", "check", "--no-default-features", "--locked", "--target", "thumbv8m.main-none-eabihf"])
+        run("bare-metal Cortex-M33 (blincs-verify)", ["cargo", "clippy", "-p", "blincs-verify", "--locked", "--target", "thumbv8m.main-none-eabihf", "--", "-D", "warnings"])
+        run("bare-metal Cortex-M33 (blincs no_std)", ["cargo", "clippy", "--no-default-features", "--locked", "--target", "thumbv8m.main-none-eabihf", "--", "-D", "warnings"])
+        run(
+            "bare-metal Cortex-M55 MVE (blincs-verify)",
+            ["cargo", "clippy", "-p", "blincs-verify", "--locked", "--target", "thumbv8m.main-none-eabihf", "--", "-D", "warnings"],
+            extra_env={"RUSTFLAGS": "-C target-cpu=cortex-m55"},
+        )
         run(
             "bare-metal Cortex-M55 MVE (blincs no_std)",
-            ["cargo", "check", "--no-default-features", "--locked", "--target", "thumbv8m.main-none-eabihf"],
+            ["cargo", "clippy", "--no-default-features", "--locked", "--target", "thumbv8m.main-none-eabihf", "--", "-D", "warnings"],
             extra_env={"RUSTFLAGS": "-C target-cpu=cortex-m55"},
         )
         run("Planted-fault positive controls", [sys.executable, "tools/controls.py"])

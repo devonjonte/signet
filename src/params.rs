@@ -85,6 +85,8 @@ pub(crate) fn first_n(full: &[u8; 32]) -> [u8; N] {
 
 /// Shared crash-only signing epilogue: runs `sign_pass` (twice with constant-time digest compare
 /// under `glitch-hardening`), then runs pre-release `verify` before returning the signature.
+/// Scrubs `out` before panicking on any failure so a glitched signature is never left in caller
+/// memory across a warm reset.
 pub(crate) fn finalize_imprint(
     out: &mut [u8; IMPRINT_LEN],
     mut sign_pass: impl FnMut(&mut [u8; IMPRINT_LEN]),
@@ -96,9 +98,17 @@ pub(crate) fn finalize_imprint(
         let h1 = *convenience::hash(out).as_bytes();
         sign_pass(out);
         let h2 = *convenience::hash(out).as_bytes();
-        assert!(Hash::from_bytes(core::hint::black_box(h1)) == core::hint::black_box(h2), "BLINCS glitch-hardening: two signing passes disagreed");
+        if Hash::from_bytes(core::hint::black_box(h1)) != core::hint::black_box(h2) {
+            out.fill(0);
+            core::hint::black_box(&*out);
+            panic!("BLINCS glitch-hardening: two signing passes disagreed");
+        }
     }
-    assert!(verify(out), "BLINCS pre-release self-verify failed");
+    if !verify(out) {
+        out.fill(0);
+        core::hint::black_box(&*out);
+        panic!("BLINCS pre-release self-verify failed");
+    }
 }
 
 /// Signer-side public key parameters (`P` and `root32`).

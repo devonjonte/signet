@@ -7,14 +7,15 @@
 use crate::few_time::fors_sign_compact;
 use crate::one_time::{wots_pk_single, wots_sign_single_into};
 use crate::params::{
-    COMPACT_CACHE_MIN_H, COMPACT_CACHE_SLOTS, COMPACT_CACHE_SUB_LEAVES, DOM_HT_ROOT, FORS_A, FORS_K, H_L0, H_L1, H_L2, H_L3, H_LAYERS, HT_LAYERS, HtCoords,
-    IMPRINT_LEN, L3_LEAVES, N, PublicKey, R_LEN, SEED_LEN, SecretKey, WOTS_LEN, addr_ht_node, addr_simple, ensure_init, finalize_imprint, hash_c2_single_32,
+    COMPACT_CACHE_MIN_H, COMPACT_CACHE_SLOTS, COMPACT_CACHE_SUB_LEAVES, DOM_HT_ROOT, FORS_A, FORS_K, H_L2, H_L3, H_LAYERS, HT_LAYERS, HtCoords, IMPRINT_LEN,
+    L3_LEAVES, N, PublicKey, R_LEN, SEED_LEN, SecretKey, WOTS_LEN, addr_ht_node, addr_simple, ensure_init, finalize_imprint, hash_c2_single_32,
     hash_c2_single_n, heap_id, parse_digest, split_seed,
 };
 use crate::{ImprintError, SignetId, Sink};
 use blake3_servil_core::Hash;
 use blake3_servil_core::throughput::TreeHasher;
 use blincs_verify::__internal::{WIRE_CKPTS_OFF, WIRE_FORS_AUTH_OFF, WIRE_FORS_SK_OFF, WIRE_HT_AUTH_OFF, WIRE_HT_WOTS_OFF, WIRE_R_OFF};
+use core::fmt;
 
 /// Number of 16-byte cache slots in [`CompactSignet`]'s serialized top-layer (`h = 5..=11`)
 /// Merkle cache (`256` slots = `4,096` bytes; slots `2..256` hold `h = 5..=11`; slots `0..=1` unused).
@@ -146,7 +147,7 @@ impl CompactSignet {
         out: &mut [u8; IMPRINT_LEN],
     ) -> Result<(), ImprintError<E>> {
         let sd = crate::content::derive_r_h1_digest_from_stream(&self.sk, &self.pk, opt_rand, feed)?;
-        finalize_imprint(out, |buf| self.sign_once(&sd.r, &sd.digest, &read_cache_node, buf), |buf| self.id().__verify_prehashed_h1(&sd.h1, buf));
+        finalize_imprint(out, |buf| self.sign_once(&sd.r, &sd.digest, &read_cache_node, buf), |buf| self.id().__verify_prehashed_h1(&sd.r, &sd.h1, buf));
         Ok(())
     }
 
@@ -286,6 +287,11 @@ fn stream_subtree_compact(
             }
         }
     }
-    let _ = (H_L0, H_L1);
     root
+}
+
+impl fmt::Debug for CompactSignet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompactSignet").field("id", &self.id()).finish_non_exhaustive()
+    }
 }

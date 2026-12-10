@@ -12,22 +12,19 @@ use crate::params::{DOM_WOTS_CHAIN, N, SecretKey, WOTS_LEN, WOTS_PAIRS, WOTS_STE
 use blake3_servil_core::Mode;
 use blake3_servil_core::throughput::TreeHasher;
 
-/// Compute a single WOTS+ public key (`68` chains × 3 steps via `chain24_addr8`, then `BinFold` `0xA`).
+/// Compute a single WOTS+ public key (`68` chains × 3 steps via `chain24_addr8`, then in-place `BinFold` `0xA`).
 pub(crate) fn wots_pk_single(sk: &SecretKey, sk_th: &TreeHasher, pub_th: &TreeHasher, layer: u8, gkp: u64) -> [u8; N] {
     let mut pairs = [[0u8; 32]; WOTS_PAIRS];
     sk.wots_prf_single_key(sk_th, layer, gkp, &mut pairs);
-    let mut init = [[0u8; N]; WOTS_LEN];
-    for (p, pair) in pairs.iter().enumerate() {
-        init[2 * p].copy_from_slice(&pair[..N]);
-        init[2 * p + 1].copy_from_slice(&pair[N..]);
-    }
+    let (init, rem) = pairs.as_flattened().as_chunks::<N>();
+    assert!(rem.is_empty());
     let mut base_addrs = [0u64; WOTS_LEN];
     for (c, dst) in base_addrs.iter_mut().enumerate() {
         *dst = addr_wots(DOM_WOTS_CHAIN, layer, gkp, u8::try_from(c).expect("c < 68"), 0);
     }
     let mut ends = [[0u8; N]; WOTS_LEN];
-    pub_th.compress_chains_24_addr8_trunc16(&init, &base_addrs, u32::from(WOTS_STEPS), &mut ends);
-    bin_fold_wots(pub_th, layer, gkp, &ends)
+    pub_th.compress_chains_24_addr8_trunc16(init, &base_addrs, u32::from(WOTS_STEPS), &mut ends);
+    bin_fold_wots(pub_th, layer, gkp, &mut ends)
 }
 
 /// Sign a single 16-byte message with WOTS+ on-core (`CompactSignet`), bucketing by `d in 1..=3`
@@ -201,6 +198,9 @@ fn gen_wots_leaves_tiled(
         }
         done += take;
     }
+    // Scrub raw WOTS+ secret pairs before returning scratch to thread-local storage.
+    sc.prf_pairs.fill([0u8; 32]);
+    core::hint::black_box(&sc.prf_pairs);
 }
 
 #[cfg(feature = "std")]

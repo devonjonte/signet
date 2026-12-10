@@ -16,7 +16,8 @@
 //! - **Threading & memory:** `Signet` and `Randomness` are `Send + Sync` and run strictly on the
 //!   calling thread (zero background threads). Host top-tree cache is `64 KiB` (`h = 1..=11`);
 //!   embedded `#![no_std]` [`CompactSignet`] uses a `4 KiB` Flash cache (`h = 5..=11`); standalone
-//!   `blincs-verify` (`#![forbid(unsafe_code)]`) verifies forward-streaming in `~0.7 KiB` RAM.
+//!   `blincs-verify` (`#![forbid(unsafe_code)]`) provides zero-allocation monotonic forward
+//!   streaming verification with in-place chunked `BinFold`.
 //!
 //! ```no_run
 //! use std::io::ErrorKind;
@@ -217,7 +218,7 @@ impl Signet {
         let opt_rand = randomness.draw();
         let sd = crate::content::derive_r_h1_digest_from_stream(&self.sk, &self.pk, &opt_rand, feed)?;
         let mut out = [0u8; IMPRINT_LEN];
-        finalize_imprint(&mut out, |buf| self.sign_once(&sd.r, &sd.digest, buf), |buf| self.id().__verify_prehashed_h1(&sd.h1, buf));
+        finalize_imprint(&mut out, |buf| self.sign_once(&sd.r, &sd.digest, buf), |buf| self.id().__verify_prehashed_h1(&sd.r, &sd.h1, buf));
         Ok(Imprint(out))
     }
 

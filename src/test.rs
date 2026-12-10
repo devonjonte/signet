@@ -350,3 +350,125 @@ fn randomness_create_initialize_and_refuse_symlink() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn boundary_message_lengths_slice_streaming_and_compact_parity() {
+    let seed = test_seed(77);
+    let host = Signet::from_seed(&seed);
+    let id = host.id();
+    let mut cache = std::vec![[0u8; N]; TOP_CACHE_SLOTS];
+    let compact = CompactSignet::from_seed_with_cache_writer(&seed, |slot, node| {
+        cache[slot] = *node;
+    });
+    assert_eq!(compact.id(), id);
+
+    // Every internal hashing strategy cutover: 32/33 B (R single-block), 64/65 B (h1 single-block),
+    // 1024/1025 B (BLAKE3 chunk boundary), 16384/16385 B (SMALL_SLICE_LIMIT / Sink chunking).
+    for (idx, &len) in [0usize, 32, 33, 64, 65, 1024, 1025, 16_384, 16_385].iter().enumerate() {
+        let msg: std::vec::Vec<u8> = (0..len).map(|i| u8::try_from((i.wrapping_mul(31).wrapping_add(idx)) & 0xFF).expect("byte")).collect();
+        let opt = test_opt_rand(u8::try_from(idx + 10).expect("u8"));
+
+        let sig_slice = host.imprint_with_opt_rand(&opt, &msg);
+        let mut sig_compact = [0u8; IMPRINT_LEN];
+        compact.imprint_into(&opt, &msg, |slot| cache[slot], &mut sig_compact);
+        assert_eq!(sig_slice.as_bytes(), &sig_compact, "compact vs host mismatch at len={len}");
+
+        let mut sig_stream = [0u8; IMPRINT_LEN];
+        compact
+            .imprint_with_into(
+                &opt,
+                |sink| {
+                    // Single large write exercises Sink::push's >16 KiB chunk loop at len=16,385!
+                    sink.update(&msg);
+                    Ok::<(), ()>(())
+                },
+                |slot| cache[slot],
+                &mut sig_stream,
+            )
+            .unwrap();
+        assert_eq!(sig_slice.as_bytes(), &sig_stream, "stream vs slice mismatch at len={len}");
+
+        assert_eq!(id.verify(&msg, &sig_slice), Ok(()));
+        assert_eq!(
+            id.verify_with(&sig_slice, |sink| {
+                sink.update(&msg);
+                Ok::<(), ()>(())
+            }),
+            Ok(())
+        );
+        let mut pos = 0usize;
+        let bytes = sig_slice.as_bytes();
+        assert_eq!(
+            id.verify_streaming(
+                |dst| {
+                    dst.copy_from_slice(&bytes[pos..pos + dst.len()]);
+                    pos += dst.len();
+                    Ok::<(), ()>(())
+                },
+                |sink| {
+                    sink.update(&msg);
+                    Ok::<(), ()>(())
+                },
+            ),
+            Ok(())
+        );
+        assert_eq!(pos, IMPRINT_LEN);
+    }
+}
+
+#[test]
+fn streamed_self_verify_rejects_corrupted_r() {
+    let seed = test_seed(88);
+    let host = Signet::from_seed(&seed);
+    let id = host.id();
+    let msg = b"streamed self-verify R binding check";
+    let opt = test_opt_rand(88);
+    let sd = crate::content::derive_r_h1_digest_from_stream(
+        &crate::params::SecretKey::from_sk_seed(&crate::params::split_seed(&seed).0),
+        &crate::params::PublicKey::from_parts(crate::params::split_seed(&seed).1, id.as_bytes()[32..64].try_into().unwrap()),
+        &opt,
+        |sink| {
+            sink.update(msg);
+            Ok::<(), ()>(())
+        },
+    )
+    .unwrap();
+    let mut sig = *host.imprint_with_opt_rand(&opt, msg).as_bytes();
+    assert!(id.__verify_prehashed_h1(&sd.r, &sd.h1, &sig));
+    sig[0] ^= 1;
+    assert!(!id.__verify_prehashed_h1(&sd.r, &sd.h1, &sig), "__verify_prehashed_h1 must reject corrupted R");
+}
+
+#[test]
+fn finalize_imprint_scrubs_output_buffer_before_panic() {
+    crate::params::ensure_init();
+    let mut out = [0xAAu8; IMPRINT_LEN];
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::params::finalize_imprint(&mut out, |buf| buf.fill(0x55), |_| false);
+    }));
+    assert!(res.is_err(), "finalize_imprint must panic on failed self-verify");
+    assert_eq!(out, [0u8; IMPRINT_LEN], "finalize_imprint must scrub caller buffer before panicking");
+}
+
+#[test]
+fn randomness_domain_separation_and_forward_secrecy() {
+    crate::params::ensure_init();
+    let pool = crate::randomness::mix_pool(Some(&[0x11u8; 32]), &[0x22u8; 32], 1234, b"clk");
+    let (next_seed, run_key, keygen_key) = crate::randomness::expand_pool(&pool);
+    assert_ne!(next_seed, run_key, "persisted next_seed must not equal live run_key");
+    assert_ne!(next_seed, keygen_key, "persisted next_seed must not equal live keygen_key");
+    assert_ne!(run_key, keygen_key, "run_key and keygen_key must be domain-separated");
+
+    let rng = Randomness::from_keys_at(run_key, keygen_key, 0);
+    let before = rng.run_key_snapshot();
+    let out1 = rng.draw_with_os(Ok([0x33u8; 32]));
+    let after = rng.run_key_snapshot();
+    assert_ne!(before, after, "ratchet_draw must overwrite run_key for forward secrecy");
+    // Exact reference BLAKE3 XOF check for ratchet_draw:
+    let mut input = [0u8; 40];
+    input[..32].copy_from_slice(&[0x33u8; 32]);
+    let mut expected = [0u8; 64];
+    blake3_servil_core::convenience::hash_xof(blake3_servil_core::Mode::Keyed(&before), &input).fill(&mut expected);
+    assert_eq!(after, expected[..32]);
+    assert_eq!(out1, expected[32..64]);
+}

@@ -65,3 +65,47 @@ Host key generation (`Signet::generate`) and the persisted `Randomness` ratchet 
 | `6,352` | `wots[3] \|\| ht_auth[3]` | `1,088 + 192` | Layer 3 WOTS+ sig (`68 × 16 B`) + 12 Merkle siblings |
 
 All 12 sections are 16-byte aligned. Canonical KAT file: `test_vectors/blincs_0x67_kat.json` (`SHA-256: b2528aaeb25925914393e03e06a376da21533a7bea757d41e4b2508587492993`, `BLAKE3: a18b3dce541f42317e707cb49c6160aa7bd013d7d4ba3a67956a250ec7cb5358`).
+
+---
+
+## 4. Exact Bitfields, Message Hashing, Checksum, and Folding
+
+### 4.1 64-bit Little-Endian `addr_8` Bitfields (`bit 0` = LSB of byte 0)
+
+All domains place `PID = 0x67` in bits `63..56` and `dom` in bits `55..52`. All unspecified bits are zero. Heap-ID is `hid(h_max, h, u) = 2^{h_max - h} + u` for `1 <= h <= h_max` (`h = 0` leaves are never addressed by `0x6` or `0xB`).
+
+| Domains | Bits `51..50` | Bits `49..16` (or `49..12`) | Low Bits | Valid Ranges |
+|---|---|---|---|---|
+| `0x0`, `0x2`, `0x3`, `0xC` | `0` | `0` | `0` | Domain-only fixed trailer |
+| `0x4` (`FORS_SK`) | `0` | `[49..16] = leaf` (34 b) | `[15..12] = r`, `[11..0] = pair` | `leaf < 2^34`, `r < 15`, `pair < 512` |
+| `0x5` (`FORS_LEAF`) | `0` | `[49..16] = leaf` (34 b) | `[15..12] = r`, `[11..0] = idx` | `leaf < 2^34`, `r < 15`, `idx < 1024` |
+| `0x6` (`FORS_NODE`) | `0` | `[49..16] = leaf` (34 b) | `[15..12] = r`, `[11..0] = hid` | `hid in 1..=1023` (`h in 1..=10`) |
+| `0x7` (`FORS_ROOT`) | `0` | `[49..16] = leaf` (34 b) | `[15..12] = lv`, `[11..0] = grp` | `lv in 0..=3`, `grp in 0..=6` |
+| `0x8` (`WOTS_SK`) | `layer` (2 b) | `[49..12] = gkp` (<= 34 b) | `[11..4] = pair`, `[3..0] = 0` | `layer < 4`, `pair < 34` |
+| `0x9` (`WOTS_CHAIN`) | `layer` (2 b) | `[49..12] = gkp` (<= 34 b) | `[11..4] = c`, `[3..0] = step` | `layer < 4`, `c < 68`, `step in 0..=2` |
+| `0xA` (`WOTS_OTK`) | `layer` (2 b) | `[49..12] = gkp` (<= 34 b) | `[11..8] = lv`, `[7..0] = grp` | `layer < 4`, `lv in 0..=6`, `grp < 34` |
+| `0xB` (`HT_NODE`) | `layer` (2 b) | `[49..16] = tree` (<= 27 b) | `[15..0] = hid` | `hid in 1..=2^{h_l}-1` (`l < 3`); `2..=4095` (`l = 3`, `h <= 11`) |
+
+### 4.2 Three-Call Message Hash `H_msg(P, R, M)` and LSB-First Index Parsing
+
+1. `K_msg = Π_32(P, R || addr_8(0x3))` (40 B single block)
+2. `h_1 = Π_32(K_msg, M)` (standard keyed BLAKE3 over raw `M`)
+3. `D = Π_32(P, h_1 || addr_8(0x2))` (40 B single block)
+
+Let `D_j` be bit `(j mod 8)` (0 = LSB) of byte `floor(j / 8)` of `D`:
+- `leaf = sum_{i=0}^{33} D_i * 2^i` (34 bits)
+- `idx_r = sum_{j=0}^{9} D_{34 + 10*r + j} * 2^j` for `r = 0..14` (15 × 10-bit FORS leaf indices)
+- Hypertree coordinates: `gkp_0 = leaf`; for `l = 0..3`, `tree_l = gkp_l >> h_l`, `leaf_idx_l = gkp_l & ((1 << h_l) - 1)`, and `gkp_{l+1} = tree_l` (with `[h_0, h_1, h_2, h_3] = [7, 7, 8, 12]`).
+
+### 4.3 WOTS+ Base-4 Digits & Checksum (`w = 4`, `L_1 = 64`, `L_2 = 4`, `L = 68`)
+
+For a 16-byte checkpoint `X[0..16]`, unpack 64 base-4 digits LSB-first within each byte (`m[4*j + k] = (X[j] >> (2*k)) & 3` for `j in 0..16`, `k in 0..4`), compute `csum = sum_{i=0}^{63} (3 - m[i])` in `0..=192`, and append 4 LSB-first base-4 checksum digits `m[64 + k] = (csum >> (2*k)) & 3` (`k in 0..4`).
+
+### 4.4 Canonical Binary Odd-Lift Fold (`BinFold`)
+
+Given `m >= 1` 16-byte nodes `z[0..m]` starting at `lv = 0`, while `m > 1`:
+- For `grp = 0..(m / 2)`, set `z'[grp] = Π_16(P, z[2*grp] || z[2*grp + 1] || addr_8(..., lv, grp))`.
+- If `m` is odd, lift `z[m - 1]` unchanged to `z'[m / 2]`.
+- Set `z = z'`, `m = (m + 1) / 2`, `lv = lv + 1`. Return `z[0]`.
+
+This folds 15 FORS roots via `15 -> 8 -> 4 -> 2 -> 1` (`0x7`, 14 calls) and 68 WOTS+ endpoints via `68 -> 34 -> 17 -> 9 -> 5 -> 3 -> 2 -> 1` (`0xA`, 67 calls).

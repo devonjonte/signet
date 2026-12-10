@@ -148,7 +148,7 @@ pub(crate) fn derive_r_h1_digest_from_stream<E>(
 ) -> Result<StreamDigests, ImprintError<E>> {
     ensure_init();
     // Pass 1: R = Π_32(SK_prf, opt_rand || M_1).
-    let (r, len1) = {
+    let r = {
         let mut h = convenience::Hasher::new(Mode::Keyed(sk.sk_prf()), None);
         h.update(opt_rand);
         let mut sink = Sink::new(&mut h, None);
@@ -157,14 +157,14 @@ pub(crate) fn derive_r_h1_digest_from_stream<E>(
         if overflowed || total_bytes > u64::MAX - 32 {
             return Err(ImprintError::StreamTooLong);
         }
-        (*h.finalize().as_bytes(), total_bytes)
+        *h.finalize().as_bytes()
     };
 
     let pub_th = pk.pub_on_core();
     let k_msg = derive_k_msg(&pub_th, &r);
 
     // Pass 2: simultaneously compute h_1 = Π_32(K_msg, M_2) and recheck R_2 = Π_32(SK_prf, opt_rand || M_2).
-    let (h1, r_recheck, len2) = {
+    let (h1, r_recheck) = {
         let mut primary = convenience::Hasher::new(Mode::Keyed(&k_msg), None);
         let mut recheck = convenience::Hasher::new(Mode::Keyed(sk.sk_prf()), None);
         recheck.update(opt_rand);
@@ -174,10 +174,10 @@ pub(crate) fn derive_r_h1_digest_from_stream<E>(
         if overflowed || total_bytes > u64::MAX - 32 {
             return Err(ImprintError::StreamTooLong);
         }
-        (*primary.finalize().as_bytes(), *recheck.finalize().as_bytes(), total_bytes)
+        (*primary.finalize().as_bytes(), *recheck.finalize().as_bytes())
     };
 
-    if len1 != len2 || !ct_eq_32(&r, &r_recheck) {
+    if !ct_eq_32(&r, &r_recheck) {
         return Err(ImprintError::StreamChanged);
     }
     let digest = derive_digest_from_h1(&pub_th, &h1);

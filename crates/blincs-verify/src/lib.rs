@@ -1,14 +1,14 @@
 //! Standalone `#![no_std]`, zero-allocation, zero-ROM-table verifier for `BLINCS`
 //! (`SLINCS-128[BLAKE3]`, `PID = 0x67`).
 //!
-//! Provides two independent verification entry points:
+//! Provides two verification entry points:
 //! - [`SignetId::verify`]: wide-batched verification over an in-memory `&[u8; 7632]` signature
-//!   using bucketed `C_1` (`Packed<24>` + `chain24_addr8`) across all 4 WOTS+ layers and 15 FORS
-//!   leaves followed by a static unified `C_2` (`Packed<40>`) wave scheduler across FORS, WOTS+,
-//!   and hypertree layers (and low-stack chunking on 32-bit ARM).
+//!   using bucketed `C_1` (`chain24_addr8`) across all 4 WOTS+ layers and 15 FORS leaves followed
+//!   by a static unified `C_2` (`Packed<40>`) wave scheduler across FORS, WOTS+, and hypertree
+//!   layers (on 32-bit Arm, delegates to the shared low-stack forward-streaming verifier).
 //! - [`SignetId::verify_streaming`]: single-pass forward-streaming verification consuming the
-//!   `7,632 B` signature strictly monotonically from byte `0` to `7,632` with `~0.7 KiB` working
-//!   RAM and immediate per-layer early rejection (ideal for Cortex-M33/M55 targets).
+//!   `7,632 B` signature strictly monotonically from byte `0` to `7,632` with in-place chunked
+//!   `BinFold` and immediate per-layer early rejection (suited to Cortex-M33/M55 targets).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -68,7 +68,7 @@ pub mod __internal {
     pub const WIRE_R_OFF: usize = 0; // 32 B
     pub const WIRE_CKPTS_OFF: usize = 32; // 64 B
     pub const WIRE_FORS_SK_OFF: usize = 96; // 240 B
-    pub const WIRE_FORS_AUTH_OFF: usize = 336; // 2,400 B (wave-major [h=0..10][r=0..15])
+    pub const WIRE_FORS_AUTH_OFF: usize = 336; // 2,400 B (wave-major [h=0..9][r=0..14])
     pub const WIRE_HT_WOTS_OFF: [usize; HT_LAYERS] = [2_736, 3_936, 5_136, 6_352];
     pub const WIRE_HT_AUTH_OFF: [usize; HT_LAYERS] = [3_824, 5_024, 6_224, 7_440];
     pub const WOTS_LAYER_LEN: usize = WOTS_LEN * N; // 1,088 B
@@ -201,8 +201,7 @@ pub mod __internal {
         // bits[0..34]: leaf (34 bits).
         let w0 = u64::from_le_bytes([digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7]]);
         let leaf = w0 & ((1u64 << HYPER_BITS) - 1);
-        // bits[34..184]: 15 × 10-bit indices = 150 bits = bytes[4..23].
-        // Unpack bit-by-bit in 3 exact 50-bit chunks starting at bit 34, 84, 134.
+        // bits[34..184]: 15 × 10-bit indices = 150 bits unpacked LSB-first from bytes[4..23].
         let mut fidx = [0u16; FORS_K];
         let mut bit_pos = HYPER_BITS;
         for slot in &mut fidx {
@@ -280,20 +279,29 @@ pub mod __internal {
         dst[32..40].copy_from_slice(&addr.to_le_bytes());
     }
 
-    /// Canonical binary odd-lift fold (`0x7` FORS roots, 15 -> 8 -> 4 -> 2 -> 1).
-    pub fn bin_fold_fors(pub_th: &TreeHasher, leaf: u64, roots: &[[u8; N]; FORS_K]) -> [u8; N] {
-        let mut cur = *roots;
-        let mut m = FORS_K;
+    /// Shared in-place canonical binary odd-lift fold (`BinFold`) processing pairs in small
+    /// 8-lane chunks (`448 B` stack) so embedded Cortex-M33/M55 targets stay low-stack while still
+    /// filling 4-lane Helium MVE / 8-lane AVX2 vectors.
+    #[inline]
+    fn bin_fold_in_place(pub_th: &TreeHasher, cur: &mut [[u8; N]], mut addr_fn: impl FnMut(u8, usize) -> u64) -> [u8; N] {
+        const CHUNK: usize = 8;
+        let mut inp = [[0u8; 40]; CHUNK];
+        let mut out = [[0u8; N]; CHUNK];
+        let mut m = cur.len();
         let mut lv = 0u8;
-        let mut inp = [[0u8; 40]; 8];
-        let mut out = [[0u8; N]; 8];
         while m > 1 {
             let pairs = m / 2;
-            for grp in 0..pairs {
-                pack_c2(&mut inp[grp], &cur[2 * grp], &cur[2 * grp + 1], addr_fors(DOM_FORS_ROOT, leaf, lv, u16::try_from(grp).expect("grp < 8")));
+            let mut done = 0usize;
+            while done < pairs {
+                let take = (pairs - done).min(CHUNK);
+                for (i, dst) in inp.iter_mut().enumerate().take(take) {
+                    let grp = done + i;
+                    pack_c2(dst, &cur[2 * grp], &cur[2 * grp + 1], addr_fn(lv, grp));
+                }
+                pub_th.hash_many_trunc16(&inp[..take], &mut out[..take]);
+                cur[done..done + take].copy_from_slice(&out[..take]);
+                done += take;
             }
-            pub_th.hash_many_trunc16(&inp[..pairs], &mut out[..pairs]);
-            cur[..pairs].copy_from_slice(&out[..pairs]);
             if (m & 1) != 0 {
                 cur[pairs] = cur[m - 1];
             }
@@ -303,27 +311,14 @@ pub mod __internal {
         cur[0]
     }
 
-    /// Canonical binary odd-lift fold (`0xA` WOTS+ chain ends, 68 -> 34 -> 17 -> 9 -> 5 -> 3 -> 2 -> 1).
-    pub fn bin_fold_wots(pub_th: &TreeHasher, layer: u8, gkp: u64, ends: &[[u8; N]; WOTS_LEN]) -> [u8; N] {
-        let mut cur = *ends;
-        let mut m = WOTS_LEN;
-        let mut lv = 0u8;
-        let mut inp = [[0u8; 40]; 34];
-        let mut out = [[0u8; N]; 34];
-        while m > 1 {
-            let pairs = m / 2;
-            for grp in 0..pairs {
-                pack_c2(&mut inp[grp], &cur[2 * grp], &cur[2 * grp + 1], addr_wots_otk(layer, gkp, lv, u8::try_from(grp).expect("grp < 34")));
-            }
-            pub_th.hash_many_trunc16(&inp[..pairs], &mut out[..pairs]);
-            cur[..pairs].copy_from_slice(&out[..pairs]);
-            if (m & 1) != 0 {
-                cur[pairs] = cur[m - 1];
-            }
-            m = pairs + (m & 1);
-            lv += 1;
-        }
-        cur[0]
+    /// Canonical binary odd-lift fold in place (`0x7` FORS roots, 15 -> 8 -> 4 -> 2 -> 1).
+    pub fn bin_fold_fors(pub_th: &TreeHasher, leaf: u64, roots: &mut [[u8; N]; FORS_K]) -> [u8; N] {
+        bin_fold_in_place(pub_th, roots, |lv, grp| addr_fors(DOM_FORS_ROOT, leaf, lv, u16::try_from(grp).expect("grp < 8")))
+    }
+
+    /// Canonical binary odd-lift fold in place (`0xA` WOTS+ chain ends, 68 -> 34 -> 17 -> 9 -> 5 -> 3 -> 2 -> 1).
+    pub fn bin_fold_wots(pub_th: &TreeHasher, layer: u8, gkp: u64, ends: &mut [[u8; N]; WOTS_LEN]) -> [u8; N] {
+        bin_fold_in_place(pub_th, ends, |lv, grp| addr_wots_otk(layer, gkp, lv, u8::try_from(grp).expect("grp < 34")))
     }
 }
 
@@ -499,10 +494,12 @@ impl SignetId {
     }
 
     /// Single-pass forward-streaming verification consuming the `7,632 B` signature monotonically
-    /// from byte `0` to `7,632` with `~0.7 KiB` working RAM and immediate per-layer rejection.
+    /// from byte `0` to `7,632` with low stack RAM (in-place chunked `BinFold`) and immediate
+    /// per-layer early rejection.
     ///
     /// `read_sig` must fill the entire passed slice with the next contiguous wire bytes on each
-    /// call.
+    /// call. Callers wanting strict end-of-stream enforcement should check for trailing bytes on
+    /// their underlying reader after `verify_streaming` returns `Ok(())`.
     pub fn verify_streaming<E>(
         &self,
         mut read_sig: impl FnMut(&mut [u8]) -> Result<(), E>,
@@ -511,98 +508,26 @@ impl SignetId {
         initialize();
         let pub_th = TreeHasher::new(Mode::Keyed(self.pk_seed())).on_this_core();
 
-        // 1. Read R (32 B), stream message M -> h_1 -> digest, read ckpts[0..3] (64 B).
+        // 1. Read R (32 B), stream message M -> h_1 -> digest.
         let mut r = [0u8; R_LEN];
         read_sig(&mut r).map_err(VerifyError::Producer)?;
         let k_msg = derive_k_msg(&pub_th, &r);
         let h1 = stream_message_h1(&k_msg, feed_message)?;
         let digest = derive_digest_from_h1(&pub_th, &h1);
-        let (leaf, fidx) = parse_digest(&digest);
-        let (gkp, tree, leaf_idx) = ht_coords(leaf);
 
-        let mut ckpts_raw = [0u8; CKPT_COUNT * N];
-        read_sig(&mut ckpts_raw).map_err(VerifyError::Producer)?;
-        let mut ckpts = [[0u8; N]; CKPT_COUNT];
-        for (i, dst) in ckpts.iter_mut().enumerate() {
-            dst.copy_from_slice(&ckpts_raw[i * N..(i + 1) * N]);
-        }
-
-        // 2. Stream fors_sk (240 B) and compute 15 FORS leaves in place.
-        let mut fors_cur = [[0u8; N]; FORS_K];
-        read_sig(fors_cur.as_flattened_mut()).map_err(VerifyError::Producer)?;
-        for (r_idx, cur_node) in fors_cur.iter_mut().enumerate() {
-            let r_u8 = u8::try_from(r_idx).expect("r < 15");
-            *cur_node = hash_c1_single(&pub_th, cur_node, addr_fors(DOM_FORS_LEAF, leaf, r_u8, fidx[r_idx]));
-        }
-
-        // 3. Stream fors_auth wave-by-wave (10 × 240 B = 2,400 B), walking all 15 FORS trees.
-        let mut sib_wave = [[0u8; N]; FORS_K];
-        for h in 0..FORS_A {
-            read_sig(sib_wave.as_flattened_mut()).map_err(VerifyError::Producer)?;
-            for (r_idx, (cur_node, sib)) in fors_cur.iter_mut().zip(&sib_wave).enumerate() {
-                let r_u8 = u8::try_from(r_idx).expect("r < 15");
-                let pos = usize::from(fidx[r_idx]) >> h;
-                let hid = heap_id(FORS_A, h + 1, pos >> 1);
-                let mut inp = [0u8; 40];
-                pack_c2_ordered(&mut inp, cur_node, sib, (pos & 1) != 0, addr_fors(DOM_FORS_NODE, leaf, r_u8, hid));
-                let full = *pub_th.compress_at(&inp, 0).as_bytes();
-                cur_node.copy_from_slice(&full[..N]);
-            }
-        }
-        let comp_fors_root = bin_fold_fors(&pub_th, leaf, &fors_cur);
-        if !ct_eq_16(&comp_fors_root, &ckpts[0]) {
-            return Err(VerifyError::InvalidImprint);
-        }
-
-        // 4. Stream interleaved wots[l] || ht_auth[l] for l = 0..4 with early per-layer rejection.
-        for l in 0..HT_LAYERS {
-            let l_u8 = u8::try_from(l).expect("l < 4");
-            let digits = wots_digits(&ckpts[l]);
-            let mut wots_ends = [[0u8; N]; WOTS_LEN];
-            for (c, (end_slot, &d)) in wots_ends.iter_mut().zip(&digits).enumerate() {
-                let mut x = [0u8; N];
-                read_sig(&mut x).map_err(VerifyError::Producer)?;
-                let c_u8 = u8::try_from(c).expect("c < 68");
-                for step in d..WOTS_STEPS {
-                    x = hash_c1_single(&pub_th, &x, addr_wots(DOM_WOTS_CHAIN, l_u8, gkp[l], c_u8, step));
-                }
-                *end_slot = x;
-            }
-            let mut cur = bin_fold_wots(&pub_th, l_u8, gkp[l], &wots_ends);
-            let hl = H_LAYERS[l];
-            let mut pos = usize::from(leaf_idx[l]);
-            for h in 0..hl {
-                let mut sib = [0u8; N];
-                read_sig(&mut sib).map_err(VerifyError::Producer)?;
-                let is_right = (pos & 1) != 0;
-                pos >>= 1;
-                if l == HT_LAYERS - 1 && h + 1 == hl {
-                    let mut inp = [0u8; 40];
-                    pack_c2_ordered(&mut inp, &cur, &sib, is_right, addr_simple(DOM_HT_ROOT));
-                    let comp_root32 = *pub_th.compress_at(&inp, 0).as_bytes();
-                    if Hash::from_bytes(comp_root32) != *self.root32() {
-                        return Err(VerifyError::InvalidImprint);
-                    }
-                } else {
-                    let hid = heap_id(hl, h + 1, pos);
-                    let mut inp = [0u8; 40];
-                    pack_c2_ordered(&mut inp, &cur, &sib, is_right, addr_ht_node(l_u8, tree[l], hid));
-                    let full = *pub_th.compress_at(&inp, 0).as_bytes();
-                    cur.copy_from_slice(&full[..N]);
-                }
-            }
-            if l < HT_LAYERS - 1 && !ct_eq_16(&cur, &ckpts[l + 1]) {
-                return Err(VerifyError::InvalidImprint);
-            }
-        }
-
-        Ok(())
+        verify_streaming_body(&pub_th, self.root32(), &digest, read_sig)
     }
 
-    /// Pre-hashed verification entry used by `blincs::Signet::imprint_with` for pre-release
-    /// self-verification without re-streaming the message.
+    /// Pre-hashed verification entry used by `blincs::Signet::imprint_with` and
+    /// `CompactSignet::imprint_with_into` for pre-release self-verification without re-streaming
+    /// the message. Checks in constant time that `sig[0..32]` equals `expected_r` before deriving
+    /// `digest` from `h1` and verifying the signature body.
     #[doc(hidden)]
-    pub fn __verify_prehashed_h1(&self, h1: &[u8; 32], sig: &[u8; IMPRINT_LEN]) -> bool {
+    pub fn __verify_prehashed_h1(&self, expected_r: &[u8; R_LEN], h1: &[u8; 32], sig: &[u8; IMPRINT_LEN]) -> bool {
+        let sig_r: [u8; R_LEN] = sig[WIRE_R_OFF..WIRE_R_OFF + R_LEN].try_into().expect("32 B");
+        if Hash::from_bytes(sig_r) != *expected_r {
+            return false;
+        }
         initialize();
         let pub_th = TreeHasher::new(Mode::Keyed(self.pk_seed())).on_this_core();
         let digest = derive_digest_from_h1(&pub_th, h1);
@@ -620,16 +545,125 @@ fn stream_message_h1<E>(k_msg: &[u8; 32], feed: impl for<'s> FnOnce(&mut VerifyS
     Ok(*hasher.finalize().as_bytes())
 }
 
+/// Shared low-stack forward-streaming verifier consuming bytes `32..7,632` (`ckpts` through
+/// `ht_auth[3]`) monotonically via `read_body`. Used by [`SignetId::verify_streaming`] and as
+/// the 32-bit Arm (`target_arch = "arm"`) implementation of [`verify_slice_body`].
+#[inline(never)]
+fn verify_streaming_body<E>(
+    pub_th: &TreeHasher,
+    vk_root32: &[u8; 32],
+    digest: &[u8; 32],
+    mut read_body: impl FnMut(&mut [u8]) -> Result<(), E>,
+) -> Result<(), VerifyError<E>> {
+    let (leaf, fidx) = parse_digest(digest);
+    let (gkp, tree, leaf_idx) = ht_coords(leaf);
+
+    let mut ckpts = [[0u8; N]; CKPT_COUNT];
+    read_body(ckpts.as_flattened_mut()).map_err(VerifyError::Producer)?;
+
+    // 1. Stream fors_sk (240 B) and hash all 15 FORS leaves via `chain24_addr8(steps = 1)`
+    //    (filling 4-lane Cortex-M55 Helium MVE while keeping stack tiny).
+    let mut fors_cur = [[0u8; N]; FORS_K];
+    read_body(fors_cur.as_flattened_mut()).map_err(VerifyError::Producer)?;
+    let mut f_addrs = [0u64; FORS_K];
+    for (r_idx, dst) in f_addrs.iter_mut().enumerate() {
+        *dst = addr_fors(DOM_FORS_LEAF, leaf, u8::try_from(r_idx).expect("r < 15"), fidx[r_idx]);
+    }
+    let mut fors_out = [[0u8; N]; FORS_K];
+    pub_th.compress_chains_24_addr8_trunc16(&fors_cur, &f_addrs, 1, &mut fors_out);
+    fors_cur = fors_out;
+
+    // 2. Stream fors_auth wave-by-wave (10 × 240 B), walking all 15 FORS trees in 4-lane chunks.
+    let mut sib_wave = [[0u8; N]; FORS_K];
+    let mut c2_chunk = [[0u8; 40]; 4];
+    for h in 0..FORS_A {
+        read_body(sib_wave.as_flattened_mut()).map_err(VerifyError::Producer)?;
+        let mut done = 0usize;
+        while done < FORS_K {
+            let take = (FORS_K - done).min(4);
+            for (i, dst) in c2_chunk.iter_mut().enumerate().take(take) {
+                let r_idx = done + i;
+                let r_u8 = u8::try_from(r_idx).expect("r < 15");
+                let pos = usize::from(fidx[r_idx]) >> h;
+                let hid = heap_id(FORS_A, h + 1, pos >> 1);
+                pack_c2_ordered(dst, &fors_cur[r_idx], &sib_wave[r_idx], (pos & 1) != 0, addr_fors(DOM_FORS_NODE, leaf, r_u8, hid));
+            }
+            pub_th.hash_many_trunc16(&c2_chunk[..take], &mut fors_out[done..done + take]);
+            done += take;
+        }
+        fors_cur = fors_out;
+    }
+    let comp_fors_root = bin_fold_fors(pub_th, leaf, &mut fors_cur);
+    if !ct_eq_16(&comp_fors_root, &ckpts[0]) {
+        return Err(VerifyError::InvalidImprint);
+    }
+
+    // 3. Stream interleaved wots[l] || ht_auth[l] for l = 0..4 with early per-layer rejection.
+    for l in 0..HT_LAYERS {
+        let l_u8 = u8::try_from(l).expect("l < 4");
+        let digits = wots_digits(&ckpts[l]);
+        let mut wots_ends = [[0u8; N]; WOTS_LEN];
+        for (c, (end_slot, &d)) in wots_ends.iter_mut().zip(&digits).enumerate() {
+            let mut x = [0u8; N];
+            read_body(&mut x).map_err(VerifyError::Producer)?;
+            let c_u8 = u8::try_from(c).expect("c < 68");
+            for step in d..WOTS_STEPS {
+                x = hash_c1_single(pub_th, &x, addr_wots(DOM_WOTS_CHAIN, l_u8, gkp[l], c_u8, step));
+            }
+            *end_slot = x;
+        }
+        let mut cur = bin_fold_wots(pub_th, l_u8, gkp[l], &mut wots_ends);
+        let hl = H_LAYERS[l];
+        let mut pos = usize::from(leaf_idx[l]);
+        for h in 0..hl {
+            let mut sib = [0u8; N];
+            read_body(&mut sib).map_err(VerifyError::Producer)?;
+            let is_right = (pos & 1) != 0;
+            pos >>= 1;
+            if l == HT_LAYERS - 1 && h + 1 == hl {
+                let mut inp = [0u8; 40];
+                pack_c2_ordered(&mut inp, &cur, &sib, is_right, addr_simple(DOM_HT_ROOT));
+                let comp_root32 = *pub_th.compress_at(&inp, 0).as_bytes();
+                if Hash::from_bytes(comp_root32) != *vk_root32 {
+                    return Err(VerifyError::InvalidImprint);
+                }
+            } else {
+                let hid = heap_id(hl, h + 1, pos);
+                let mut inp = [0u8; 40];
+                pack_c2_ordered(&mut inp, &cur, &sib, is_right, addr_ht_node(l_u8, tree[l], hid));
+                let full = *pub_th.compress_at(&inp, 0).as_bytes();
+                cur.copy_from_slice(&full[..N]);
+            }
+        }
+        if l < HT_LAYERS - 1 && !ct_eq_16(&cur, &ckpts[l + 1]) {
+            return Err(VerifyError::InvalidImprint);
+        }
+    }
+
+    Ok(())
+}
+
 #[inline]
 fn verify_slice_body(pub_th: &TreeHasher, vk_root32: &[u8; 32], digest: &[u8; 32], sig: &[u8; IMPRINT_LEN]) -> bool {
     #[cfg(target_arch = "arm")]
     {
-        verify_slice_low_stack(pub_th, vk_root32, digest, sig)
+        verify_slice_streaming_cursor(pub_th, vk_root32, digest, sig)
     }
     #[cfg(not(target_arch = "arm"))]
     {
         verify_slice_wide(pub_th, vk_root32, digest, sig)
     }
+}
+
+#[cfg(any(target_arch = "arm", test))]
+fn verify_slice_streaming_cursor(pub_th: &TreeHasher, vk_root32: &[u8; 32], digest: &[u8; 32], sig: &[u8; IMPRINT_LEN]) -> bool {
+    let mut off = WIRE_CKPTS_OFF;
+    verify_streaming_body(pub_th, vk_root32, digest, |dst| {
+        dst.copy_from_slice(&sig[off..off + dst.len()]);
+        off += dst.len();
+        Ok::<(), ()>(())
+    })
+    .is_ok()
 }
 
 /// Wide-SIMD in-memory verification:
@@ -885,87 +919,6 @@ fn verify_slice_wide(pub_th: &TreeHasher, vk_root32: &[u8; 32], digest: &[u8; 32
     ct_eq_4_nodes_and_root32(&computed_ckpts, &ckpts, &comp_root32, vk_root32)
 }
 
-/// Low-stack (`~2.2 KiB`) in-memory verifier for 32-bit Arm Cortex-M33/M55 targets.
-#[cfg(any(target_arch = "arm", test))]
-#[inline(never)]
-fn verify_slice_low_stack(pub_th: &TreeHasher, vk_root32: &[u8; 32], digest: &[u8; 32], sig: &[u8; IMPRINT_LEN]) -> bool {
-    let (leaf, fidx) = parse_digest(digest);
-    let (gkp, tree, leaf_idx) = ht_coords(leaf);
-
-    let mut ckpts = [[0u8; N]; CKPT_COUNT];
-    for (i, dst) in ckpts.iter_mut().enumerate() {
-        let off = WIRE_CKPTS_OFF + i * N;
-        dst.copy_from_slice(&sig[off..off + N]);
-    }
-
-    let mut fors_cur = [[0u8; N]; FORS_K];
-    for (r_idx, cur_node) in fors_cur.iter_mut().enumerate() {
-        let off = WIRE_FORS_SK_OFF + r_idx * N;
-        let sk_leaf: &[u8; N] = sig[off..off + N].try_into().expect("16 B");
-        *cur_node = hash_c1_single(pub_th, sk_leaf, addr_fors(DOM_FORS_LEAF, leaf, u8::try_from(r_idx).expect("r < 15"), fidx[r_idx]));
-    }
-    for h in 0..FORS_A {
-        let wave_off = WIRE_FORS_AUTH_OFF + h * FORS_K * N;
-        for (r_idx, cur_node) in fors_cur.iter_mut().enumerate() {
-            let off = wave_off + r_idx * N;
-            let sib: &[u8; N] = sig[off..off + N].try_into().expect("16 B");
-            let pos = usize::from(fidx[r_idx]) >> h;
-            let hid = heap_id(FORS_A, h + 1, pos >> 1);
-            let mut inp = [0u8; 40];
-            pack_c2_ordered(&mut inp, cur_node, sib, (pos & 1) != 0, addr_fors(DOM_FORS_NODE, leaf, u8::try_from(r_idx).expect("r < 15"), hid));
-            let full = *pub_th.compress_at(&inp, 0).as_bytes();
-            cur_node.copy_from_slice(&full[..N]);
-        }
-    }
-    let comp_fors = bin_fold_fors(pub_th, leaf, &fors_cur);
-
-    let mut comp_ht = [[0u8; N]; 3];
-    let mut comp_root32 = [0u8; 32];
-    for l in 0..HT_LAYERS {
-        let l_u8 = u8::try_from(l).expect("l < 4");
-        let digits = wots_digits(&ckpts[l]);
-        let wots_base = WIRE_HT_WOTS_OFF[l];
-        let mut wots_ends = [[0u8; N]; WOTS_LEN];
-        for (c, (end_slot, &d)) in wots_ends.iter_mut().zip(&digits).enumerate() {
-            let off = wots_base + c * N;
-            let mut x = [0u8; N];
-            x.copy_from_slice(&sig[off..off + N]);
-            let c_u8 = u8::try_from(c).expect("c < 68");
-            for step in d..WOTS_STEPS {
-                x = hash_c1_single(pub_th, &x, addr_wots(DOM_WOTS_CHAIN, l_u8, gkp[l], c_u8, step));
-            }
-            *end_slot = x;
-        }
-        let mut cur = bin_fold_wots(pub_th, l_u8, gkp[l], &wots_ends);
-        let hl = H_LAYERS[l];
-        let auth_base = WIRE_HT_AUTH_OFF[l];
-        let mut pos = usize::from(leaf_idx[l]);
-        for h in 0..hl {
-            let off = auth_base + h * N;
-            let sib: &[u8; N] = sig[off..off + N].try_into().expect("16 B");
-            let is_right = (pos & 1) != 0;
-            pos >>= 1;
-            if l == HT_LAYERS - 1 && h + 1 == hl {
-                let mut inp = [0u8; 40];
-                pack_c2_ordered(&mut inp, &cur, sib, is_right, addr_simple(DOM_HT_ROOT));
-                comp_root32 = *pub_th.compress_at(&inp, 0).as_bytes();
-            } else {
-                let hid = heap_id(hl, h + 1, pos);
-                let mut inp = [0u8; 40];
-                pack_c2_ordered(&mut inp, &cur, sib, is_right, addr_ht_node(l_u8, tree[l], hid));
-                let full = *pub_th.compress_at(&inp, 0).as_bytes();
-                cur.copy_from_slice(&full[..N]);
-            }
-        }
-        if l < 3 {
-            comp_ht[l] = cur;
-        }
-    }
-
-    let computed_ckpts = [comp_fors, comp_ht[0], comp_ht[1], comp_ht[2]];
-    ct_eq_4_nodes_and_root32(&computed_ckpts, &ckpts, &comp_root32, vk_root32)
-}
-
 impl PartialEq for SignetId {
     fn eq(&self, other: &Self) -> bool {
         let a0: [u8; 32] = self.bytes[..32].try_into().expect("32 B");
@@ -1012,6 +965,7 @@ fn ct_eq_16(a: &[u8; N], b: &[u8; N]) -> bool {
 
 /// Constant-time equality over four 16-byte checkpoints and the 32-byte top root via
 /// `blake3-servil-core`'s branchless `Hash::eq` (three non-short-circuiting 32-byte comparisons).
+#[cfg(not(target_arch = "arm"))]
 #[inline]
 fn ct_eq_4_nodes_and_root32(a: &[[u8; N]; 4], b: &[[u8; N]; 4], comp_root32: &[u8; 32], vk_root32: &[u8; 32]) -> bool {
     let mut x = [0u8; 32];
@@ -1037,7 +991,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn low_stack_matches_wide_slice_verifier() {
+    fn arm_streaming_cursor_matches_wide_verifier_on_rejected_input() {
         initialize();
         let pk_seed = [0x5Au8; 32];
         let pub_th = TreeHasher::new(Mode::Keyed(&pk_seed)).on_this_core();
@@ -1047,7 +1001,8 @@ mod tests {
             *b = u8::try_from((i.wrapping_mul(37).wrapping_add(11)) & 0xFF).expect("byte");
         }
         let vk_root = [0x11u8; 32];
-        assert_eq!(verify_slice_low_stack(&pub_th, &vk_root, &digest, &sig), verify_slice_wide(&pub_th, &vk_root, &digest, &sig));
+        assert!(!verify_slice_streaming_cursor(&pub_th, &vk_root, &digest, &sig));
+        assert!(!verify_slice_wide(&pub_th, &vk_root, &digest, &sig));
     }
 
     #[test]
